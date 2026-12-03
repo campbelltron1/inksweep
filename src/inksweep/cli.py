@@ -372,7 +372,8 @@ def cmd_bench(a: argparse.Namespace) -> int:
     report = bench(a.surface, readers, parse_depths(a.depths), configs, a.out, ckpt_dir=a.ckpt_dir,
                    download=not a.no_download, device=device, rows=_range(a.rows), cols=_range(a.cols),
                    voxel_um=a.voxel_um, orientations=_csv(a.orientations), phases=phases,
-                   reference_tsv=a.reference_tsv, max_gpu_mem_gb=a.max_gpu_mem_gb, profile=a.profile)
+                   reference_tsv=a.reference_tsv, max_gpu_mem_gb=a.max_gpu_mem_gb, profile=a.profile,
+                   report_paths=(report_json, report_markdown))
     iox.write_json(report_json, report)
     md = markdown(report)
     iox.write_bytes(report_markdown, (md + "\n").encode("utf-8"))

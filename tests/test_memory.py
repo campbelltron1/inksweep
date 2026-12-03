@@ -204,6 +204,44 @@ def test_bench_cli_rejects_report_directory_before_replacing_maps(monkeypatch, t
     assert str(output / report_name) in str(error.value)
 
 
+@pytest.mark.parametrize("input_kind", ["reference", "surface", "checkpoint", "reference_symlink", "reference_case"])
+def test_bench_cli_preserves_inputs_at_report_destinations(monkeypatch, tmp_path, input_kind):
+    output = tmp_path / "bench"
+    previous = output / "exact" / "previous.tif"
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b"previous map")
+    alias = tmp_path / "alias"
+    alias.symlink_to(output, target_is_directory=True)
+
+    report_path = output / ("bench.json" if input_kind == "checkpoint" else "bench.md")
+    timings = "fake\t0\t2\t0\n"
+    report_path.write_text(timings)
+    input_path = alias / report_path.name
+    if input_kind == "reference_symlink":
+        input_path = tmp_path / "reference.tsv"
+        input_path.symlink_to(report_path)
+    if input_kind == "reference_case":
+        input_path = alias / report_path.name.upper()
+        if not input_path.exists():
+            pytest.skip("requires a case-insensitive output directory")
+
+    spec = fake_spec()
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    checkpoints = [input_path] if input_kind == "checkpoint" else None
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: checkpoints}, {}))
+    args = ["bench", str(input_path) if input_kind == "surface" else "synthetic", "--device", "cpu",
+            "--no-download", "--out", str(output), "--configs", "exact", "--depths", "0"]
+    if input_kind.startswith("reference"):
+        args.extend(["--reference-tsv", str(input_path)])
+
+    with pytest.raises(ValueError, match="benchmark report would replace"):
+        cli.main(args)
+
+    assert previous.read_bytes() == b"previous map"
+    assert report_path.read_text() == timings
+
+
 @pytest.mark.parametrize("link", ["symlink_to", "hardlink_to", "directory_symlink"])
 def test_bench_cli_replaces_markdown_link_without_overwriting_its_target(monkeypatch, tmp_path, link):
     output = tmp_path / "bench"

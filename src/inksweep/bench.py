@@ -212,7 +212,8 @@ def _path_keys(path: Path) -> set[_OutputKey]:
     return {path, (info.st_dev, info.st_ino)}
 
 
-def _benchmark_path_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
+def _benchmark_path_keys(path: Path, *, entries: Optional[set[Path]] = None
+                         ) -> tuple[set[_OutputKey], set[_OutputKey]]:
     parents: set[Path] = set()
     following: set[Path] = set()
 
@@ -223,6 +224,8 @@ def _benchmark_path_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
                 directory = directory.parent
                 continue
             candidate = directory / part
+            if entries is not None:
+                entries.add(candidate)
             if not candidate.is_symlink():
                 directory = candidate
                 continue
@@ -246,6 +249,32 @@ def _benchmark_path_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
 def _input_path_keys(path: Path) -> set[_OutputKey]:
     keys, parents = _benchmark_path_keys(path)
     return keys | parents
+
+
+def _check_report_publication(reports: Sequence[Path], source: Path, description: str) -> None:
+    if not reports:
+        return
+    entries: set[Path] = set()
+    _benchmark_path_keys(source, entries=entries)
+    for report in reports:
+        # Atomic publication replaces the final entry itself, including a symlink.
+        destination = report.parent.resolve() / report.name
+        for entry in entries:
+            if entry.name.casefold() != destination.name.casefold():
+                continue
+            try:
+                if entry.parent != destination.parent and not entry.parent.samefile(destination.parent):
+                    continue
+                if entry.name != destination.name:
+                    entry_info, destination_info = entry.lstat(), destination.lstat()
+                    if (entry_info.st_dev, entry_info.st_ino) != (destination_info.st_dev, destination_info.st_ino):
+                        continue
+                    names = {path.name for path in destination.parent.iterdir()}
+                    if entry.name in names and destination.name in names:
+                        continue  # Distinct hard links on a case-sensitive filesystem.
+            except FileNotFoundError:
+                continue
+            raise ValueError(f"benchmark report would replace {description}: {report}")
 
 
 def _check_surface_cleanup(path: Path, output_keys: set[_OutputKey], surface_keys: set[_OutputKey]) -> None:
@@ -281,7 +310,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
           rows: Optional[tuple[int, int]] = None, cols: Optional[tuple[int, int]] = None,
           voxel_um: Optional[float] = None, orientations: Sequence[str] = ("reverse",),
           phases: Sequence[tuple[int, int]] = ((0, 0),), reference_tsv: Optional[str] = None,
-          plugins: Sequence[str] = (), max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
+          plugins: Sequence[str] = (), max_gpu_mem_gb: Optional[float] = None, profile: bool = False,
+          report_paths: Sequence[Path] = ()) -> dict:
     if not readers:
         raise ValueError("at least one benchmark reader is required")
     seen_readers: set[str] = set()
@@ -294,6 +324,9 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     config_dirs = [Path(out_dir) / (conf.get("label") or conf["mode"]) for conf in configs]
     output_keys: set[_OutputKey] = set()
     ancestor_keys: set[_OutputKey] = set()
+    _check_report_publication(report_paths, Path(surface_path), "the input surface")
+    if reference_tsv:
+        _check_report_publication(report_paths, Path(reference_tsv), "the reference TSV")
     surface_keys = _input_path_keys(Path(surface_path))
     reference_keys = _input_path_keys(Path(reference_tsv)) if reference_tsv else set()
     for config_dir in config_dirs:
@@ -324,6 +357,9 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         return report
     report.update(surface=surface.name, shape=list(surface.shape))
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
+    for files in paths.values():
+        for filename in files or ():
+            _check_report_publication(report_paths, Path(filename), "a reader checkpoint")
     checkpoint_keys = _checkpoint_path_keys(paths)
     for config_dir in config_dirs:
         keys, _ = _benchmark_path_keys(config_dir)
