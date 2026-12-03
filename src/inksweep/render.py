@@ -137,6 +137,38 @@ def outward_fraction(pts: np.ndarray, nrm: np.ndarray, umb: tuple[np.ndarray, np
 
 
 # ----------------------------------------------------------------------------------------------- CT chunks
+def _claim_marker(marker: Path, identity: bytes) -> bytes:
+    """Publish a complete marker without replacing another process's claim."""
+    with TemporaryDirectory(dir=marker.parent, prefix=".ct-claim-") as tmp:
+        claim = Path(tmp) / marker.name
+        claim.write_bytes(identity)
+        try:
+            os.link(claim, marker)
+        except FileExistsError:
+            pass
+    return marker.read_bytes()
+
+
+def _check_export_marker(marker: Path, identity: bytes) -> None:
+    folder = marker.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        recorded = marker.read_bytes()
+    except FileNotFoundError:
+        if any(not p.name.startswith(".ct-claim-") for p in folder.iterdir()):
+            # A concurrent exporter may have claimed the directory and started writing.
+            try:
+                recorded = marker.read_bytes()
+            except FileNotFoundError:
+                raise ValueError(f"{folder}: existing CT export has no source or layout marker. "
+                                 "Use an empty export destination.") from None
+        else:
+            recorded = _claim_marker(marker, identity)
+    if recorded != identity:
+        raise ValueError(f"{folder}: CT export belongs to a different volume or array layout. "
+                         "Use a separate export destination.")
+
+
 class ChunkStore:
     """Level-0 chunks of an OME-Zarr v2 uint8 volume (local folder or HTTPS URL), cached on disk.
 
@@ -175,6 +207,7 @@ class ChunkStore:
 
     def _check_cache_source(self) -> None:
         volume = self.volume if self._is_url() else str(Path(self.volume).resolve())
+        self.volume_identity = hashlib.sha256(json.dumps(volume).encode()).hexdigest().encode() + b"\n"
         source = json.dumps([volume, str(self.level)]).encode()
         layout = {
             "zarr_format": self.meta.get("zarr_format", 2),
@@ -190,6 +223,7 @@ class ChunkStore:
         legacy_identity = hashlib.sha256(source).hexdigest().encode() + b"\n"
         layout_digest = hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest().encode()
         identity = b"v2 " + legacy_identity.rstrip() + b" " + layout_digest + b"\n"
+        self.cache_identity = identity
         marker = self.cache / ".ct-source"
         try:
             cached = marker.read_bytes()
@@ -202,15 +236,7 @@ class ChunkStore:
                     raise ValueError(f"{self.cache}: existing cache has no CT source marker. "
                                      "Use an empty cache directory.") from None
             else:
-                # Publish a complete marker without replacing another process's claim.
-                with TemporaryDirectory(dir=self.cache) as tmp:
-                    claim = Path(tmp) / marker.name
-                    claim.write_bytes(identity)
-                    try:
-                        os.link(claim, marker)
-                    except FileExistsError:
-                        pass
-                cached = marker.read_bytes()
+                cached = _claim_marker(marker, identity)
         if cached == legacy_identity:
             raise ValueError(f"{self.cache}: cache marker has no array layout. Use an empty cache directory.")
         if cached != identity:
@@ -401,7 +427,8 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
 
     dest = Path(dest)
     arr = dest / str(level)
-    arr.mkdir(parents=True, exist_ok=True)
+    _check_export_marker(dest / ".ct-export-source", store.volume_identity)
+    _check_export_marker(arr / ".ct-export-layout", store.cache_identity)
     for key, data in optional_metadata.items():
         iox.write_bytes(dest / key, data)
     if not (dest / ".zgroup").exists():

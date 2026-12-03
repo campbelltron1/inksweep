@@ -509,3 +509,61 @@ def test_export_rejects_chunks_outside_array_before_publication(tmp_path):
     outside.unlink()
     assert R.export_level(str(src), store.cache, dest)["linked"] == 2
     assert np.array_equal(iox.open_surface(dest).read(), vol)
+
+
+@pytest.mark.parametrize("change", ["volume", "layout", "unmarked"])
+def test_export_rejects_incompatible_destination(tmp_path, change):
+    dest = tmp_path / "export.zarr"
+    src = raw_volume(tmp_path, np.array([[[29, 29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    first = R.ChunkStore(str(src), tmp_path / "first")
+    first.ensure([(0, 0, 0)])
+    R.export_level(str(src), first.cache, dest)
+    if change == "volume":
+        other = tmp_path / "other"
+        other.mkdir()
+        src = raw_volume(other, np.array([[[71, 71]]], dtype=np.uint8), chunks=(1, 1, 1))
+    elif change == "layout":
+        meta = src / "0" / ".zarray"
+        meta.write_text(json.dumps({**json.loads(meta.read_text()), "fill_value": 71}))
+    else:
+        for marker in dest.rglob(".ct-export-*"):
+            marker.unlink()
+    second = R.ChunkStore(str(src), tmp_path / "second")
+    second.ensure([(0, 0, 1)])
+    previous = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+    with pytest.raises(ValueError, match="export destination"):
+        R.export_level(str(src), second.cache, dest)
+
+    assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
+    assert iox.open_surface(dest).read().ravel().tolist() == [29, 0]
+
+
+def test_export_retries_partial_output_and_preserves_other_level(tmp_path, monkeypatch):
+    import shutil
+
+    src = raw_volume(tmp_path, np.array([[[29, 71]]], dtype=np.uint8), chunks=(1, 1, 1))
+    shutil.copytree(src / "0", src / "1")
+    dest = tmp_path / "export.zarr"
+    other = R.ChunkStore(str(src), tmp_path / "other", level="1")
+    other.ensure([(0, 0, 0)])
+    R.export_level(str(src), other.cache, dest, level="1", keep_attrs=True)
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    store.ensure([(0, 0, 0), (0, 0, 1)])
+
+    copyfile = shutil.copyfile
+
+    def fail_second_chunk(source, target):
+        if source == store.path((0, 0, 1)):
+            raise OSError("injected interruption")
+        return copyfile(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", fail_second_chunk)
+        with pytest.raises(OSError, match="injected interruption"):
+            R.export_level(str(src), store.cache, dest, copy=True, keep_attrs=True)
+
+    assert iox.open_surface(dest).read().ravel().tolist() == [29, 0]
+    R.export_level(str(src), store.cache, dest, keep_attrs=True)
+    assert iox.open_surface(dest).read().ravel().tolist() == [29, 71]
+    assert (dest / "1" / "0" / "0" / "0").read_bytes() == bytes([29])

@@ -128,7 +128,8 @@ inksweep export-ct --volume VOLUME_URL --cache ct_cache --out ct_level0.zarr
 
 Use a separate CT cache for each volume and pyramid level. Render and export can share a cache for the same source.
 If an older cache already contains chunks or a missing-chunk list, use a fresh cache directory so the source can be
-recorded before fetching.
+recorded before fetching. CT exports can be retried at the same destination for the same volume and layout.
+Use an empty destination for an older export without provenance or for a different source.
 
 Write negative depth ranges as `--depths=-15..15` (with `=`), so that the shell argument is not read as an option.
 
