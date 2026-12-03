@@ -146,6 +146,11 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
             raise ValueError(f"invalid sweep device {device!r}") from exc
     if len(backends) > 1:
         raise ValueError("sweep devices must use the same backend")
+    if "cuda" not in backends:
+        if cfg.max_gpu_mem_gb is not None:
+            raise ValueError("max_gpu_mem_gb requires a CUDA device")
+        if cfg.cuda_graphs:
+            raise ValueError("cuda_graphs requires a CUDA device")
     t_start = time.time()
     specs = make_specs(reader_names, plugins, overrides)
     out = Path(out_dir)

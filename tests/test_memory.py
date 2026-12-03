@@ -412,6 +412,23 @@ def test_run_validates_devices_before_preparing_surface(monkeypatch, tmp_path, d
     assert not out.exists()
 
 
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+@pytest.mark.parametrize(("option", "value"), [("max_gpu_mem_gb", 1), ("cuda_graphs", True)])
+def test_run_rejects_cuda_options_on_other_backends(monkeypatch, tmp_path, device, option, value):
+    from inksweep import runner
+
+    def unexpected_prepare(*args, **kwargs):
+        pytest.fail("prepared the surface before rejecting a CUDA-only option")
+
+    monkeypatch.setattr(runner.iox, "open_surface", unexpected_prepare)
+    monkeypatch.setattr(runner, "make_specs", lambda *args: [fake_spec()])
+    cfg = S.SweepConfig(depths=[0], mode="fast", **{option: value})
+    out = tmp_path / "run"
+    with pytest.raises(ValueError, match=f"{option} requires a CUDA device"):
+        runner.run("unused", str(out), ["fake"], cfg, devices=[device])
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("selection", ["", ","])
 def test_run_rejects_explicit_empty_cuda_device_list(monkeypatch, tmp_path, selection):
     from inksweep import cli, runner
