@@ -163,7 +163,8 @@ def _download(
     inherited_prefix = part.is_file() and part.stat().st_size > 0
     for attempt in range(1, retries + 1):
         try:
-            have = part.stat().st_size if part.exists() else 0
+            saved_size = part.stat().st_size if part.exists() else 0
+            have = saved_size
             # A partial at or beyond EOF must be replaced by a full response.
             if restart or (expected_size is not None and have >= expected_size):
                 have = 0
@@ -239,6 +240,8 @@ def _download(
                                     raise read_error
                                 if response_length or total_size:
                                     break
+                                if saved_size and expected_sha256 not in (None, hashlib.sha256().hexdigest()):
+                                    raise OSError("empty replacement response for a nonempty checkpoint")
                             f = files.enter_context(open(part, mode))
                             if mode == "wb":
                                 inherited_prefix = False

@@ -715,12 +715,18 @@ def test_fetch_continues_segmented_ranges_without_total(tmp_path, monkeypatch, o
 
 
 
-@pytest.mark.parametrize("failure", [IncompleteRead(b""), TimeoutError(), None])
+@pytest.mark.parametrize(
+    "failure,known_size",
+    [(IncompleteRead(b""), True), (TimeoutError(), True), (None, True), (None, False)],
+)
 @pytest.mark.parametrize("forced_restart", [False, True])
-def test_fetch_keeps_partial_when_replacement_delivers_no_bytes(tmp_path, monkeypatch, failure, forced_restart):
+def test_fetch_keeps_partial_when_replacement_delivers_no_bytes(
+    tmp_path, monkeypatch, failure, known_size, forced_restart
+):
     content = b"prefixsuffix"
     checkpoint = checkpoints.Checkpoint(
-        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", size=len(content)
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt",
+        size=len(content) if known_size else None,
     )
     monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
     part = tmp_path / "model.ckpt.part"
@@ -728,7 +734,7 @@ def test_fetch_keeps_partial_when_replacement_delivers_no_bytes(tmp_path, monkey
 
     class EmptyResponse(BytesIO):
         status = 200
-        headers = {"Content-Length": str(len(content))}
+        headers = {"Content-Length": str(len(content))} if known_size else {}
 
         def read1(self, size=-1):
             if failure is not None:
@@ -748,3 +754,20 @@ def test_fetch_keeps_partial_when_replacement_delivers_no_bytes(tmp_path, monkey
     retry_range = None if forced_restart else "bytes=6-"
     assert part.read_bytes() == content[:6]
     assert [call.args[0].get_header("Range") for call in network.call_args_list] == ["bytes=6-"] + [retry_range] * 4
+
+
+def test_fetch_accepts_empty_response_with_matching_digest(tmp_path, monkeypatch):
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(b"").hexdigest(), "model.ckpt"
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(b"stale")
+    response = BytesIO()
+    response.status = 200
+    response.headers = {}
+    network = Mock(return_value=response)
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == b""
+    network.assert_called_once()
