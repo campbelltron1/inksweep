@@ -503,6 +503,7 @@ def test_bench_rejects_empty_depths_before_preparation(monkeypatch, tmp_path, en
 @pytest.mark.parametrize(("config", "message"), [
     ({"mode": "invalid"}, "mode must be exact or fast"),
     ({"mode": "fast", "precision": "invalid"}, "precision must be"),
+    ({"mode": "fast", "batch": -1}, "batch must be nonnegative"),
 ])
 def test_bench_validates_all_configs_before_opening_surface(monkeypatch, tmp_path, config, message):
     def unexpected_surface(*args, **kwargs):
@@ -539,5 +540,28 @@ def test_bench_rejects_invalid_device_before_preparation(monkeypatch, tmp_path, 
             else:
                 B.bench_config(surface(), [fake_spec()], {"fake": None}, {"mode": "exact"},
                                out, depths=[0], device="mpz")
+    finally:
+        assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("entry_point", ["cli", "bench_config"])
+def test_bench_rejects_negative_batch_before_preparation(monkeypatch, tmp_path, entry_point):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("opened the surface with a negative batch")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+
+    try:
+        with pytest.raises(ValueError, match="batch must be nonnegative"):
+            if entry_point == "cli":
+                cli.main(["bench", "synthetic", "--readers", "hecate", "--device", "cpu",
+                          "--out", str(tmp_path), "--configs", "exact", "--batch", "-1"])
+            else:
+                B.bench_config(surface(), [fake_spec()], {"fake": None}, {"mode": "exact", "batch": -1},
+                               out, depths=[0], device="cpu")
     finally:
         assert marker.read_bytes() == b"previous map"

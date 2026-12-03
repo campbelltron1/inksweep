@@ -91,6 +91,8 @@ class SweepConfig:
             raise ValueError("mode must be exact or fast")
         if self.precision not in ("reference", "fp32", "bf16", "fp16"):
             raise ValueError("precision must be reference, fp32, bf16 or fp16")
+        if self.batch is not None and self.batch < 0:
+            raise ValueError("batch must be nonnegative")
         if self.phase_merge not in ("none", "select", "mean"):
             raise ValueError("phase_merge must be none, select or mean")
         if self.phase_merge == "select" and len(self.phases) != 2:
