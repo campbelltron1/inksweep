@@ -151,11 +151,13 @@ def local_path(key: str, cache_dir: str | os.PathLike) -> Path:
 
 
 def _download(
-    url: str, part: Path, retries: int = 5, timeout: float = 60.0, *, expected_size: int | None = None
-) -> None:
-    """Complete a resumable HTTPS download into the partial file."""
+    url: str, part: Path, retries: int = 5, timeout: float = 60.0, *,
+    expected_size: int | None = None, expected_sha256: str | None = None,
+) -> str | None:
+    """Download into the partial file and return the actual digest on a mismatch."""
     last: Optional[Exception] = None
     restart = False
+    inherited_prefix = part.is_file() and part.stat().st_size > 0
     for attempt in range(1, retries + 1):
         try:
             have = part.stat().st_size if part.exists() else 0
@@ -198,6 +200,8 @@ def _download(
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
                 with open(part, mode) as f:
+                    if mode == "wb":
+                        inherited_prefix = False
                     restart = False
                     received = 0
                     while True:
@@ -217,7 +221,6 @@ def _download(
                 total = response_start + received
                 if total_size is not None and total < total_size:
                     raise OSError(f"incomplete checkpoint: received {total} of {total_size} bytes")
-            return
         except Exception as exc:  # network errors: retry with back-off
             last = exc
             if isinstance(exc, HTTPError):
@@ -229,6 +232,17 @@ def _download(
                     raise RuntimeError(f"checkpoint request failed: {url}: {exc}") from exc
             if attempt < retries:
                 time.sleep(min(60, 5 * attempt))
+        else:
+            if expected_sha256 is None:
+                return None
+            got = sha256_file(part)
+            if got == expected_sha256:
+                return None
+            if not inherited_prefix or attempt == retries:
+                return got
+            # A stale prefix can survive a valid 206. Spend the next attempt
+            # on a full GET, keeping the partial until that response can be written.
+            restart = True
     raise RuntimeError(f"download failed after {retries} attempts: {url}: {last}")
 
 
@@ -257,9 +271,8 @@ def fetch(key: str, cache_dir: str | os.PathLike, download: bool = True) -> Path
                 os.replace(part, path)
                 return path
 
-        _download(c.url, part, expected_size=c.size)
-        got = sha256_file(part)
-        if got != c.sha256:
+        got = _download(c.url, part, expected_size=c.size, expected_sha256=c.sha256)
+        if got is not None:
             bad = path.with_name(path.name + ".bad")
             os.replace(part, bad)
             raise RuntimeError(f"{key}: downloaded file has sha256 {got}, pinned {c.sha256} (kept as {bad})")

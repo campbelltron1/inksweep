@@ -419,3 +419,58 @@ def test_fetch_retries_only_recoverable_http_errors(tmp_path, monkeypatch, statu
         backoff.assert_not_called()
         assert part.read_bytes() == stale
     assert all(call.args[0].get_header("Range") is None for call in network.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "ranges"),
+    [
+        ("stale-prefix", ["bytes=6-", None]),
+        ("bad-replacement", ["bytes=6-", None]),
+        ("fresh-prefix", [None, "bytes=6-"]),
+        ("stale-at-budget", ["bytes=6-"] * 5),
+    ],
+)
+def test_checkpoint_checksum_recovery(tmp_path, monkeypatch, scenario, ranges):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt",
+        sha256(content).hexdigest(), "model.ckpt", len(content),
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+    part = tmp_path / "model.ckpt.part"
+    if scenario != "fresh-prefix":
+        part.write_bytes(b"stale!")
+
+    requests = []
+
+    def respond(request, *, timeout):
+        offset = request.get_header("Range")
+        requests.append(offset)
+        if scenario == "stale-at-budget" and len(requests) < 5:
+            raise OSError("transient failure")
+        assert not (tmp_path / "model.ckpt").exists()
+        if offset:
+            assert offset == "bytes=6-"
+            response = BytesIO(content[6:])
+            response.status = 206
+            response.headers = {"Content-Range": "bytes 6-11/12"}
+        else:
+            body = {"fresh-prefix": b"stale!", "bad-replacement": b"broken data!"}.get(scenario, content)
+            response = BytesIO(body)
+            response.status = 200
+            response.headers = {"Content-Length": "12"}
+        return response
+
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", respond)
+    bad = tmp_path / "model.ckpt.bad"
+    if scenario == "stale-prefix":
+        assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+        assert not bad.exists()
+    else:
+        with pytest.raises(RuntimeError, match="downloaded file has sha256"):
+            checkpoints.fetch(checkpoint.key, tmp_path)
+        assert bad.read_bytes() == (b"broken data!" if scenario == "bad-replacement" else b"stale!suffix")
+        assert not (tmp_path / "model.ckpt").exists()
+    assert not part.exists()
+    assert requests == ranges
