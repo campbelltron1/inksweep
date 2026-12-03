@@ -362,7 +362,9 @@ class Sweep:
         return self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
 
     def is_done(self, spec: ReaderSpec, orientation: str, d: int) -> bool:
-        p = self.done_path(spec, self.cfg.side(orientation), d)
+        cfg = self.cfg
+        side = cfg.side(orientation)
+        p = self.done_path(spec, side, d)
         if not p.is_file():
             return False
         rec = json.loads(p.read_text())
@@ -378,7 +380,12 @@ class Sweep:
             if rec.get("batch") != batch:
                 raise RuntimeError(f"{p}: made with batch {rec.get('batch')}, requested {batch}; "
                                    "use a new output folder or delete the reader's maps")
-        return self.map_path(spec, self.cfg.side(orientation), d).is_file()
+        expected = [self.map_path(spec, side, d)]
+        if cfg.keep_raw:
+            expected.append(self.raw_path(spec, side, d))
+        if cfg.keep_phases and len(cfg.phases) > 1:
+            expected.extend(self.raw_path(spec, side, d, tuple(pad)) for pad in cfg.phases)
+        return all(path.is_file() for path in expected)
 
     # ------------------------------------------------------------------ geometry
     def model_shape(self, spec: ReaderSpec, pad: tuple[int, int] = (0, 0)) -> tuple[int, int]:

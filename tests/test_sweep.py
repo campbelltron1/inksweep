@@ -235,6 +235,39 @@ def test_resume_markers_and_digest(tmp_path):
     "cpu",
     pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
 ])
+@pytest.mark.parametrize("artifact", ["raw", "phase"])
+def test_resume_regenerates_missing_requested_artifact(tmp_path, device, artifact):
+    surf = surface_of(synthetic_volume(9))
+    spec = fake_spec()
+    phases = ((0, 0), (4, 4)) if artifact == "phase" else ((0, 0),)
+    merge = "mean" if len(phases) > 1 else "none"
+    initial = SweepConfig(depths=[0], orientations=("reverse",), phases=phases, phase_merge=merge, keep_raw=False)
+    sweep = Sweep(surf, tmp_path, initial, device=device)
+    assert len(sweep.run_reader(spec, None)) == 1
+    assert sweep.run_reader(spec, None) == []
+    saved_map = iox.read_tif(sweep.map_path(spec, "reading", 0))
+
+    requested = SweepConfig(depths=[0], orientations=("reverse",), phases=phases, phase_merge=merge,
+                            keep_raw=artifact == "raw", keep_phases=artifact == "phase")
+    resumed = Sweep(surf, tmp_path, requested, device=device)
+    paths = ([resumed.raw_path(spec, "reading", 0, pad) for pad in phases]
+             if artifact == "phase" else [resumed.raw_path(spec, "reading", 0)])
+    assert all(not path.exists() for path in paths)
+    assert len(resumed.run_reader(spec, None)) == 1
+    assert all(path.is_file() for path in paths)
+    assert np.array_equal(iox.read_tif(resumed.map_path(spec, "reading", 0)), saved_map)
+    assert resumed.run_reader(spec, None) == []
+
+    paths[-1].unlink()
+    assert len(resumed.run_reader(spec, None)) == 1
+    assert all(path.is_file() for path in paths)
+    assert resumed.run_reader(spec, None) == []
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
 def test_resume_rejects_reversed_reading_orientation(tmp_path, device):
     surf = surface_of(synthetic_volume(9))
     spec = fake_spec()
