@@ -378,3 +378,30 @@ def test_bench_invalid_orientations_preserve_previous_maps(monkeypatch, tmp_path
                       "--configs", "exact", "--depths", "0", "--orientations", orientations])
     finally:
         assert previous_map.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("readers", ["", " , , "])
+def test_bench_cli_rejects_empty_readers(monkeypatch, tmp_path, readers):
+    marker = tmp_path / "exact" / "previous.tiff"
+    marker.parent.mkdir()
+    marker.write_bytes(b"previous map")
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("empty readers must be rejected before opening the surface")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_open)
+    with pytest.raises(SystemExit, match="--readers requires at least one reader"):
+        cli.main(["bench", "synthetic", "--out", str(tmp_path), "--readers", readers,
+                  "--configs", "exact", "--device", "cpu", "--depths", "0"])
+    assert marker.read_bytes() == b"previous map"
+    assert not (tmp_path / "bench.json").exists()
+
+
+def test_bench_api_rejects_empty_readers(monkeypatch, tmp_path):
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("empty readers must be rejected before opening the surface")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_open)
+    with pytest.raises(ValueError, match="at least one benchmark reader is required"):
+        B.bench("synthetic", [], [0], [{"mode": "exact"}], str(tmp_path),
+                    ckpt_dir=str(tmp_path), device="cpu")

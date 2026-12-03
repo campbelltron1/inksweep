@@ -193,6 +193,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
           voxel_um: Optional[float] = None, orientations: Sequence[str] = ("reverse",),
           phases: Sequence[tuple[int, int]] = ((0, 0),), reference_tsv: Optional[str] = None,
           plugins: Sequence[str] = (), max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
+    if not readers:
+        raise ValueError("at least one benchmark reader is required")
     if not configs:
         raise ValueError("at least one benchmark configuration is required")
     config_dirs = []

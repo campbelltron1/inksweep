@@ -338,6 +338,10 @@ def cmd_bench(a: argparse.Namespace) -> int:
     from .sweep import resolve_device
     from . import io as iox
 
+    readers = [name.strip() for name in _csv(a.readers) if name.strip()]
+    if not readers:
+        raise SystemExit("--readers requires at least one reader")
+
     names = _csv(a.configs)
     if not names:
         raise SystemExit("--configs requires at least one benchmark configuration")
@@ -355,7 +359,7 @@ def cmd_bench(a: argparse.Namespace) -> int:
         _require_cuda("--max-gpu-mem-gb", [device])
     if any(conf.get("cuda_graphs") for conf in configs):
         _require_cuda("fast-graphs", [device])
-    report = bench(a.surface, _csv(a.readers), parse_depths(a.depths), configs, a.out, ckpt_dir=a.ckpt_dir,
+    report = bench(a.surface, readers, parse_depths(a.depths), configs, a.out, ckpt_dir=a.ckpt_dir,
                    download=not a.no_download, device=device, rows=_range(a.rows), cols=_range(a.cols),
                    voxel_um=a.voxel_um, orientations=_csv(a.orientations), phases=phases,
                    reference_tsv=a.reference_tsv, max_gpu_mem_gb=a.max_gpu_mem_gb, profile=a.profile)
