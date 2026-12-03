@@ -54,11 +54,12 @@ def reference_seconds(tsv: str | Path) -> dict[str, dict[int, float]]:
             if len(row) < 4 or row[3] != "0":
                 continue
             try:
+                depth = int(row[1])
                 seconds = float(row[2])
             except ValueError:
                 continue
             if math.isfinite(seconds) and seconds > 0:
-                out.setdefault(row[0], {})[int(row[1])] = seconds
+                out.setdefault(row[0], {})[depth] = seconds
     return out
 
 

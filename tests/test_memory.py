@@ -259,6 +259,7 @@ def test_peaks_are_measured_on_cuda(tmp_path):
             for seconds in ("NaN", "inf", "-inf", "0", "-2", "")
         ],
         ([0, 1, 1], "fake\t0\t2\t0\nfake\t1\t200\t0\n", 4, True),
+        ([0, 1], "fake\t0\t2\t0\nfake\tbroken\t3\t0\nfake\t1\t200\t0\n", 4, True),
     ],
 )
 def test_bench_compares_reference_only_with_complete_depth_coverage(
