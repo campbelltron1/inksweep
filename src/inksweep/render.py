@@ -737,6 +737,9 @@ def cmd_render(a: argparse.Namespace) -> int:
             positive_d = "mixed (equal inward and outward shares)"
         else:
             positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
+    z = p[..., 2]
+    finite_z = z[np.isfinite(z)]
+    z_range = [float(finite_z.min()), float(finite_z.max())] if finite_z.size else None
     surface = dict(
         sample=a.sample, volume_id=a.volume_id, volume=a.volume, voxel_size_um=float(a.voxel_um),
         n_layers=a.layers, layer_rule="layer i at (i - (n-1)/2) * step voxels along the normal; d = i - n//2",
@@ -748,7 +751,7 @@ def cmd_render(a: argparse.Namespace) -> int:
         renderer="inksweep.render (port of the EconLearn clean-room vc_render_tifxyz renderer, MIT)",
         command=" ".join(sys.argv), chunks=len(keys), absent_chunks=sum(store.key(k) in store.absent for k in keys),
         seconds=dict(fetch=round(fetch_s, 1), render=round(render_s, 1), total=round(time.time() - t0, 1)),
-        z_range=[float(np.nanmin(p[..., 2])), float(np.nanmax(p[..., 2]))])
+        z_range=z_range)
     iox.write_zarr_layers(out / "layers.zarr", layers, attrs=dict(inksweep_render=surface))
     surface["layers_tree_sha256"] = tree_sha256(out / "layers.zarr")
     iox.write_json(out / "surface.json", surface)

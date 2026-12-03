@@ -457,6 +457,39 @@ def test_render_reports_outward_share_as_valid_json(tmp_path, capsys, with_axis)
     assert attrs["inksweep_render"]["outward_share_mesh_normals"] == expected
 
 
+@pytest.mark.parametrize(("case", "expected"), [
+    ("finite", [30.0, 30.0]),
+    ("missing", None),
+    ("infinite_corner", [30.0, 30.0]),
+])
+def test_render_reports_finite_z_range(tmp_path, case, expected):
+    import tifffile
+
+    from inksweep.cli import main
+
+    def reject_nonfinite(value):
+        raise ValueError(f"Nonfinite JSON value: {value}")
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5)
+    if case == "missing":
+        tifffile.imwrite(mesh / "x.tif", np.full((5, 5), -1, dtype=np.float32))
+    elif case == "infinite_corner":
+        z = tifffile.imread(mesh / "z.tif")
+        z[0, 0] = np.inf
+        tifffile.imwrite(mesh / "z.tif", z)
+    volume = make_volume(tmp_path, shape=(64, 64, 64))
+    output = tmp_path / "surface"
+
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(output), "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+    ]) == 0
+
+    manifest = json.loads((output / "surface.json").read_text(), parse_constant=reject_nonfinite)
+    attrs = json.loads((output / "layers.zarr" / ".zattrs").read_text(), parse_constant=reject_nonfinite)
+    assert manifest["z_range"] == attrs["inksweep_render"]["z_range"] == expected
+
+
 @pytest.mark.parametrize(("rows", "axis_x", "options", "flip", "share"), [
     (3, 0, [], True, 0.0),
     (3, 60, [], False, 1.0),
