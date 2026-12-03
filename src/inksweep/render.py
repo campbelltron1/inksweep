@@ -471,6 +471,8 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         parts = p.relative_to(root).parts
         if not p.is_file() or not all(s.isdigit() for s in parts):     # .absent, level5/, temporary files
             continue
+        if any(not part.isascii() or (len(part) > 1 and part.startswith("0")) for part in parts):
+            raise ValueError(f"{p}: noncanonical CT cache chunk path")
         actual_size = p.stat().st_size
         if actual_size != size:
             raise ValueError(f"{p}: {actual_size} bytes, a chunk of {volume} has {size}: another volume's cache?")

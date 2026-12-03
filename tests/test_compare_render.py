@@ -577,6 +577,22 @@ def test_export_removes_stale_attributes_after_source_removal(tmp_path):
     assert other_attrs.read_bytes() == b'{"keep": true}'
 
 
+@pytest.mark.parametrize("coordinate", ["00", "٠"])
+def test_export_rejects_cache_chunk_path_alias(tmp_path, coordinate):
+    src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    store.ensure([(0, 0, 0)])
+    alias = store.cache / coordinate / "0" / "0"
+    alias.parent.mkdir(parents=True)
+    alias.write_bytes(b"\x07")
+    dest = tmp_path / "export.zarr"
+
+    with pytest.raises(ValueError, match="noncanonical CT cache chunk path"):
+        R.export_level(str(src), store.cache, dest)
+
+    assert not dest.exists()
+
+
 def test_export_rejects_chunks_outside_array_before_publication(tmp_path):
     vol = np.arange(3, dtype=np.uint8).reshape(1, 1, 3)
     src = raw_volume(tmp_path, vol, chunks=(1, 1, 2))
