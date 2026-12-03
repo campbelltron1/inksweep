@@ -165,14 +165,27 @@ def _download(
             if have:
                 req.add_header("Range", f"bytes={have}-")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                total_size = expected_size
+                content_length = resp.headers.get("Content-Length", "")
+                response_length = int(content_length) if content_length.isdecimal() else None
                 if resp.status == 206:
                     content_range = resp.headers.get("Content-Range", "")
-                    byte_range = re.fullmatch(r"bytes ([0-9]+)-[0-9]+/(?:[0-9]+|\*)", content_range, re.IGNORECASE)
+                    byte_range = re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)", content_range, re.IGNORECASE)
+                    invalid_range = f"invalid Content-Range for checkpoint offset {have}: {content_range!r}"
                     if byte_range is None or int(byte_range[1]) != have:
-                        raise OSError(f"invalid Content-Range for checkpoint offset {have}: {content_range!r}")
+                        raise OSError(invalid_range)
+                    end = int(byte_range[2])
+                    complete_size = int(byte_range[3]) if byte_range[3] != "*" else None
+                    if end < have or (complete_size is not None and complete_size <= end):
+                        raise OSError(invalid_range)
+                    range_length = end - have + 1
+                    if response_length is not None and response_length != range_length:
+                        raise OSError(f"Content-Length disagrees with Content-Range: {content_range!r}")
+                    response_length = range_length
+                    if total_size is None:
+                        total_size = complete_size
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
-                content_length = resp.headers.get("Content-Length", "")
                 with open(part, mode) as f:
                     while True:
                         chunk = resp.read(1 << 22)
@@ -180,11 +193,11 @@ def _download(
                             break
                         f.write(chunk)
                     received = f.tell() - response_start
-                if content_length.isdecimal() and received < int(content_length):
-                    raise OSError(f"incomplete HTTP response: received {received} of {content_length} bytes")
+                if response_length is not None and received < response_length:
+                    raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes")
                 total = response_start + received
-                if expected_size is not None and total < expected_size:
-                    raise OSError(f"incomplete checkpoint: received {total} of {expected_size} bytes")
+                if total_size is not None and total < total_size:
+                    raise OSError(f"incomplete checkpoint: received {total} of {total_size} bytes")
             os.replace(part, dest)
             return
         except Exception as exc:  # network errors: retry with back-off

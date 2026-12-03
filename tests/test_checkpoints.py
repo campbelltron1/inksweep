@@ -110,7 +110,9 @@ def test_fetch_without_response_or_pinned_length(tmp_path, monkeypatch, body):
     network.assert_called_once()
 
 
-@pytest.mark.parametrize("content_range", ["bytes 3-11/12", "bytes 7-11/12", "bytes 6-invalid", None])
+@pytest.mark.parametrize("content_range", [
+    "bytes 3-11/12", "bytes 7-11/12", "bytes 6-invalid", "bytes 6-5/12", "bytes 6-11/11", None,
+])
 @pytest.mark.parametrize("retry_status", [200, 206])
 def test_fetch_rejects_invalid_range_before_appending(tmp_path, monkeypatch, content_range, retry_status):
     content = b"prefixsuffix"
@@ -147,3 +149,26 @@ def test_fetch_rejects_invalid_range_before_appending(tmp_path, monkeypatch, con
     assert not attempted_reads
     backoff.assert_called_once_with(5)
     assert not (tmp_path / "model.ckpt.bad").exists()
+
+
+@pytest.mark.parametrize(("last", "size"), [(11, "12"), (8, "12"), (11, "*")])
+def test_fetch_resumes_using_content_range_without_content_length(tmp_path, monkeypatch, last, size):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt"
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(content[:6])
+    first = BytesIO(content[6:9])
+    first.status = 206
+    first.headers = {"Content-Range": f"bytes 6-{last}/{size}"}
+    second = BytesIO(content[9:])
+    second.status = 206
+    second.headers = {"Content-Range": "bytes 9-11/12"}
+    network = Mock(side_effect=[first, second])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert [request.args[0].get_header("Range") for request in network.call_args_list] == ["bytes=6-", "bytes=9-"]
