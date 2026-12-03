@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from http.client import IncompleteRead
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Iterable, Optional
 from urllib.error import HTTPError
 
@@ -212,6 +213,7 @@ def _download(
                 response_start = have if mode == "ab" else 0
                 with ExitStack() as files:
                     f = None
+                    replacement = None
                     received = 0
                     while True:
                         read_size = 1 << 22
@@ -225,12 +227,12 @@ def _download(
                             # The chunk decoder can return bytes already read with the error.
                             chunk = exc.partial
                             read_error = exc
-                        except TimeoutError as exc:
+                        except OSError as exc:
                             chunk = b""
                             read_error = exc
                         received += len(chunk)
                         if response_limit is not None and received > response_limit:
-                            if f is not None:
+                            if f is not None and replacement is None:
                                 f.truncate(response_start)
                             raise OSError(f"HTTP response exceeds {limit_description}")
                         if f is None:
@@ -242,15 +244,26 @@ def _download(
                                     break
                                 if saved_size and expected_sha256 not in (None, hashlib.sha256().hexdigest()):
                                     raise OSError("empty replacement response for a nonempty checkpoint")
-                            f = files.enter_context(open(part, mode))
-                            if mode == "wb":
-                                inherited_prefix = False
-                            advertised_size = total_size if expected_size is None else None
-                            restart = False
+                            if mode == "wb" and saved_size and response_limit is not None:
+                                # Keep the previous prefix until the replacement passes its byte bound.
+                                directory = files.enter_context(TemporaryDirectory(dir=part.parent))
+                                replacement = Path(directory) / part.name
+                            f = files.enter_context(open(replacement or part, mode))
+                            if replacement is None:
+                                if mode == "wb":
+                                    inherited_prefix = False
+                                advertised_size = total_size if expected_size is None else None
+                                restart = False
                         if chunk:
                             f.write(chunk)
                         if read_error is not None or not chunk:
                             break
+                    if replacement is not None:
+                        f.close()
+                        os.replace(replacement, part)
+                        inherited_prefix = False
+                        advertised_size = total_size if expected_size is None else None
+                        restart = False
                 if response_length is not None and received < response_length:
                     raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes") from read_error
                 total = response_start + received

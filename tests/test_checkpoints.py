@@ -408,7 +408,7 @@ def test_fetch_retries_oversized_full_response(tmp_path, monkeypatch, prefix, ov
     monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
 
     def check_partial(_):
-        if oversize == "declared" and prefix:
+        if prefix:
             assert part.read_bytes() == prefix
         else:
             assert not part.exists() or part.stat().st_size == 0
@@ -418,9 +418,8 @@ def test_fetch_retries_oversized_full_response(tmp_path, monkeypatch, prefix, ov
 
     assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
     initial_range = "bytes=3-" if prefix else None
-    retry_range = initial_range if oversize == "declared" else None
     assert [call.args[0].get_header("Range") for call in network.call_args_list] == [
-        initial_range, retry_range
+        initial_range, initial_range
     ]
     if oversize == "declared":
         first.read1.assert_not_called()
@@ -771,3 +770,57 @@ def test_fetch_accepts_empty_response_with_matching_digest(tmp_path, monkeypatch
 
     assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == b""
     network.assert_called_once()
+
+
+@pytest.mark.parametrize("forced_restart", [False, True])
+@pytest.mark.parametrize("replacement", ["overlong", "complete", "short"])
+def test_fetch_replacement_preserves_or_updates_partial(tmp_path, monkeypatch, forced_restart, replacement):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt",
+        size=len(content),
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(content[:6])
+
+    class FullResponse(BytesIO):
+        status = 200
+        headers = {}
+
+        def read1(self, size=-1):
+            return self.read(min(size, 4))
+
+    body = {"overlong": b"x" * 13, "complete": content, "short": content[:8]}[replacement]
+    responses = [FullResponse(body)]
+    ranges = ["bytes=6-"]
+    if forced_restart:
+        responses.insert(0, HTTPError(checkpoint.url, 416, "Range Not Satisfiable", {}, None))
+        ranges.append(None)
+    if replacement == "overlong":
+        offset = 0 if forced_restart else 6
+        remaining = 5 - len(responses)
+        responses.extend(OSError("unavailable") for _ in range(remaining))
+        ranges.extend([f"bytes={offset}-" if offset else None] * remaining)
+    elif replacement == "short":
+        suffix = BytesIO(content[8:])
+        suffix.status = 206
+        suffix.headers = {"Content-Range": "bytes 8-11/12"}
+        responses.append(suffix)
+        ranges.append("bytes=8-")
+
+    network = Mock(side_effect=responses)
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+
+    if replacement == "overlong":
+        with pytest.raises(RuntimeError, match="failed after 5 attempts"):
+            checkpoints.fetch(checkpoint.key, tmp_path)
+        assert part.read_bytes() == content[:6]
+    else:
+        assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+        assert not part.exists()
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == ranges
+    assert {path.name for path in tmp_path.iterdir()} == {
+        "model.ckpt.lock", "model.ckpt.part" if replacement == "overlong" else "model.ckpt",
+    }
