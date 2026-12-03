@@ -917,3 +917,27 @@ def test_benchmark_rejects_cuda_options_before_preparation(monkeypatch, tmp_path
     assert not open_calls
     assert not (tmp_path / "exact").exists()
     assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+@pytest.mark.parametrize(("option", "value"), [("cuda_graphs", True), ("max_gpu_mem_gb", 1)])
+def test_sweep_rejects_cuda_options_before_reading_surface(monkeypatch, tmp_path, device, option, value):
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("requires MPS")
+
+    volume = surface()
+    original_read = volume.read
+    read_calls = []
+
+    def read(*args, **kwargs):
+        read_calls.append(True)
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(volume, "read", read)
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",), mode="fast", **{option: value})
+    out = tmp_path / "sweep"
+    with pytest.raises(ValueError, match=f"{option} requires a CUDA device"):
+        S.Sweep(volume, out, cfg, device=torch.device(device))
+
+    assert not read_calls
+    assert not out.exists()

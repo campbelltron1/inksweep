@@ -330,6 +330,7 @@ class Sweep:
         self.out = Path(out_dir)
         self.surface = surface
         self.device = torch.device(device)
+        cfg.validate_backend(self.device.type)
         if self.device.type == "cuda":
             if self.device.index is None:                     # "cuda" -> the current device, with its index
                 self.device = torch.device("cuda", torch.cuda.current_device())
