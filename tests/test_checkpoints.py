@@ -253,3 +253,73 @@ def test_fetch_retries_oversized_full_response(tmp_path, monkeypatch, prefix, ov
     backoff.assert_called_once_with(5)
     assert not part.exists()
     assert not (tmp_path / "model.ckpt.bad").exists()
+
+
+def test_fetch_only_publishes_verified_bytes(tmp_path, monkeypatch):
+    valid = b"expected"
+    corrupt = b"tampered"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(valid).hexdigest(), "model.ckpt", len(valid)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    final = tmp_path / checkpoint.filename
+    publish = checkpoints.os.replace
+    final_writes = []
+
+    def observe_replace(source, destination):
+        publish(source, destination)
+        if destination == final:
+            final_writes.append(final.read_bytes())
+
+    def response(body):
+        result = BytesIO(body)
+        result.status = 200
+        result.headers = {"Content-Length": str(len(body))}
+        return result
+
+    monkeypatch.setattr(checkpoints.os, "replace", observe_replace)
+    monkeypatch.setattr(
+        checkpoints.urllib.request, "urlopen", Mock(side_effect=[response(corrupt), response(valid)])
+    )
+    with pytest.raises(RuntimeError, match="downloaded file has sha256"):
+        checkpoints.fetch(checkpoint.key, tmp_path)
+    assert not final.exists()
+    assert final.with_suffix(".ckpt.bad").read_bytes() == corrupt
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == valid
+    assert final_writes == [valid]
+
+
+def test_concurrent_checkpoint_fetches_share_download(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    content = b"expected"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", len(content)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    start = Barrier(2)
+    duplicate_request = Event()
+
+    def respond(request, *, timeout):
+        if network.call_count > 1:
+            duplicate_request.set()
+        duplicate_request.wait(timeout=0.5)
+        response = BytesIO(content)
+        response.status = 200
+        response.headers = {"Content-Length": str(len(content))}
+        return response
+
+    network = Mock(side_effect=respond)
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+
+    def fetch():
+        start.wait(timeout=3)
+        return checkpoints.fetch(checkpoint.key, tmp_path).read_bytes()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(fetch)
+        second = executor.submit(fetch)
+        assert first.result(timeout=5) == second.result(timeout=5) == content
+    assert network.call_count == 1

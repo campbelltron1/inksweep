@@ -314,12 +314,12 @@ def test_checkpoint_download_backs_off_only_before_retry(tmp_path, monkeypatch, 
 
     url = "https://example.invalid/model.ckpt"
     if recover:
-        checkpoints._download(url, destination, retries=2)
-        assert destination.read_bytes() == b"prefixsuffix"
-        assert not partial.exists()
+        checkpoints._download(url, partial, retries=2)
+        assert partial.read_bytes() == b"prefixsuffix"
+        assert not destination.exists()
     else:
         with pytest.raises(RuntimeError, match="after 2 attempts"):
-            checkpoints._download(url, destination, retries=2)
+            checkpoints._download(url, partial, retries=2)
         assert partial.read_bytes() == b"prefix"
         assert not destination.exists()
 

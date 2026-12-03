@@ -6,6 +6,7 @@ object ids published by Hugging Face (or the release notes for GitHub assets), s
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import re
@@ -149,11 +150,9 @@ def local_path(key: str, cache_dir: str | os.PathLike) -> Path:
 
 
 def _download(
-    url: str, dest: Path, retries: int = 5, timeout: float = 60.0, *, expected_size: int | None = None
+    url: str, part: Path, retries: int = 5, timeout: float = 60.0, *, expected_size: int | None = None
 ) -> None:
-    """Resumable HTTPS GET into ``dest.part``, then rename. Anonymous; nothing is uploaded."""
-    part = dest.with_name(dest.name + ".part")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    """Complete a resumable HTTPS download into the partial file."""
     last: Optional[Exception] = None
     for attempt in range(1, retries + 1):
         try:
@@ -215,7 +214,6 @@ def _download(
                 total = response_start + received
                 if total_size is not None and total < total_size:
                     raise OSError(f"incomplete checkpoint: received {total} of {total_size} bytes")
-            os.replace(part, dest)
             return
         except Exception as exc:  # network errors: retry with back-off
             last = exc
@@ -231,23 +229,38 @@ def fetch(key: str, cache_dir: str | os.PathLike, download: bool = True) -> Path
     c = REGISTRY[key]
     path = local_path(key, cache_dir)
     if path.is_file():
-        got = sha256_file(path)
-        if got == c.sha256:
-            return path
-        raise RuntimeError(f"{path}: sha256 {got} != pinned {c.sha256}; delete it to re-download")
+        return _verify_cached(c, path)
     if not download:
         raise FileNotFoundError(f"{key}: {path} missing (run `inksweep fetch` or allow downloads)")
-    part = path.with_name(path.name + ".part")
-    if c.size is not None and part.is_file() and part.stat().st_size == c.size:
-        if sha256_file(part) == c.sha256:
-            os.replace(part, path)
-            return path
-    _download(c.url, path, expected_size=c.size)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".lock")
+    # Keep the lock file so waiters and new callers always lock the same inode.
+    with lock.open("a+b") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        if path.is_file():
+            return _verify_cached(c, path)
+
+        part = path.with_name(path.name + ".part")
+        if c.size is not None and part.is_file() and part.stat().st_size == c.size:
+            if sha256_file(part) == c.sha256:
+                os.replace(part, path)
+                return path
+
+        _download(c.url, part, expected_size=c.size)
+        got = sha256_file(part)
+        if got != c.sha256:
+            bad = path.with_name(path.name + ".bad")
+            os.replace(part, bad)
+            raise RuntimeError(f"{key}: downloaded file has sha256 {got}, pinned {c.sha256} (kept as {bad})")
+        os.replace(part, path)
+        return path
+
+
+def _verify_cached(checkpoint: Checkpoint, path: Path) -> Path:
     got = sha256_file(path)
-    if got != c.sha256:
-        bad = path.with_name(path.name + ".bad")
-        os.replace(path, bad)
-        raise RuntimeError(f"{key}: downloaded file has sha256 {got}, pinned {c.sha256} (kept as {bad})")
+    if got != checkpoint.sha256:
+        raise RuntimeError(f"{path}: sha256 {got} != pinned {checkpoint.sha256}; delete it to re-download")
     return path
 
 
