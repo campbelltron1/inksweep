@@ -701,8 +701,9 @@ def cmd_render(a: argparse.Namespace) -> int:
     else:
         flip = a.normal_sign == "flip"
     store = ChunkStore(a.volume, a.cache, workers=a.fetch_workers)
-    offs = (np.arange(a.layers) - 0.5 * (a.layers - 1)) * a.step
-    keys = plan_chunks(pts, -nrm if flip else nrm, offs, store)
+    # The chunk bounds only depend on the outermost layers.
+    endpoints = (np.array([0, a.layers - 1]) - 0.5 * (a.layers - 1)) * a.step
+    keys = plan_chunks(pts, -nrm if flip else nrm, endpoints, store)
     missing = [k for k in keys if not store.path(k).exists() and store.key(k) not in store.absent]
     decoded_bytes = len(missing) * store.chunk_bytes
     outward_share = fout if npx else None

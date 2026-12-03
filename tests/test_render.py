@@ -733,3 +733,38 @@ def test_render_rejects_invalid_mesh_scale(tmp_path, metadata):
             "--out", str(tmp_path / "out"), "--voxel-um", "8", "--normal-sign", "keep", "--plan-only",
         ])
     assert not cache.exists()
+
+
+@pytest.mark.parametrize(("layers", "step"), [(1, 1.0), (4, -2.0), (5, 2.0), (10_000_000, 0.0)])
+def test_render_plan_uses_only_outer_offsets(tmp_path, monkeypatch, capsys, layers, step):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4)
+    volume = iox.write_zarr_layers(tmp_path / "volume.zarr", np.zeros((8, 32, 32), dtype=np.uint8))
+    plan_chunks = R.plan_chunks
+
+    def plan_with_endpoint_control(points, normals, offsets, store):
+        if layers < 10:
+            full_offsets = (np.arange(layers) - 0.5 * (layers - 1)) * step
+            expected = plan_chunks(points, normals, full_offsets, store)
+        else:
+            expected = plan_chunks(points, normals, np.array([0.0]), store)
+        assert len(offsets) <= 2
+        actual = plan_chunks(points, normals, offsets, store)
+        assert actual == expected
+        return actual
+
+    arange = np.arange
+
+    def bounded_arange(stop, *args, **kwargs):
+        assert stop != 10_000_000
+        return arange(stop, *args, **kwargs)
+
+    monkeypatch.setattr(np, "arange", bounded_arange)
+    monkeypatch.setattr(R, "plan_chunks", plan_with_endpoint_control)
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(tmp_path / "out"), "--normal-sign", "keep", "--voxel-um", "8",
+        "--layers", str(layers), "--step", str(step), "--plan-only",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["layers"] == layers
