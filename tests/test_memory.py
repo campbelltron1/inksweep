@@ -413,6 +413,8 @@ def test_run_validates_readers_before_preparing_surface(monkeypatch, tmp_path, r
     ([], "at least one sweep device"),
     (["cpu", "mps"], "same backend"),
     (["cuda:bad"], "invalid sweep device"),
+    (["cuda:0", "cuda:0"], "duplicate CUDA sweep device"),
+    (["cuda", "cuda:0"], "duplicate CUDA sweep device"),
 ])
 def test_run_validates_devices_before_preparing_surface(monkeypatch, tmp_path, devices, message):
     from inksweep import runner
@@ -427,6 +429,29 @@ def test_run_validates_devices_before_preparing_surface(monkeypatch, tmp_path, d
     with pytest.raises(ValueError, match=message):
         runner.run("unused", str(out), ["fake"], S.SweepConfig(depths=[0]), devices=devices)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("devices", [["cuda:0", "cuda:1"], ["cuda", "cuda:1"]])
+def test_run_dispatches_distinct_cuda_devices(monkeypatch, tmp_path, devices):
+    from inksweep import runner
+
+    class DispatchReached(Exception):
+        pass
+
+    def dispatch(*args, **kwargs):
+        assert args[5] == devices
+        raise DispatchReached
+
+    def unexpected_cuda_init():
+        pytest.fail("CUDA was initialized in the parent process")
+
+    monkeypatch.setattr(torch.cuda, "current_device", unexpected_cuda_init)
+    monkeypatch.setattr(runner, "make_specs", lambda *args: [])
+    monkeypatch.setattr(runner.iox, "open_surface", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "resolve_checkpoints", lambda *args: ({}, {}))
+    monkeypatch.setattr(runner, "run_parallel", dispatch)
+    with pytest.raises(DispatchReached):
+        runner.run("unused", str(tmp_path), ["fake"], S.SweepConfig(depths=[0]), devices=devices)
 
 
 @pytest.mark.parametrize("device", ["cpu", "mps"])

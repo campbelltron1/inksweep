@@ -140,15 +140,22 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         raise ValueError("at least one sweep reader is required")
     if len(devices) == 0:
         raise ValueError("at least one sweep device is required")
-    backends = set()
+    parsed_devices = []
     for device in devices:
         try:
-            backends.add(torch.device(device).type)
+            parsed_devices.append(torch.device(device))
         except RuntimeError as exc:
             raise ValueError(f"invalid sweep device {device!r}") from exc
+    backends = {device.type for device in parsed_devices}
     if len(backends) > 1:
         raise ValueError("sweep devices must use the same backend")
-    cfg.validate_backend(backends.pop())
+    backend = backends.pop()
+    if backend == "cuda" and len(parsed_devices) > 1:
+        # Workers are spawned fresh, so an unindexed CUDA device starts at index 0.
+        indices = {device.index if device.index is not None else 0 for device in parsed_devices}
+        if len(indices) != len(parsed_devices):
+            raise ValueError(f"duplicate CUDA sweep device in {list(devices)!r}")
+    cfg.validate_backend(backend)
     t_start = time.time()
     specs = make_specs(reader_names, plugins, overrides)
     out = Path(out_dir)
