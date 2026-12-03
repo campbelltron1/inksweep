@@ -8,6 +8,7 @@ import json
 
 import numpy as np
 import pytest
+import tifffile
 import torch
 from torch import nn
 
@@ -160,6 +161,44 @@ def test_bench_cli_requires_a_recorded_map(monkeypatch, tmp_path, failure):
         assert sum(reader["maps"] for reader in entry["readers"].values()) == (1 if failure == "mixed" else 0)
     assert (tmp_path / "bench.md").read_text().startswith("surface syn")
     assert status == (0 if failure == "mixed" else 1)
+
+
+def test_bench_cli_reports_tiff_decode_oom(monkeypatch, tmp_path):
+    source = tmp_path / "surface.tiff"
+    tifffile.imwrite(source, surface().layers, photometric="minisblack")
+    out = tmp_path / "bench"
+    args = ["bench", str(source), "--device", "cpu", "--no-download", "--out", str(out),
+            "--configs", "exact", "--depths", "0", "--voxel-um", "9"]
+
+    def decode_oom(*args, **kwargs):
+        raise MemoryError("could not allocate TIFF buffer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tifffile, "imread", decode_oom)
+        assert cli.main(args) == 1
+    report = json.loads((out / "bench.json").read_text())
+    assert report["surface"] == source.name and report["shape"] is None
+    assert report["device"] == "cpu" and report["configs"] == []
+    assert report["error"] == "out of memory preparing the surface volume: could not allocate TIFF buffer"
+    assert report["error"] in (out / "bench.md").read_text()
+
+    spec = fake_spec()
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None}, {}))
+    assert cli.main(args) == 0
+    report = json.loads((out / "bench.json").read_text())
+    assert report["shape"] == list(surface().shape) and "error" not in report
+    assert report["configs"][0]["readers"][spec.name]["maps"] == 1
+
+
+def test_bench_cli_preserves_input_validation(tmp_path):
+    source = tmp_path / "out of memory.tiff"
+    tifffile.imwrite(source, surface().layers[0])
+    out = tmp_path / "bench"
+    with pytest.raises(ValueError, match="expected a multi-page"):
+        cli.main(["bench", str(source), "--device", "cpu", "--no-download", "--out", str(out),
+                  "--configs", "exact"])
+    assert not out.exists()
 
 
 def test_bench_reports_device(monkeypatch, tmp_path):

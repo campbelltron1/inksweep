@@ -8,7 +8,8 @@ both orientations of one depth) can be passed to report speedups against the ref
 Peak GPU memory is the largest per-map peak of PyTorch's caching allocator (``gpu_peak_reserved_mb``, what it held
 from the driver; ``gpu_peak_allocated_mb``, what tensors used), the surface volume and the weights included. With
 ``max_gpu_mem_gb`` the allocator is capped to emulate a smaller card; a reader that runs out of memory is recorded as
-such and the benchmark goes on.
+such and the benchmark goes on. If preparing the input surface exhausts memory, the report records the failure
+before any configurations are run.
 
 With ``profile`` each map's time is split into the stages of :class:`inksweep.sweep.StageTimer` (read, schedule,
 normalise, forward, blend, storage), with CUDA or MPS synchronisation at every stage boundary on those devices.
@@ -178,12 +179,19 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
           voxel_um: Optional[float] = None, orientations: Sequence[str] = ("reverse",),
           phases: Sequence[tuple[int, int]] = ((0, 0),), reference_tsv: Optional[str] = None,
           plugins: Sequence[str] = (), max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
-    surface = crop_surface(iox.open_surface(surface_path, voxel_size_um=voxel_um), rows, cols)
+    report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
+                        device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
+    try:
+        surface = crop_surface(iox.open_surface(surface_path, voxel_size_um=voxel_um), rows, cols)
+    except (MemoryError, RuntimeError) as exc:
+        if not is_out_of_memory(exc):
+            raise
+        report.update(surface=Path(surface_path).name, shape=None,
+                      error=f"out of memory preparing the surface volume: {_first_line(exc)}")
+        return report
+    report.update(surface=surface.name, shape=list(surface.shape))
     specs = make_specs(readers, plugins)
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
-    report: dict = dict(surface=surface.name, shape=list(surface.shape), depths=list(depths),
-                        orientations=list(orientations), phases=[list(p) for p in phases],
-                        device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
     for conf in configs:
         label = conf.get("label") or conf["mode"]
         report["configs"].append(bench_config(surface, specs, paths, conf, Path(out_dir) / label, depths=depths,
@@ -212,11 +220,14 @@ def _gib(mb: Optional[float]) -> str:
 
 
 def markdown(report: dict) -> str:
-    head = f"surface {report['surface']} {report['shape']}, depths {report['depths']}"
+    shape = report["shape"] if report["shape"] is not None else "(shape unavailable)"
+    head = f"surface {report['surface']} {shape}, depths {report['depths']}"
     if report.get("device"):
         head += f", device {report['device']}"
     if report.get("max_gpu_mem_gb"):
         head += f", CUDA allocator capped at {report['max_gpu_mem_gb']:g} GiB"
+    if report.get("error"):
+        return f"{head}\n\n{report['error']}"
     lines = [head, "",
              "| config | reader | s/map | tiles/map | tiles/s | first map s | load s | peak GPU GiB (reserved) | "
              "speedup vs reference |",
