@@ -504,10 +504,9 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     arr = dest / str(level)
     _check_export_marker(dest / ".ct-export-source", store.volume_identity)
     _check_export_marker(arr / ".ct-export-layout", store.cache_identity)
+    optional_metadata.setdefault(".zgroup", b'{"zarr_format": 2}\n')
     for key, data in optional_metadata.items():
         iox.write_bytes(dest / key, data)
-    if not (dest / ".zgroup").exists():
-        iox.write_bytes(dest / ".zgroup", b'{"zarr_format": 2}\n')
     iox.write_bytes(arr / ".zarray", store._zarray_bytes)
     linked = copied = encoded = 0
     for p, key in cached_chunks:

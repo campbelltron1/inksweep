@@ -493,6 +493,32 @@ def test_export_allows_missing_optional_source_metadata(tmp_path, monkeypatch, r
     assert not (dest / "0" / ".zattrs").exists()
 
 
+@pytest.mark.parametrize("owned", [False, True])
+def test_export_refreshes_default_group_only_in_owned_destination(tmp_path, owned):
+    src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    (src / ".zgroup").unlink()
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    store.ensure([(0, 0, 0)])
+    dest = tmp_path / "export.zarr"
+    if owned:
+        R.export_level(str(src), store.cache, dest)
+    else:
+        dest.mkdir()
+
+    stale_group = b'{"zarr_format": 3}'
+    group = dest / ".zgroup"
+    group.write_bytes(stale_group)
+    if owned:
+        assert R.export_level(str(src), store.cache, dest)["chunks"] == 1
+        assert json.loads(group.read_bytes()) == {"zarr_format": 2}
+        assert iox.open_surface(dest).read().item() == 29
+    else:
+        with pytest.raises(ValueError, match="export destination"):
+            R.export_level(str(src), store.cache, dest)
+        assert group.read_bytes() == stale_group
+        assert sorted(dest.iterdir()) == [group]
+
+
 def test_export_rejects_chunks_outside_array_before_publication(tmp_path):
     vol = np.arange(3, dtype=np.uint8).reshape(1, 1, 3)
     src = raw_volume(tmp_path, vol, chunks=(1, 1, 2))
