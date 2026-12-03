@@ -394,13 +394,42 @@ def test_bench_rejects_nested_outputs_before_opening_surface(monkeypatch, tmp_pa
     assert not output.exists()
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_bench_rejects_symlink_inside_another_output(monkeypatch, tmp_path, reverse):
+    output = tmp_path / "bench"
+    primary = output / "primary"
+    primary.mkdir(parents=True)
+    external = tmp_path / "external"
+    external.mkdir()
+    linked = primary / "linked"
+    linked.symlink_to(external, target_is_directory=True)
+    marker = primary / "previous.tiff"
+    marker.write_bytes(b"previous map")
+
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("overlapping outputs must be rejected before opening the surface")
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    labels = ["primary", "primary/linked/child"]
+    if reverse:
+        labels.reverse()
+    configs = [dict(mode="exact", label=label) for label in labels]
+    with pytest.raises(ValueError, match="nested benchmark output directory"):
+        B.bench("unused.tiff", ["fake"], [0], configs, output,
+                ckpt_dir=tmp_path, download=False, device="cpu")
+    assert linked.is_symlink()
+    assert marker.read_bytes() == b"previous map"
+
+
 @pytest.mark.parametrize("labels, error", [
     (("first", "FIRST"), "duplicate"),
     (("first", "FIRST/child"), "nested"),
     (("first/child", "FIRST"), "nested"),
     (("first", "second"), None),
 ])
-def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels, error):
+@pytest.mark.parametrize("symlinked_root", [False, True])
+def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels, error, symlinked_root):
     probe = tmp_path / "probe"
     probe.mkdir()
     case_insensitive = probe.with_name("PROBE").exists()
@@ -418,6 +447,10 @@ def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels
                         SimpleNamespace(name="fixture", shape=(1, 1, 1)))
     monkeypatch.setattr(B, "Sweep", sweep)
     output = tmp_path / "bench"
+    if symlinked_root:
+        target = tmp_path / "target"
+        target.mkdir()
+        output.symlink_to(target, target_is_directory=True)
     configs = [dict(mode="exact", label=label) for label in labels]
 
     def run():

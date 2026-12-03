@@ -209,7 +209,10 @@ def _path_keys(path: Path) -> set[_OutputKey]:
 
 def _benchmark_output_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
     resolved = path.resolve()
-    ancestors = {key for parent in resolved.parents for key in _path_keys(parent)}
+    # Cleanup can also remove a symlink used to reach a different output.
+    parents = set(resolved.parents)
+    parents.update(parent.resolve() for parent in path.parents)
+    ancestors = {key for parent in parents for key in _path_keys(parent)}
     return _path_keys(resolved), ancestors
 
 
