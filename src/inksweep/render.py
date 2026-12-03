@@ -688,6 +688,8 @@ _RENDER_OUTPUTS = ("mesh.tifxyz", "layers.zarr", "surface.json")
 
 
 def _validate_render_outputs(out: Path) -> None:
+    if not out.is_dir() and (out.exists() or out.is_symlink()):
+        raise ValueError(f"expected a render output directory at {out}")
     for name in _RENDER_OUTPUTS:
         dest = out / name
         expected_type = dest.is_file() if name == "surface.json" else dest.is_dir()

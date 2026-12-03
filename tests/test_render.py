@@ -1016,3 +1016,34 @@ def test_render_rejects_wrong_output_type_before_cache_io(tmp_path, name):
     assert not cache.exists()
     assert main(args + ["--plan-only"]) == 0
     assert list(out.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_render_rejects_unusable_output_directory_before_cache_io(tmp_path, dangling):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    if dangling:
+        out.symlink_to(tmp_path / "missing", target_is_directory=True)
+    else:
+        out.write_text("keep")
+    cache = tmp_path / "cache"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(cache),
+        "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8",
+        "--procs", "1", "--fetch-workers", "1", "--layers", "1",
+    ]
+
+    with pytest.raises(ValueError, match="expected a render output directory"):
+        main(args)
+    assert not cache.exists()
+    assert main(args + ["--plan-only"]) == 0
+
+    out.unlink()
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    out.symlink_to(actual, target_is_directory=True)
+    assert main(args) == 0
+    assert (actual / "surface.json").is_file()
