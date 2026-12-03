@@ -375,6 +375,23 @@ def test_run_empty_selection_preserves_previous_manifest(monkeypatch, tmp_path, 
     assert manifest.read_text() == '{"previous": true}'
 
 
+@pytest.mark.parametrize("readers, error, message", [
+    ([], ValueError, "at least one sweep reader"),
+    (["unknown-run-reader"], KeyError, "unknown reader"),
+])
+def test_run_validates_readers_before_preparing_surface(monkeypatch, tmp_path, readers, error, message):
+    from inksweep import runner
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("opened the surface before validating readers")
+
+    monkeypatch.setattr(runner.iox, "open_surface", unexpected_open)
+    out = tmp_path / "run"
+    with pytest.raises(error, match=message):
+        runner.run("unused", str(out), readers, S.SweepConfig(depths=[0]), devices=["cpu"], download=False)
+    assert not out.exists()
+
+
 @pytest.mark.parametrize(("orientations", "message"), [
     ("down", "orientation 'down'"),
     ("", "at least one orientation"),

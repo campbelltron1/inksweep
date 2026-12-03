@@ -133,11 +133,13 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         name: Optional[str] = None) -> dict:
     """The whole run; returns the ``ink.json`` dict (also written to ``out_dir/ink.json``)."""
     cfg.validate()
+    if len(reader_names) == 0:
+        raise ValueError("at least one sweep reader is required")
     t_start = time.time()
+    specs = make_specs(reader_names, plugins, overrides)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     surface = iox.open_surface(surface_path, voxel_size_um=voxel_um, name=name)
-    specs = make_specs(reader_names, plugins, overrides)
     paths, ck_records = resolve_checkpoints(specs, ckpt_dir, download, explicit_checkpoints)
     phase_mask = iox.load_phase_mask(phase_mask_spec, (surface.height, surface.width)) if phase_mask_spec else None
     surface_args = dict(path=str(surface_path), voxel_size_um=voxel_um, name=name)
