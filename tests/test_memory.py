@@ -1727,11 +1727,17 @@ def test_bench_rejects_report_collision_before_replacing_maps(monkeypatch, tmp_p
     assert previous.read_bytes() == b"previous map"
 
 
-@pytest.mark.parametrize("label", ["BENCH.JSON", "BENCH.MD/nested"])
+@pytest.mark.parametrize(("label", "report_name"), [
+    ("BENCH.JSON", "bench.json"),
+    ("BENCH.MD/nested", "bench.md"),
+    ("café", "cafe\u0301"),
+    ("café/nested", "cafe\u0301"),
+])
 @pytest.mark.parametrize("rerun", [False, True])
-def test_bench_preflights_future_report_alias(monkeypatch, tmp_path, label, rerun):
-    (tmp_path / "case-probe").mkdir()
-    aliases = (tmp_path / "CASE-PROBE").is_dir()
+def test_bench_preflights_future_report_alias(monkeypatch, tmp_path, label, report_name, rerun):
+    probe = tmp_path / "probe"
+    (probe / Path(label).parts[0]).mkdir(parents=True)
+    aliases = (probe / report_name).is_dir()
     output = tmp_path / "out"
     previous = output / "exact" / "previous.tiff"
     if rerun:
@@ -1752,7 +1758,7 @@ def test_bench_preflights_future_report_alias(monkeypatch, tmp_path, label, reru
         return B.bench("synthetic", ["fake"], [0],
                        [dict(mode="exact"), dict(mode="exact", label=label)],
                        output, ckpt_dir=tmp_path, device="cpu",
-                       report_paths=(output / "bench.json", output / "bench.md"))
+                       report_paths=(output / report_name,))
 
     if aliases:
         with pytest.raises(ValueError, match="benchmark report would replace a configuration directory"):
@@ -1765,7 +1771,7 @@ def test_bench_preflights_future_report_alias(monkeypatch, tmp_path, label, reru
     else:
         assert [entry["readers"]["fake"]["maps"] for entry in run()["configs"]] == [1, 1]
         assert (output / label).is_dir()
-        assert not any((output / name).exists() for name in ("bench.json", "bench.md"))
+        assert not (output / report_name).exists()
 
 
 @pytest.mark.parametrize(("labels", "error"), [

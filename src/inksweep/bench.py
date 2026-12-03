@@ -338,8 +338,9 @@ def _check_report_publication(reports: Sequence[Path], source: Path, description
     for report in reports:
         # Atomic publication replaces the final entry itself, including a symlink.
         destination = report.parent.resolve() / report.name
+        name = normalize("NFD", destination.name).casefold()
         for entry in entries:
-            if entry.name.casefold() != destination.name.casefold():
+            if normalize("NFD", entry.name).casefold() != name:
                 continue
             try:
                 if entry.parent != destination.parent and not entry.parent.samefile(destination.parent):
