@@ -265,3 +265,27 @@ def test_pins_match_the_readers_and_the_node_setup():
     assert f"OPENCV_WHEEL_URL={D.OPENCV_WHEEL_URL}\n" in setup
     assert f"OPENCV_WHEEL_SHA256={D.OPENCV_WHEEL_SHA256}\n" in setup
     assert f"VILLA_COMMIT={D.VILLA_COMMIT}" in (node / "common.sh").read_text()
+
+
+@pytest.mark.parametrize(("available", "error", "status"), [
+    (True, None, "ok"),
+    (False, None, "fail"),
+    (True, "RuntimeError: probe failed", "fail"),
+])
+def test_apple_mps_does_not_require_cuda(available, error, status):
+    info = dict(torch="2.15.0", cuda_build=None, torchvision="0.29.2",
+                mps_available=available, mps_error=error)
+    checks, _ = D.check_torch(fake_probe({TORCH: ok_json(info)}), apple_mps=True)
+    assert [(c.name, c.status) for c in checks] == [("torch", "ok"), ("mps", status)]
+    if error:
+        assert error in checks[1].detail
+    assert "nvidia" not in checks[1].fix
+
+
+def test_mps_probe_crash_is_attributed_to_the_gpu():
+    info = dict(done=["torch"], torch="2.15.0", cuda_build=None)
+    _, progress, _ = ok_json(info)
+    checks, _ = D.check_torch(fake_probe({TORCH: (-11, progress, "")}), apple_mps=True)
+    assert checks[0].status == "ok"
+    assert checks[1].name == "mps" and checks[1].status == "fail"
+    assert "SIGSEGV" in checks[1].detail

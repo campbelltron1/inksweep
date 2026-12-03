@@ -1,12 +1,12 @@
 """``inksweep doctor``: check the environment, one line per check, with a fix for every problem found.
 
-Checks (nothing is loaded onto a GPU beyond a CUDA context, nothing is written):
+Checks (only a tiny GPU probe runs, nothing is written):
 
 * ``python``: a final CPython release (torch's wheels crash on pre-releases), 3.14 for the organisers' ``vesuvius``
   package;
 * ``packages``: inksweep's own dependencies are installed (read from their metadata, nothing imported);
-* ``torch`` and ``cuda``: torch imports, has a CUDA build and sees the GPUs (names, total and free memory), torchvision
-  matches it;
+* ``torch`` and the GPU backend: torchvision matches torch, and either CUDA devices are visible or a tiny Apple
+  MPS operation succeeds;
 * ``opencv``: ``import cv2`` works (OpenCV's manylinux_2_28 wheels abort the process on FIPS-mode kernels);
 * ``vesuvius``: the organisers' package imports with every module the villa-family readers use, from the villa commit
   of the PHerc. 343 maps;
@@ -223,18 +223,29 @@ import torch
 info["torch"] = torch.__version__
 info["cuda_build"] = torch.version.cuda
 report("torch")
-info["devices"] = []
-try:
-    info["cuda_available"] = bool(torch.cuda.is_available())
-    if info["cuda_available"]:
-        for i in range(torch.cuda.device_count()):
-            p = torch.cuda.get_device_properties(i)
-            free, total = torch.cuda.mem_get_info(i)
-            info["devices"].append(dict(index=i, name=p.name, total=int(total), free=int(free),
-                                        capability="%d.%d" % (p.major, p.minor)))
-except Exception as exc:
-    info["cuda_error"] = "%s: %s" % (type(exc).__name__, exc)
-report("cuda")
+if apple_mps:
+    try:
+        info["mps_available"] = torch.backends.mps.is_available()
+        if info["mps_available"]:
+            result = (torch.ones(1, device="mps") + 1).item()
+            if result != 2:
+                raise RuntimeError("unexpected result from MPS arithmetic")
+    except Exception as exc:
+        info["mps_error"] = "%s: %s" % (type(exc).__name__, exc)
+    report("mps")
+else:
+    info["devices"] = []
+    try:
+        info["cuda_available"] = bool(torch.cuda.is_available())
+        if info["cuda_available"]:
+            for i in range(torch.cuda.device_count()):
+                p = torch.cuda.get_device_properties(i)
+                free, total = torch.cuda.mem_get_info(i)
+                info["devices"].append(dict(index=i, name=p.name, total=int(total), free=int(free),
+                                            capability="%d.%d" % (p.major, p.minor)))
+    except Exception as exc:
+        info["cuda_error"] = "%s: %s" % (type(exc).__name__, exc)
+    report("cuda")
 try:
     import torchvision
     info["torchvision"] = torchvision.__version__
@@ -243,29 +254,31 @@ except Exception as exc:
     info["torchvision_error"] = "%s: %s" % (type(exc).__name__, exc)
 report("torchvision")
 '''
-TORCH_STEPS = ("torch", "cuda", "torchvision")
 
 
-def check_torch(probe: Optional[Probe] = None) -> tuple[list[Check], Optional[dict]]:
-    """The ``torch`` and ``cuda`` lines, and the probe's findings (``None`` if torch does not import).
+def check_torch(probe: Optional[Probe] = None, *, apple_mps: bool = False) -> tuple[list[Check], Optional[dict]]:
+    """The ``torch`` and GPU backend lines, and the probe's findings (``None`` if torch does not import).
 
     The probe reports after each step (torch imported, GPUs queried, torchvision imported), so a crash after
     ``import torch`` is put on the step that crashed rather than on torch.
     """
-    rc, out, err = (probe or _probe)(TORCH_CODE, 300.0)
+    backend = "mps" if apple_mps else "cuda"
+    install = "pip install torch torchvision" if apple_mps else TORCH_PIP
+    steps = ("torch", backend, "torchvision")
+    rc, out, err = (probe or _probe)(f"apple_mps = {apple_mps!r}\n" + TORCH_CODE, 300.0)
     info = _parse(out)                                # the last progress line; None if torch did not import
     if info is None:
         if rc < 0:
             check = Check("torch", "fail", f"`import torch` crashed ({_signal_name(rc)})",
                           "a crash on import usually means a pre-release Python (see the python line) or a broken "
-                          "wheel: on a final Python, " + TORCH_PIP)
+                          "wheel: on a final Python, " + install)
         elif _missing_module(err) == "torch":
-            check = Check("torch", "fail", "torch is not installed", TORCH_PIP)
+            check = Check("torch", "fail", "torch is not installed", install)
         else:
-            check = Check("torch", "fail", f"`import torch` failed: {_last_line(err)}", TORCH_PIP)
-        return [check, Check("cuda", "skip", "needs torch")], None
-    done = info.get("done") or list(TORCH_STEPS)
-    pending = [s for s in TORCH_STEPS if s not in done]
+            check = Check("torch", "fail", f"`import torch` failed: {_last_line(err)}", install)
+        return [check, Check(backend, "skip", "needs torch")], None
+    done = info.get("done") or list(steps)
+    pending = [s for s in steps if s not in done]
     crashed_at = pending[0] if pending and rc != 0 else None
     how = _signal_name(rc) if rc < 0 else f"exit status {rc}: {_last_line(err)}"
     checks = []
@@ -275,15 +288,28 @@ def check_torch(probe: Optional[Probe] = None) -> tuple[list[Check], Optional[di
     else:
         tv_text = f"crashed on import ({how})" if crashed_at == "torchvision" else "not checked"
     detail = f"{info.get('torch')} (CUDA build {info.get('cuda_build') or 'none'}), torchvision {tv_text}"
-    if not info.get("cuda_build"):
-        checks.append(Check("torch", "fail", detail + ": a CPU-only build", TORCH_PIP))
+    if apple_mps:
+        detail = f"{info.get('torch')}, torchvision {tv_text}"
+    if not apple_mps and not info.get("cuda_build"):
+        checks.append(Check("torch", "fail", detail + ": a CPU-only build", install))
     elif crashed_at == "torchvision" or ("torchvision" in done and tv is None):
         error = info.get("torchvision_error")
         checks.append(Check("torch", "warn", detail + (f" ({error})" if error else ""),
                             "timm, which villa's model builder imports, needs a torchvision built for this torch: "
-                            "install both from the same index: " + TORCH_PIP))
+                            "install both from the same index: " + install))
     else:
         checks.append(Check("torch", "ok", detail))
+    if apple_mps:
+        if crashed_at == "mps":
+            checks.append(Check("mps", "fail", f"the MPS probe crashed ({how})", install))
+        elif info.get("mps_error"):
+            checks.append(Check("mps", "fail", f"the MPS probe failed: {info['mps_error']}", install))
+        elif not info.get("mps_available"):
+            checks.append(Check("mps", "fail", "torch sees no Apple MPS device",
+                                "check that macOS and the Apple Silicon PyTorch wheel support MPS"))
+        else:
+            checks.append(Check("mps", "ok", "Apple GPU completed a small tensor operation"))
+        return checks, info
     devices = info.get("devices") or []
     if crashed_at == "cuda":
         checks.append(Check("cuda", "fail", f"torch imports, but querying the GPUs crashed ({how})",
@@ -464,7 +490,8 @@ def run_checks(ckpt_dir: str = "checkpoints", readers: Sequence[str] = RECIPE_RE
                hash_files: bool = True, min_free_gb: float = 50.0, probe: Optional[Probe] = None) -> list[Check]:
     """Every check, in report order."""
     checks = check_python() + check_packages()
-    torch_checks, torch_info = check_torch(probe)
+    apple_mps = platform.system() == "Darwin" and platform.machine() == "arm64"
+    torch_checks, torch_info = check_torch(probe, apple_mps=apple_mps)
     checks += torch_checks
     checks += check_opencv(probe)
     keys = families = None

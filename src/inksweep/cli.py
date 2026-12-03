@@ -203,7 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--copy", action="store_true", help="copy the chunk files instead of hard-linking them")
     ex.add_argument("--keep-attrs", action="store_true",
                     help="keep the volume's .zattrs as is (it then lists levels the copy does not have)")
-    dr = sub.add_parser("doctor", help="check Python, torch and CUDA, OpenCV, the vesuvius package, checkpoints, disk")
+    dr = sub.add_parser("doctor", help="check Python, torch and the GPU backend, OpenCV, the vesuvius package, checkpoints, disk")
     dr.add_argument("--ckpt-dir", default="checkpoints", help="checkpoint folder to verify (as for run and fetch)")
     dr.add_argument("--readers", default="dnative,hecate,ink9_s42,ink9_s43",
                     help="readers whose checkpoints to verify (default: the pherc0343 recipe)")
