@@ -1,5 +1,7 @@
 """The clean-room renderer on a synthetic plane through a synthetic volume (layer order and normal sign)."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import numpy as np
 import pytest
@@ -126,3 +128,83 @@ def test_render_uses_current_volume(tmp_path, second_procs):
         R.ChunkStore(*store_args).ensure([(0, 0, 0)])
         layers = R.render_layers(points, points, 1, store_args, tile=1, procs=procs)
         np.testing.assert_array_equal(layers, np.full((1, 3, 3), value, dtype=np.uint8))
+
+
+@pytest.mark.parametrize("operation", ["serial", "fork", "export"])
+def test_ct_cache_rejects_a_different_volume(tmp_path, operation):
+    first = iox.write_zarr_layers(tmp_path / "first.zarr", np.full((2, 2, 2), 29, dtype=np.uint8))
+    second = iox.write_zarr_layers(tmp_path / "second.zarr", np.full((2, 2, 2), 71, dtype=np.uint8))
+    cache = tmp_path / "cache"
+    key = (0, 0, 0)
+    store = R.ChunkStore(str(first), cache)
+    store.ensure([key])
+    cached = store.path(key).read_bytes()
+    points = np.zeros((2, 2, 3))
+    dest = tmp_path / "export.zarr"
+
+    with pytest.raises(ValueError, match="different CT volume or level"):
+        if operation == "export":
+            R.export_level(str(second), cache, dest)
+        else:
+            R.render_layers(points, points, 1, (str(second), cache), tile=1,
+                            procs=2 if operation == "fork" else 1)
+
+    assert not dest.exists()
+    assert store.path(key).read_bytes() == cached
+    alias = tmp_path / "alias.zarr"
+    alias.symlink_to(first, target_is_directory=True)
+    assert R.export_level(str(alias), cache, dest)["chunks"] == 1
+    np.testing.assert_array_equal(iox.open_surface(dest).read(), np.full((2, 2, 2), 29))
+
+
+def test_ct_cache_rejects_a_different_level(tmp_path):
+    vol = iox.write_zarr_layers(tmp_path / "volume.zarr", np.zeros((2, 2, 2), dtype=np.uint8))
+    (vol / "1").mkdir()
+    (vol / "1" / ".zarray").write_bytes((vol / "0" / ".zarray").read_bytes())
+    cache = tmp_path / "cache"
+    R.ChunkStore(str(vol), cache, level="0")
+    with pytest.raises(ValueError, match="different CT volume or level"):
+        R.ChunkStore(str(vol), cache, level="1")
+
+
+@pytest.mark.parametrize("entry", [".absent", "0/0/0"])
+def test_ct_cache_refuses_to_claim_legacy_entries(tmp_path, entry):
+    vol = iox.write_zarr_layers(tmp_path / "volume.zarr", np.zeros((2, 2, 2), dtype=np.uint8))
+    cache = tmp_path / "cache"
+    existing = cache / entry
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"legacy data")
+    with pytest.raises(ValueError, match="no CT source marker"):
+        R.ChunkStore(str(vol), cache)
+    assert existing.read_bytes() == b"legacy data"
+    assert not (cache / ".ct-source").exists()
+
+
+def test_ct_cache_has_one_source_when_claimed_concurrently(tmp_path, monkeypatch):
+    volumes = [
+        iox.write_zarr_layers(tmp_path / f"vol-{value}.zarr", np.full((2, 2, 2), value, dtype=np.uint8))
+        for value in (29, 71)
+    ]
+    link = R.os.link
+    ready = Barrier(2, timeout=5)
+
+    def concurrent_link(source, target):
+        if target.name == ".ct-source":
+            ready.wait()
+        link(source, target)
+
+    monkeypatch.setattr(R.os, "link", concurrent_link)
+    cache = tmp_path / "cache"
+
+    def open_cache(volume):
+        try:
+            return R.ChunkStore(str(volume), cache).volume
+        except ValueError as exc:
+            assert "different CT volume or level" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        winners = [volume for volume in pool.map(open_cache, volumes) if volume is not None]
+    assert len(winners) == 1
+    assert R.ChunkStore(winners[0], cache).volume == winners[0]
+    assert sorted(p.name for p in cache.iterdir()) == [".ct-source"]

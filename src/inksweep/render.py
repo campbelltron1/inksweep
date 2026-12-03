@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import product
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional, Sequence
 
 import numpy as np
@@ -167,9 +168,39 @@ class ChunkStore:
         else:
             self.codec = None
         self.absent_file = self.cache / ".absent"
+        self._check_cache_source()
         self.absent = set(self.absent_file.read_text().split()) if self.absent_file.exists() else set()
         self.lock = threading.Lock()
         self.fetched_bytes = 0
+
+    def _check_cache_source(self) -> None:
+        volume = self.volume if self._is_url() else str(Path(self.volume).resolve())
+        source = json.dumps([volume, str(self.level)]).encode()
+        identity = hashlib.sha256(source).hexdigest().encode() + b"\n"
+        marker = self.cache / ".ct-source"
+        try:
+            cached = marker.read_bytes()
+        except FileNotFoundError:
+            if self.absent_file.exists() or any(p.name.isdigit() for p in self.cache.iterdir()):
+                # A concurrent opener may have claimed the cache and started writing chunks.
+                try:
+                    cached = marker.read_bytes()
+                except FileNotFoundError:
+                    raise ValueError(f"{self.cache}: existing cache has no CT source marker. "
+                                     "Use an empty cache directory.") from None
+            else:
+                # Publish a complete marker without replacing another process's claim.
+                with TemporaryDirectory(dir=self.cache) as tmp:
+                    claim = Path(tmp) / marker.name
+                    claim.write_bytes(identity)
+                    try:
+                        os.link(claim, marker)
+                    except FileExistsError:
+                        pass
+                cached = marker.read_bytes()
+        if cached != identity:
+            raise ValueError(f"{self.cache}: cache belongs to a different CT volume or level. "
+                             "Use a separate cache directory.")
 
     def _is_url(self) -> bool:
         return self.volume.startswith(("http://", "https://"))

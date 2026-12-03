@@ -126,6 +126,10 @@ inksweep compare-render VC3D_RENDER.zarr SURFACE --names vc3d,inksweep --max-shi
 inksweep export-ct --volume VOLUME_URL --cache ct_cache --out ct_level0.zarr
 ```
 
+Use a separate CT cache for each volume and pyramid level. Render and export can share a cache for the same source.
+If an older cache already contains chunks or a missing-chunk list, use a fresh cache directory so the source can be
+recorded before fetching.
+
 Write negative depth ranges as `--depths=-15..15` (with `=`), so that the shell argument is not read as an option.
 
 Runs are resumable: each map has a marker (`ink/<reader>/.done/`); re-running skips finished maps and refuses to mix
