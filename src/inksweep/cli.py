@@ -224,6 +224,11 @@ def _ensemble_cfg(a: argparse.Namespace, readers: Sequence[str], defaults: dict)
                 area=tuple(int(v) for v in a.area.split(",")) if a.area else None, grey=not a.no_grey)
 
 
+def _check_cuda_memory_cap(cap: Optional[float], devices: Sequence[str]) -> None:
+    if cap is not None and any(device.split(":", 1)[0] != "cuda" for device in devices):
+        raise SystemExit("--max-gpu-mem-gb requires a CUDA device")
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     from .runner import run
     from .sweep import SweepConfig, resolve_device
@@ -244,6 +249,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                       keep_raw=not a.no_raw, keep_phases=a.keep_phases, need_masks=not a.no_need_masks,
                       resample_threads=a.resample_threads, max_gpu_mem_gb=a.max_gpu_mem_gb)
     devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus else [resolve_device(a.device)]
+    _check_cuda_memory_cap(a.max_gpu_mem_gb, devices)
     overrides: dict = {}
     for k, v in _pairs(a.tile).items():
         overrides.setdefault(k, {}).update(tile=int(v[0]), stride=int(v[0]) // 2)
@@ -335,8 +341,10 @@ def cmd_bench(a: argparse.Namespace) -> int:
             conf["batch"] = a.batch
         configs.append(conf)
     phases = tuple(tuple(int(v) for v in p.split(",")) for p in a.phase) or ((0, 0),)
+    device = resolve_device(a.device)
+    _check_cuda_memory_cap(a.max_gpu_mem_gb, [device])
     report = bench(a.surface, _csv(a.readers), parse_depths(a.depths), configs, a.out, ckpt_dir=a.ckpt_dir,
-                   download=not a.no_download, device=resolve_device(a.device), rows=_range(a.rows), cols=_range(a.cols),
+                   download=not a.no_download, device=device, rows=_range(a.rows), cols=_range(a.cols),
                    voxel_um=a.voxel_um, orientations=_csv(a.orientations), phases=phases,
                    reference_tsv=a.reference_tsv, max_gpu_mem_gb=a.max_gpu_mem_gb, profile=a.profile)
     iox.write_json(Path(a.out) / "bench.json", report)
