@@ -24,7 +24,7 @@ import shutil
 import stat
 import time
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Optional, Sequence
 
 import numpy as np
@@ -156,10 +156,29 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
     return _run_bench_config(surface, specs, paths, conf, out, cfg, sweep_device, profile)
 
 
+def _check_reader_output_aliases(specs: Sequence[ReaderSpec], directory: Path) -> None:
+    if len(specs) < 2:
+        return
+    # Probe on the output filesystem so the check follows its case and Unicode rules.
+    while not directory.is_dir():
+        directory = directory.parent
+    with TemporaryDirectory(prefix=".bench-readers-", dir=directory) as probe:
+        for spec in specs:
+            name = spec.name
+            if Path(name).name != name or name in ("", ".."):
+                raise ValueError(f"invalid benchmark reader output name: {name!r}")
+            try:
+                (Path(probe) / name).mkdir()
+            except FileExistsError as exc:
+                raise ValueError(f"aliased benchmark reader output: {name!r}") from exc
+
+
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
                       out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
     reader_checkpoints = [(spec, paths[spec.name]) for spec in specs]
-    if not _existing_output_directory(out):
+    existing = _existing_output_directory(out)
+    _check_reader_output_aliases(specs, out.parent)
+    if not existing:
         return _measure_bench_config(surface, reader_checkpoints, conf, out, cfg, device, profile)
 
     # Stage on the same filesystem and keep the prior output until a map completes.

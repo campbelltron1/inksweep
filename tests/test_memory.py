@@ -1663,3 +1663,46 @@ def test_select_runner_validates_mask_before_resolving_checkpoints(tmp_path, mon
         runner.run("surface.tif", str(tmp_path / "out"), ["fake"], cfg,
                    devices=["cpu"], phase_mask_spec=mask_spec)
     assert surface_loads == ([] if mask_spec is None else [True])
+
+
+@pytest.mark.parametrize("names", [("fake", "FAKE"), ("fake", "other")])
+@pytest.mark.parametrize("rerun", [False, True])
+def test_bench_preflights_reader_output_aliases(tmp_path, names, rerun):
+    probe = tmp_path / names[0]
+    probe.mkdir()
+    aliases = (tmp_path / names[1]).exists()
+    probe.rmdir()
+
+    out = tmp_path / "exact"
+    previous = out / "previous.tiff"
+    if rerun:
+        out.mkdir()
+        previous.write_bytes(b"previous map")
+
+    loads = []
+
+    def record_load(spec):
+        def load(paths, device):
+            loads.append(spec.name)
+            return spec.load(paths, device)
+
+        return spec.with_options(load=load)
+
+    specs = [record_load(fake_spec(name)) for name in names]
+
+    def run():
+        return B.bench_config(surface(), specs, {name: [] for name in names}, dict(mode="exact"),
+                              out, depths=[0], device="cpu")
+
+    if aliases:
+        with pytest.raises(ValueError, match="aliased benchmark reader output"):
+            run()
+        assert loads == []
+        if rerun:
+            assert previous.read_bytes() == b"previous map"
+        else:
+            assert not out.exists()
+    else:
+        assert [row["maps"] for row in run()["readers"].values()] == [1, 1]
+        assert loads == list(names)
+        assert len(list(out.rglob("*.json"))) == 2
