@@ -165,12 +165,20 @@ def _download(
                 req.add_header("Range", f"bytes={have}-")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 mode = "ab" if have and resp.status == 206 else "wb"
+                response_start = have if mode == "ab" else 0
+                content_length = resp.headers.get("Content-Length", "")
                 with open(part, mode) as f:
                     while True:
                         chunk = resp.read(1 << 22)
                         if not chunk:
                             break
                         f.write(chunk)
+                    received = f.tell() - response_start
+                if content_length.isdecimal() and received < int(content_length):
+                    raise OSError(f"incomplete HTTP response: received {received} of {content_length} bytes")
+                total = response_start + received
+                if expected_size is not None and total < expected_size:
+                    raise OSError(f"incomplete checkpoint: received {total} of {expected_size} bytes")
             os.replace(part, dest)
             return
         except Exception as exc:  # network errors: retry with back-off

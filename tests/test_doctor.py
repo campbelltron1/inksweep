@@ -301,6 +301,7 @@ def test_checkpoint_download_backs_off_only_before_retry(tmp_path, monkeypatch, 
 
     class PartialResponse(BytesIO):
         status = 206
+        headers = {}
 
     destination = tmp_path / "model.ckpt"
     partial = destination.with_suffix(".ckpt.part")
