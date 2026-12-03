@@ -684,9 +684,19 @@ def _check_ct_output_paths(out: Path, volume: str, cache: str) -> None:
                                  "choose a separate --out directory")
 
 
+_RENDER_OUTPUTS = ("mesh.tifxyz", "layers.zarr", "surface.json")
+
+
+def _validate_render_outputs(out: Path) -> None:
+    for name in _RENDER_OUTPUTS:
+        dest = out / name
+        expected_type = dest.is_file() if name == "surface.json" else dest.is_dir()
+        if dest.is_symlink() or (dest.exists() and not expected_type):
+            raise ValueError(f"unexpected render output type at {dest}")
+
+
 def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: dict) -> None:
     """Stage the render, then replace its three outputs with rollback on publication failure."""
-    names = ("mesh.tifxyz", "layers.zarr", "surface.json")
     out.mkdir(parents=True, exist_ok=True)
     staging = Path(mkdtemp(prefix=".render.", dir=out))
     new = staging / "new"
@@ -708,15 +718,11 @@ def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: di
         out_fd = os.open(out, os.O_RDONLY)
         try:
             fcntl.flock(out_fd, fcntl.LOCK_EX)
-            for name in names:
-                dest = out / name
-                expected_type = dest.is_file() if name == "surface.json" else dest.is_dir()
-                if dest.is_symlink() or (dest.exists() and not expected_type):
-                    raise ValueError(f"unexpected render output type at {dest}")
+            _validate_render_outputs(out)
             backed_up = []
             published = []
             try:
-                for name in names:
+                for name in _RENDER_OUTPUTS:
                     if (out / name).exists():
                         os.rename(out / name, previous / name)
                         backed_up.append(name)
@@ -762,6 +768,7 @@ def cmd_render(a: argparse.Namespace) -> int:
                                  "choose a separate --out directory")
 
         _check_ct_output_paths(out, a.volume, a.cache)
+        _validate_render_outputs(out)
 
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
