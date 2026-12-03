@@ -1,5 +1,6 @@
 """Inputs, resampling (Hecate prep), map export names and the comparison arithmetic."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -33,6 +34,48 @@ def test_tiff_stack_and_zarr_and_contract(tmp_path):
     s3 = iox.open_surface(c)
     assert s3.kind == "contract" and s3.voxel_size_um == 9.362
     assert np.array_equal(s3.valid_mask(), (vol > 0).all(0))
+
+
+@pytest.mark.parametrize("failure", ["write", "publish", "restore"])
+def test_zarr_replacement_preserves_previous_stack(tmp_path, monkeypatch, failure):
+    import zarr
+
+    path = tmp_path / "layers.zarr"
+    old = np.full((2, 3, 4), 29, dtype=np.uint8)
+    new = np.full_like(old, 71)
+    iox.write_zarr_layers(path, old, attrs={"generation": 1})
+    rename = iox.os.rename
+
+    def fail_rename(source, target, *args, **kwargs):
+        if Path(target) == path and (failure == "restore" or Path(source).name != "previous"):
+            raise OSError(f"injected {failure} error")
+        return rename(source, target, *args, **kwargs)
+
+    def fail_write(*args, **kwargs):
+        raise OSError("injected write error")
+
+    with monkeypatch.context() as changes:
+        if failure == "write":
+            changes.setattr(zarr.Array, "__setitem__", fail_write)
+        else:
+            changes.setattr(iox.os, "rename", fail_rename)
+        with pytest.raises(OSError, match=f"injected {failure} error") as caught:
+            iox.write_zarr_layers(path, new, attrs={"generation": 2})
+
+    previous = path
+    if failure == "restore":
+        previous, = tmp_path.glob(".layers.zarr.*/previous")
+        assert str(previous) in caught.value.__notes__[0]
+    else:
+        assert list(tmp_path.iterdir()) == [path]
+    group = zarr.open_group(str(previous), mode="r")
+    assert group.attrs["generation"] == 1
+    np.testing.assert_array_equal(group["0"][:], old)
+
+    iox.write_zarr_layers(path, new, attrs={"generation": 2})
+    group = zarr.open_group(str(path), mode="r")
+    assert group.attrs["generation"] == 2
+    np.testing.assert_array_equal(group["0"][:], new)
 
 
 def test_uint16_layers_reduced(tmp_path):

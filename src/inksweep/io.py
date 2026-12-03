@@ -12,7 +12,7 @@ Accepted inputs (:func:`open_surface`):
 
 Layer ``i`` is taken to sit at depth ``d = i - L // 2`` (the contract); nothing is reordered on reading.
 
-Writers are atomic (temporary file, then rename), so a killed run never leaves a truncated map behind.
+File writers publish by atomic rename. Zarr writers stage the full stack before publishing it.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import re
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any, Iterator, Optional, Sequence
 from uuid import uuid4
 
@@ -314,31 +315,56 @@ def write_zarr_layers(path: str | os.PathLike, layers: np.ndarray, attrs: Option
 
     This layout is read by inksweep, by villa's ``infer`` and by the PHerc. 343 scripts (which open group ``"0"``).
     """
+    import fcntl
     import numcodecs
     import shutil
     import zarr
 
     path = Path(path)
-    tmp = path.with_name(path.name + ".partial")
-    if tmp.exists():
-        shutil.rmtree(tmp)
     layers = np.ascontiguousarray(layers, dtype=np.uint8)
     n, h, w = layers.shape
     chunk = (n, min(chunks[0], h), min(chunks[1], w))
     comp = numcodecs.Blosc(cname="lz4", clevel=3, shuffle=1)
     major = int(zarr.__version__.split(".")[0])
-    if major >= 3:
-        g = zarr.open_group(str(tmp), mode="w", zarr_format=2)
-        arr = g.create_array("0", shape=layers.shape, chunks=chunk, dtype="uint8", fill_value=0,
-                             compressors=comp, chunk_key_encoding={"name": "v2", "separator": "/"})
-    else:
-        g = zarr.open_group(str(tmp), mode="w")
-        arr = g.create_dataset("0", shape=layers.shape, chunks=chunk, dtype="uint8", fill_value=0, compressor=comp,
-                               dimension_separator="/")
-    arr[:] = layers
-    if attrs:
-        g.attrs.update(json.loads(json.dumps(attrs, default=_json_default)))
-    if path.exists():
-        shutil.rmtree(path)
-    os.rename(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(mkdtemp(prefix=f".{path.name}.", dir=path.parent))
+    tmp = staging / "new"
+    backup = staging / "previous"
+    preserve_staging = False
+    try:
+        if major >= 3:
+            g = zarr.open_group(str(tmp), mode="w", zarr_format=2)
+            arr = g.create_array("0", shape=layers.shape, chunks=chunk, dtype="uint8", fill_value=0,
+                                 compressors=comp, chunk_key_encoding={"name": "v2", "separator": "/"})
+        else:
+            g = zarr.open_group(str(tmp), mode="w")
+            arr = g.create_dataset("0", shape=layers.shape, chunks=chunk, dtype="uint8", fill_value=0,
+                                   compressor=comp, dimension_separator="/")
+        arr[:] = layers
+        if attrs:
+            g.attrs.update(json.loads(json.dumps(attrs, default=_json_default)))
+
+        # Lock the parent only during publication, so writers cannot interleave rename and rollback.
+        parent_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(parent_fd, fcntl.LOCK_EX)
+            if path.is_symlink() or (path.exists() and not path.is_dir()):
+                raise ValueError(f"expected a Zarr directory at {path}")
+            if path.exists():
+                os.rename(path, backup)
+            try:
+                os.rename(tmp, path)
+            except BaseException as error:
+                if backup.exists():
+                    try:
+                        os.rename(backup, path)
+                    except OSError as restore_error:
+                        preserve_staging = True
+                        error.add_note(f"Could not restore the previous Zarr stack at {backup}: {restore_error}")
+                raise
+        finally:
+            os.close(parent_fd)
+    finally:
+        if not preserve_staging:
+            shutil.rmtree(staging, ignore_errors=True)
     return path
