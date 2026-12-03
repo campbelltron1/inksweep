@@ -481,8 +481,12 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
             raise ValueError(f"{p}: chunk {key} is outside the array shape {store.shape}: another volume's cache?")
         cached_chunks.append((p, key))
 
-    optional_metadata = {}
-    for key in (".zgroup", ".zattrs", f"{level}/.zattrs"):
+    optional_metadata: dict[str, bytes | None] = {
+        ".zgroup": b'{"zarr_format": 2}\n',
+        ".zattrs": None,
+        f"{level}/.zattrs": None,
+    }
+    for key in optional_metadata:
         try:
             data = store._get_bytes(key)
         except FileNotFoundError:
@@ -504,9 +508,12 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     arr = dest / str(level)
     _check_export_marker(dest / ".ct-export-source", store.volume_identity)
     _check_export_marker(arr / ".ct-export-layout", store.cache_identity)
-    optional_metadata.setdefault(".zgroup", b'{"zarr_format": 2}\n')
     for key, data in optional_metadata.items():
-        iox.write_bytes(dest / key, data)
+        target = dest / key
+        if data is None:
+            target.unlink(missing_ok=True)
+        else:
+            iox.write_bytes(target, data)
     iox.write_bytes(arr / ".zarray", store._zarray_bytes)
     linked = copied = encoded = 0
     for p, key in cached_chunks:

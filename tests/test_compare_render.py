@@ -519,6 +519,27 @@ def test_export_refreshes_default_group_only_in_owned_destination(tmp_path, owne
         assert sorted(dest.iterdir()) == [group]
 
 
+def test_export_removes_stale_attributes_after_source_removal(tmp_path):
+    src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    (src / "0" / ".zattrs").write_text('{"units": "stale"}')
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+
+    other_attrs = dest / "1" / ".zattrs"
+    other_attrs.parent.mkdir()
+    other_attrs.write_bytes(b'{"keep": true}')
+    for key in (".zattrs", "0/.zattrs"):
+        assert (dest / key).exists()
+        (src / key).unlink()
+
+    R.export_level(str(src), cache, dest)
+
+    assert not (dest / ".zattrs").exists()
+    assert not (dest / "0" / ".zattrs").exists()
+    assert other_attrs.read_bytes() == b'{"keep": true}'
+
+
 def test_export_rejects_chunks_outside_array_before_publication(tmp_path):
     vol = np.arange(3, dtype=np.uint8).reshape(1, 1, 3)
     src = raw_volume(tmp_path, vol, chunks=(1, 1, 2))
