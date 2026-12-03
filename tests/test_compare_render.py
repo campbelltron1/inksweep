@@ -117,6 +117,34 @@ def raw_volume(tmp_path, vol, chunks=(4, 8, 8)):
     return root
 
 
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_render_chunk_order_and_export_round_trip(tmp_path, order, compressed):
+    from numcodecs import GZip
+
+    vol = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    chunks = (2, 3, 2)
+    src = raw_volume(tmp_path, vol, chunks)
+    codec = GZip() if compressed else None
+    metadata = src / "0" / ".zarray"
+    meta = json.loads(metadata.read_text())
+    meta.update(order=order, compressor=codec.get_config() if codec else None)
+    metadata.write_text(json.dumps(meta))
+    keys = [(0, 0, 0), (0, 0, 1)]
+    for key in keys:
+        path = src / "0" / "/".join(map(str, key))
+        raw = np.frombuffer(path.read_bytes(), np.uint8).reshape(chunks).tobytes(order=order)
+        path.write_bytes(codec.encode(raw) if codec else raw)
+
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(src), cache)
+    store.ensure(keys)
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    assert np.array_equal(iox.open_surface(dest).read(), vol)
+    assert np.array_equal(store.read_box(0, 2, 0, 3, 0, 3), vol)
+
+
 def expected(vol, keys, chunks):
     want = np.zeros_like(vol)
     for c in keys:

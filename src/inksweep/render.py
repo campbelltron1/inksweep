@@ -153,6 +153,7 @@ class ChunkStore:
         self.shape = tuple(int(v) for v in self.meta["shape"])
         self.chunks = tuple(int(v) for v in self.meta["chunks"])
         self.sep = self.meta.get("dimension_separator", ".")
+        self.order = self.meta.get("order", "C")
         comp = self.meta.get("compressor")
         if comp:
             import numcodecs
@@ -224,7 +225,7 @@ class ChunkStore:
         p = self.path(c)
         if not p.exists():
             return None
-        return np.fromfile(p, np.uint8).reshape(self.chunks)
+        return np.fromfile(p, np.uint8).reshape(self.chunks, order=self.order)
 
     def read_box(self, z0: int, z1: int, y0: int, y1: int, x0: int, x1: int) -> np.ndarray:
         """``[z0:z1, y0:y1, x0:x1]`` from cached chunks; outside the volume or absent = 0."""
