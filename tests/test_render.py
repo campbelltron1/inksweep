@@ -959,3 +959,32 @@ def test_render_preserves_cache_in_new_case_alias(tmp_path):
             "--fetch-workers", "1", "--no-coarse-check",
         ])
     assert not (out / "surface.json").exists()
+
+
+@pytest.mark.parametrize("workers", [0, -1])
+@pytest.mark.parametrize("plan_only", [False, True])
+def test_render_rejects_nonpositive_fetch_workers(tmp_path, workers, plan_only):
+    from inksweep.cli import main
+
+    cache = tmp_path / "cache"
+    out = tmp_path / "out"
+    args = [
+        "render", str(tmp_path / "missing.tifxyz"), "--volume", str(tmp_path / "missing.zarr"),
+        "--cache", str(cache), "--out", str(out), "--voxel-um", "8", "--fetch-workers", str(workers),
+    ]
+    if plan_only:
+        args.append("--plan-only")
+
+    with pytest.raises(SystemExit, match="--fetch-workers must be positive"):
+        main(args)
+    assert not cache.exists()
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("workers", [0, -1])
+def test_ct_store_rejects_nonpositive_fetch_workers_before_io(tmp_path, workers):
+    cache = tmp_path / "cache"
+
+    with pytest.raises(ValueError, match="fetch workers must be positive"):
+        R.ChunkStore(str(tmp_path / "missing.zarr"), cache, workers=workers)
+    assert not cache.exists()

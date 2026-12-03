@@ -205,6 +205,8 @@ class ChunkStore:
     """
 
     def __init__(self, volume: str, cache: str | os.PathLike, workers: int = 32, level: str = "0") -> None:
+        if workers < 1:
+            raise ValueError("fetch workers must be positive")
         self.volume = volume.rstrip("/")
         self.level = level
         self.cache = Path(cache)
@@ -740,6 +742,8 @@ def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: di
 
 
 def cmd_render(a: argparse.Namespace) -> int:
+    if a.fetch_workers < 1:
+        raise SystemExit("--fetch-workers must be positive")
     try:
         _validate_layer_geometry(a.layers, a.step)
     except ValueError as exc:
