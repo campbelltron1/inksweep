@@ -29,7 +29,10 @@ def test_fetch_recovers_partial_checkpoint(tmp_path, monkeypatch, partial, statu
             raise HTTPError(url, 416, "Range Not Satisfiable", {}, None)
         response = BytesIO(content[len(partial):] if status == 206 else content)
         response.status = status
-        response.headers = {}
+        response.headers = (
+            {"Content-Range": f"bytes {len(partial)}-{len(content) - 1}/{len(content)}"}
+            if status == 206 else {}
+        )
         return response
 
     network = Mock(side_effect=respond)
@@ -66,9 +69,11 @@ def test_fetch_resumes_short_response(tmp_path, monkeypatch, partial, with_lengt
     first = BytesIO(content[len(partial):split])
     first.status = 206 if partial else 200
     first.headers = {"Content-Length": str(len(content) - len(partial))} if with_length else {}
+    if partial:
+        first.headers["Content-Range"] = f"bytes {len(partial)}-{len(content) - 1}/{len(content)}"
     second = BytesIO(content[split:])
     second.status = 206
-    second.headers = {}
+    second.headers = {"Content-Range": f"bytes {split}-{len(content) - 1}/{len(content)}"}
     network = Mock(side_effect=[first, second])
     monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
     monkeypatch.setattr(checkpoints.time, "sleep", Mock())
@@ -103,3 +108,42 @@ def test_fetch_without_response_or_pinned_length(tmp_path, monkeypatch, body):
         assert (tmp_path / "model.ckpt.bad").read_bytes() == body
         assert not (tmp_path / "model.ckpt").exists()
     network.assert_called_once()
+
+
+@pytest.mark.parametrize("content_range", ["bytes 3-11/12", "bytes 7-11/12", "bytes 6-invalid", None])
+@pytest.mark.parametrize("retry_status", [200, 206])
+def test_fetch_rejects_invalid_range_before_appending(tmp_path, monkeypatch, content_range, retry_status):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", len(content)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(content[:6])
+    attempted_reads = []
+
+    class InvalidResponse(BytesIO):
+        def read(self, size=-1):
+            attempted_reads.append(size)
+            return super().read(size)
+
+    wrong = InvalidResponse(content[3:])
+    wrong.status = 206
+    wrong.headers = {} if content_range is None else {"Content-Range": content_range}
+    correct = BytesIO(content[6:] if retry_status == 206 else content)
+    correct.status = retry_status
+    correct.headers = {"Content-Range": "bytes 6-11/12"} if retry_status == 206 else {}
+
+    def check_prefix(_):
+        assert part.read_bytes() == content[:6]
+
+    network = Mock(side_effect=[wrong, correct])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    backoff = Mock(side_effect=check_prefix)
+    monkeypatch.setattr(checkpoints.time, "sleep", backoff)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == ["bytes=6-", "bytes=6-"]
+    assert not attempted_reads
+    backoff.assert_called_once_with(5)
+    assert not (tmp_path / "model.ckpt.bad").exists()

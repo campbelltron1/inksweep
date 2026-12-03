@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -164,6 +165,11 @@ def _download(
             if have:
                 req.add_header("Range", f"bytes={have}-")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 206:
+                    content_range = resp.headers.get("Content-Range", "")
+                    byte_range = re.fullmatch(r"bytes ([0-9]+)-[0-9]+/(?:[0-9]+|\*)", content_range, re.IGNORECASE)
+                    if byte_range is None or int(byte_range[1]) != have:
+                        raise OSError(f"invalid Content-Range for checkpoint offset {have}: {content_range!r}")
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
                 content_length = resp.headers.get("Content-Length", "")
