@@ -213,8 +213,12 @@ class ChunkStore:
         self.level = level
         self.cache = Path(cache)
         self.workers = workers
-        self._zarray_bytes = self._get_bytes(f"{level}/.zarray")
-        self.meta = json.loads(self._zarray_bytes)
+        metadata_key = f"{level}/.zarray"
+        self._zarray_bytes = self._get_bytes(metadata_key)
+        try:
+            self.meta = json.loads(self._zarray_bytes, parse_constant=_reject_json_constant)
+        except ValueError as exc:
+            raise ValueError(f"{volume}: invalid CT {metadata_key} metadata: {exc}") from exc
         if not isinstance(self.meta, dict):
             raise ValueError(f"{volume}: CT .zarray metadata must be a JSON object")
         version = self.meta.get("zarr_format", 2)

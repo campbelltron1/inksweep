@@ -1140,7 +1140,7 @@ def test_render_uses_configured_fetch_workers_for_sampling(tmp_path, monkeypatch
     assert worker_counts == [1, 1]
 
 
-@pytest.mark.parametrize("fill", [-1, 256, 1.5, "7", True, [7], float("nan"), float("inf")])
+@pytest.mark.parametrize("fill", [-1, 256, 1.5, "7", True, [7], "NaN", "Infinity"])
 def test_ct_rejects_invalid_fill_before_claiming_cache(tmp_path, fill):
     level = tmp_path / "volume.zarr" / "0"
     level.mkdir(parents=True)
@@ -1294,3 +1294,28 @@ def test_ct_export_rejects_invalid_source_group(tmp_path, group):
     source_group.write_text('{ "zarr_format": 2 }\n')
     R.export_level(str(volume), cache, dest)
     assert (dest / ".zgroup").read_bytes() == source_group.read_bytes()
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_ct_export_rejects_nonstandard_array_json_before_cache_claim(tmp_path, constant):
+    volume = tmp_path / "volume.zarr"
+    level = volume / "0"
+    level.mkdir(parents=True)
+    metadata = level / ".zarray"
+    metadata.write_text(
+        '{"zarr_format": 2, "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], '
+        f'"extra": {constant}' + "}"
+    )
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+
+    with pytest.raises(ValueError, match=r"invalid CT .*0/\.zarray metadata"):
+        R.ChunkStore(str(volume), cache)
+    with pytest.raises(ValueError, match=r"invalid CT .*0/\.zarray metadata"):
+        R.export_level(str(volume), cache, dest)
+
+    assert not cache.exists()
+    assert not dest.exists()
+    metadata.write_bytes(metadata.read_bytes().replace(constant.encode(), b'"NaN"'))
+    R.export_level(str(volume), cache, dest)
+    assert (dest / "0" / ".zarray").read_bytes() == metadata.read_bytes()
