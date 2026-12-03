@@ -296,3 +296,35 @@ def test_exact_mode_keeps_reference_batch_composition(tmp_path):
     model2 = CountingDepthWeighted(W_LAYERS)
     Sweep(surface_of(vol), tmp_path / "bf", fast, device="cpu").run_map(spec, model2, 0, "reverse")
     assert sum(model2.batches) == sum(model.batches) and max(model2.batches) <= 5
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+def test_fast_resume_checks_effective_batch(tmp_path, device):
+    surf = surface_of(synthetic_volume(9))
+    spec = fake_spec()
+    spec.options["fast_batch"] = 2
+    spec.forward = lambda _module, x: torch.full_like(x[:, 0, 0], float(x.shape[0]))
+    cfg = dict(depths=[0], orientations=("reverse",), mode="fast", precision="fp32")
+
+    first = Sweep(surf, tmp_path / "original", SweepConfig(**cfg, batch=2), device=device)
+    assert first.run_reader(spec, None)[0].tiles > 0
+    old_map = first.map_path(spec, "reading", 0)
+    old_marker = first.done_path(spec, "reading", 0)
+    saved_map, saved_marker = old_map.read_bytes(), old_marker.read_bytes()
+
+    for batch in (None, 0, 2):
+        compatible = Sweep(surf, first.out, SweepConfig(**cfg, batch=batch), device=device)
+        assert compatible.run_reader(spec, None) == []
+
+    changed = SweepConfig(**cfg, batch=3)
+    fresh = Sweep(surf, tmp_path / "fresh", changed, device=device)
+    assert fresh.run_reader(spec, None)[0].tiles > 0
+    assert not np.array_equal(iox.read_tif(fresh.map_path(spec, "reading", 0)), iox.read_tif(old_map))
+
+    with pytest.raises(RuntimeError, match="made with batch 2, requested 3"):
+        Sweep(surf, first.out, changed, device=device).run_reader(spec, None)
+    assert old_map.read_bytes() == saved_map
+    assert old_marker.read_bytes() == saved_marker

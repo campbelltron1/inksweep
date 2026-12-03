@@ -342,6 +342,9 @@ class Sweep:
     def done_path(self, spec: ReaderSpec, side: str, d: int) -> Path:
         return self.out / "ink" / spec.name / ".done" / f"{side}_{depth_tag(d)}.json"
 
+    def _batch_size(self, spec: ReaderSpec) -> int:
+        return self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
+
     def is_done(self, spec: ReaderSpec, orientation: str, d: int) -> bool:
         p = self.done_path(spec, self.cfg.side(orientation), d)
         if not p.is_file():
@@ -354,6 +357,11 @@ class Sweep:
         if recorded_orientation != orientation:
             raise RuntimeError(f"{p}: made for orientation {recorded_orientation!r}, requested {orientation!r}; "
                                "use a new output folder or delete the reader's maps")
+        if self.cfg.mode == "fast":
+            batch = self._batch_size(spec)
+            if rec.get("batch") != batch:
+                raise RuntimeError(f"{p}: made with batch {rec.get('batch')}, requested {batch}; "
+                                   "use a new output folder or delete the reader's maps")
         return self.map_path(spec, self.cfg.side(orientation), d).is_file()
 
     # ------------------------------------------------------------------ geometry
@@ -629,7 +637,7 @@ class Sweep:
             self.profiler.reset()
         t0 = time.time()
         amp = autocast_dtype(spec, module, cfg)
-        bs = cfg.batch or (spec.reference_batch if cfg.mode == "exact" else fast_batch(spec))
+        bs = self._batch_size(spec)
         forward = self._forward_fn(spec, module, bs, amp)
         maps, tiles, phase_recs = [], 0, []
         for i, pad in enumerate(cfg.phases):
