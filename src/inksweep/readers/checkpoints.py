@@ -16,7 +16,6 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from http.client import IncompleteRead
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Iterable, Optional
 from urllib.error import HTTPError
 
@@ -158,6 +157,9 @@ def _download(
     expected_size: int | None = None, expected_sha256: str | None = None,
 ) -> str | None:
     """Download into the partial file and return the actual digest on a mismatch."""
+    # fetch holds the checkpoint lock, so a sidecar here is from an earlier interrupted attempt.
+    replacement_path = part.with_name(part.name + ".replacement")
+    replacement_path.unlink(missing_ok=True)
     last: Optional[Exception] = None
     restart = False
     advertised_size = None
@@ -246,8 +248,8 @@ def _download(
                                     raise OSError("empty replacement response for a nonempty checkpoint")
                             if mode == "wb" and saved_size and response_limit is not None:
                                 # Keep the previous prefix until the replacement passes its byte bound.
-                                directory = files.enter_context(TemporaryDirectory(dir=part.parent))
-                                replacement = Path(directory) / part.name
+                                replacement = replacement_path
+                                files.callback(replacement.unlink, missing_ok=True)
                             f = files.enter_context(open(replacement or part, mode))
                             if replacement is None:
                                 if mode == "wb":

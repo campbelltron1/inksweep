@@ -824,3 +824,24 @@ def test_fetch_replacement_preserves_or_updates_partial(tmp_path, monkeypatch, f
     assert {path.name for path in tmp_path.iterdir()} == {
         "model.ckpt.lock", "model.ckpt.part" if replacement == "overlong" else "model.ckpt",
     }
+
+
+
+def test_fetch_discards_abandoned_replacement_stage(tmp_path, monkeypatch):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", len(content),
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    (tmp_path / "model.ckpt.part").write_bytes(content[:6])
+    abandoned = tmp_path / "model.ckpt.part.replacement"
+    abandoned.write_bytes(b"discard these bytes")
+    response = BytesIO(content[6:])
+    response.status = 206
+    response.headers = {"Content-Range": "bytes 6-11/12"}
+    network = Mock(return_value=response)
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert network.call_args.args[0].get_header("Range") == "bytes=6-"
+    assert not abandoned.exists()
