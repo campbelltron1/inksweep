@@ -137,6 +137,8 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
                  phases: Sequence[tuple[int, int]] = ((0, 0),), device: str = "cuda",
                  max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
     """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
+    if len(depths) == 0:
+        raise ValueError("a benchmark requires at least one depth")
     _validate_phases(phases)
     label = conf.get("label") or conf["mode"]
     merge = "none" if len(phases) == 1 else "mean"
@@ -219,6 +221,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
             raise ValueError(f"duplicate benchmark output directory: {config_dir}")
         config_dirs.append(config_dir)
 
+    if len(depths) == 0:
+        raise ValueError("a benchmark requires at least one depth")
     _validate_phases(phases)
     ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],

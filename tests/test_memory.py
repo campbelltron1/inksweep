@@ -474,3 +474,27 @@ def test_bench_config_rejects_invalid_phases_before_replacing_maps(tmp_path, pha
                            depths=[0], phases=phases, device="cpu")
     finally:
         assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("entry_point", ["cli", "bench", "config"])
+def test_bench_rejects_empty_depths_before_preparation(monkeypatch, tmp_path, entry_point):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("opened the surface with no depths")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    marker = tmp_path / "exact" / "previous.tiff"
+    marker.parent.mkdir()
+    marker.write_bytes(b"previous map")
+    try:
+        with pytest.raises((SystemExit, ValueError), match="at least one depth"):
+            if entry_point == "cli":
+                cli.main(["bench", "synthetic", "--readers", "fake", "--device", "cpu",
+                          "--out", str(tmp_path), "--configs", "exact", "--depths", ","])
+            elif entry_point == "bench":
+                B.bench("synthetic", ["fake"], [], [{"mode": "exact"}], tmp_path, ckpt_dir=tmp_path, device="cpu")
+            else:
+                B.bench_config(surface(), [fake_spec()], {"fake": None}, {"mode": "exact"},
+                               marker.parent, depths=[], device="cpu")
+    finally:
+        assert marker.read_bytes() == b"previous map"
