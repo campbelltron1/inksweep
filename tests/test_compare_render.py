@@ -306,6 +306,10 @@ def test_export_chunk_publication_preserves_previous_output(tmp_path, monkeypatc
     previous_manifest = manifest.read_bytes()
     previous_files = sorted(dest.rglob("*"))
 
+    if mode in {"link", "fallback"}:
+        # Force a replacement instead of reusing the unchanged cached hard link.
+        iox.write_bytes(store.path(key), previous)
+
     replace = os.replace
     write_bytes = type(target).write_bytes
 
@@ -317,7 +321,7 @@ def test_export_chunk_publication_preserves_previous_output(tmp_path, monkeypatc
         raise OSError("cross-device link")
 
     def fail_write(path, data):
-        if path.parent == target.parent and data == previous:
+        if path.parent.name == target.parent.name and data == previous:
             write_bytes(path, b"partial")
             raise OSError("injected write error")
         return write_bytes(path, data)
@@ -658,7 +662,7 @@ def test_export_rejects_incompatible_destination(tmp_path, change):
     assert iox.open_surface(dest).read().ravel().tolist() == [29, 0]
 
 
-def test_export_retries_partial_output_and_preserves_other_level(tmp_path, monkeypatch):
+def test_export_retries_failed_copy_and_preserves_other_level(tmp_path, monkeypatch):
     import shutil
 
     src = raw_volume(tmp_path, np.array([[[29, 71]]], dtype=np.uint8), chunks=(1, 1, 1))
@@ -682,10 +686,48 @@ def test_export_retries_partial_output_and_preserves_other_level(tmp_path, monke
         with pytest.raises(OSError, match="injected interruption"):
             R.export_level(str(src), store.cache, dest, copy=True, keep_attrs=True)
 
-    assert iox.open_surface(dest).read().ravel().tolist() == [29, 0]
+    assert not (dest / "0" / ".zarray").exists()
+    assert (dest / "1" / "0" / "0" / "0").read_bytes() == bytes([29])
     R.export_level(str(src), store.cache, dest, keep_attrs=True)
     assert iox.open_surface(dest).read().ravel().tolist() == [29, 71]
     assert (dest / "1" / "0" / "0" / "0").read_bytes() == bytes([29])
+
+
+@pytest.mark.parametrize("failure", ["write", "replace"])
+def test_export_manifest_failure_preserves_previous_export(tmp_path, monkeypatch, failure):
+    src = raw_volume(tmp_path, np.array([[[29, 71]]], dtype=np.uint8), chunks=(1, 1, 1))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    dest = tmp_path / "export.zarr"
+    store.ensure([(0, 0, 0)])
+    R.export_level(str(src), store.cache, dest)
+    manifest = dest / "inksweep_export.json"
+    previous = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    store.ensure([(0, 0, 1)])
+    (src / ".zgroup").write_text('{"zarr_format": 2, "updated": true}')
+    (src / ".zattrs").unlink()
+    replace = os.replace
+
+    def fail_write(*args):
+        raise OSError("injected manifest write failure")
+
+    def fail_replace(source, target):
+        if target == manifest:
+            raise OSError("injected manifest replace failure")
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        if failure == "write":
+            patch.setattr(iox, "write_json", fail_write)
+        else:
+            patch.setattr(os, "replace", fail_replace)
+        with pytest.raises(OSError, match="injected manifest"):
+            R.export_level(str(src), store.cache, dest)
+
+    assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
+    assert not list(dest.glob(".ct-export-stage-*"))
+    assert os.path.samefile(dest / "0" / store.key((0, 0, 0)), store.path((0, 0, 0)))
+    assert R.export_level(str(src), store.cache, dest)["chunks"] == 2
+    assert iox.open_surface(dest).read().ravel().tolist() == [29, 71]
 
 
 def test_render_checks_filters_before_fetch_and_preserves_plan_and_export(tmp_path, capsys):

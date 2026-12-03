@@ -523,39 +523,105 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         optional_metadata[key] = data
 
     dest = Path(dest)
-    arr = dest / str(level)
-    _check_export_marker(dest / ".ct-export-source", store.volume_identity)
-    _check_export_marker(arr / ".ct-export-layout", store.cache_identity)
-    for key, data in optional_metadata.items():
-        target = dest / key
-        if data is None:
-            target.unlink(missing_ok=True)
-        else:
-            iox.write_bytes(target, data)
-    iox.write_bytes(arr / ".zarray", store._zarray_bytes)
-    linked = copied = encoded = 0
-    for p, key in cached_chunks:
-        target = arr / store.key(key)
-        if store.codec is not None:
-            iox.write_bytes(target, bytes(store.codec.encode(np.fromfile(p, np.uint8))))
-            encoded += 1
-            continue
-        with iox.atomic_path(target) as tmp:
-            if not copy:
+    level = str(level)
+    dest.mkdir(parents=True, exist_ok=True)
+    out_fd = os.open(dest, os.O_RDONLY)
+    try:
+        # Serialize ownership checks and publication, including group metadata shared by levels.
+        fcntl.flock(out_fd, fcntl.LOCK_EX)
+        _check_export_marker(dest / ".ct-export-source", store.volume_identity)
+        _check_export_marker(dest / level / ".ct-export-layout", store.cache_identity)
+        return _write_ct_export(dest, volume, level, store, cached_chunks, optional_metadata, copy, keep_attrs)
+    finally:
+        os.close(out_fd)
+
+
+def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
+                     cached_chunks: list[tuple[Path, tuple[int, int, int]]],
+                     optional_metadata: dict[str, bytes | None], copy: bool, keep_attrs: bool) -> dict:
+    staging = Path(mkdtemp(prefix=".ct-export-stage-", dir=dest))
+    new = staging / "new"
+    previous = staging / "previous"
+    preserve_staging = False
+    try:
+        for key, data in optional_metadata.items():
+            if data is not None:
+                iox.write_bytes(new / key, data)
+        array_path = Path(level) / ".zarray"
+        iox.write_bytes(new / array_path, store._zarray_bytes)
+        paths = [*map(Path, optional_metadata), array_path]
+        linked = copied = encoded = 0
+        for p, key in cached_chunks:
+            path = Path(level) / store.key(key)
+            target = new / path
+            if store.codec is not None:
+                iox.write_bytes(target, bytes(store.codec.encode(np.fromfile(p, np.uint8))))
+                encoded += 1
+            else:
+                if not copy:
+                    try:
+                        existing = (dest / path).lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if os.path.samestat(p.stat(), existing):
+                            linked += 1
+                            continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not copy:
+                    try:
+                        os.link(p, target)
+                    except OSError:                        # another file system: copy instead
+                        pass
+                    else:
+                        paths.append(path)
+                        linked += 1
+                        continue
+                shutil.copyfile(p, target)
+                copied += 1
+            paths.append(path)
+        summary = dict(volume=volume, level=level, out=str(dest), chunks=linked + copied + encoded, linked=linked,
+                       copied=copied, encoded=encoded, absent_listed=len(store.absent), shape=list(store.shape),
+                       chunk_shape=list(store.chunks), attrs="kept" if keep_attrs else "this level only")
+        manifest = Path("inksweep_export.json")
+        iox.write_json(new / manifest, summary)
+        paths.append(manifest)
+        backed_up = []
+        published = []
+        try:
+            for path in paths:
+                target = dest / path
+                source = new / path
+                if target.is_dir():
+                    raise IsADirectoryError(str(target))
+                if os.path.lexists(target):
+                    backup = previous / path
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(target, backup)
+                    backed_up.append(path)
+                if source.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(source, target)
+                    published.append(path)
+        except BaseException as error:
+            for path in reversed(published):
                 try:
-                    os.link(p, tmp)
-                except OSError:                            # another file system: copy instead
-                    pass
-                else:
-                    linked += 1
-                    continue
-            shutil.copyfile(p, tmp)
-            copied += 1
-    summary = dict(volume=volume, level=str(level), out=str(dest), chunks=linked + copied + encoded, linked=linked,
-                   copied=copied, encoded=encoded, absent_listed=len(store.absent), shape=list(store.shape),
-                   chunk_shape=list(store.chunks), attrs="kept" if keep_attrs else "this level only")
-    iox.write_json(dest / "inksweep_export.json", summary)
-    return summary
+                    (dest / path).unlink()
+                except OSError as exc:
+                    error.add_note(f"Could not remove {dest / path}: {exc}")
+            for path in reversed(backed_up):
+                try:
+                    os.rename(previous / path, dest / path)
+                except OSError as exc:
+                    preserve_staging = True
+                    error.add_note(f"Could not restore {dest / path}: {exc}")
+            if preserve_staging:
+                error.add_note(f"CT export recovery files retained in {staging}")
+            raise
+        return summary
+    finally:
+        if not preserve_staging:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 # ----------------------------------------------------------------------------------------------- rendering
