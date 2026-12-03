@@ -111,7 +111,8 @@ def test_fetch_without_response_or_pinned_length(tmp_path, monkeypatch, body):
 
 
 @pytest.mark.parametrize("content_range", [
-    "bytes 3-11/12", "bytes 7-11/12", "bytes 6-invalid", "bytes 6-5/12", "bytes 6-11/11", None,
+    "bytes 3-11/12", "bytes 7-11/12", "bytes 6-invalid", "bytes 6-5/12", "bytes 6-11/11",
+    "bytes 6-12/*", "bytes 6-12/13", "bytes 6-8/11", None,
 ])
 @pytest.mark.parametrize("retry_status", [200, 206])
 def test_fetch_rejects_invalid_range_before_appending(tmp_path, monkeypatch, content_range, retry_status):

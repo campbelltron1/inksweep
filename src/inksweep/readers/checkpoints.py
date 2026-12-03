@@ -179,6 +179,10 @@ def _download(
                     complete_size = int(byte_range[3]) if byte_range[3] != "*" else None
                     if end < have or (complete_size is not None and complete_size <= end):
                         raise OSError(invalid_range)
+                    if expected_size is not None and (
+                        end >= expected_size or (complete_size is not None and complete_size != expected_size)
+                    ):
+                        raise OSError(f"{invalid_range}; expected checkpoint size {expected_size}")
                     range_length = end - have + 1
                     if response_length is not None and response_length != range_length:
                         raise OSError(f"Content-Length disagrees with Content-Range: {content_range!r}")
