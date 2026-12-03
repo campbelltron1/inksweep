@@ -168,7 +168,8 @@ def _download(
                 total_size = expected_size
                 content_length = resp.headers.get("Content-Length", "")
                 response_length = int(content_length) if content_length.isdecimal() else None
-                range_length = None
+                response_limit = expected_size if resp.status == 200 else None
+                limit_description = f"checkpoint size {expected_size}"
                 if resp.status == 206:
                     content_range = resp.headers.get("Content-Range", "")
                     byte_range = re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)", content_range, re.IGNORECASE)
@@ -187,23 +188,27 @@ def _download(
                     if response_length is not None and response_length != range_length:
                         raise OSError(f"Content-Length disagrees with Content-Range: {content_range!r}")
                     response_length = range_length
+                    response_limit = range_length
+                    limit_description = f"Content-Range: {content_range!r}"
                     if total_size is None:
                         total_size = complete_size
+                elif response_limit is not None and response_length is not None and response_length > response_limit:
+                    raise OSError(f"Content-Length exceeds {limit_description}")
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
                 with open(part, mode) as f:
                     received = 0
                     while True:
                         read_size = 1 << 22
-                        if range_length is not None:
-                            read_size = min(read_size, range_length - received + 1)
+                        if response_limit is not None:
+                            read_size = min(read_size, response_limit - received + 1)
                         chunk = resp.read(read_size)
                         if not chunk:
                             break
                         received += len(chunk)
-                        if range_length is not None and received > range_length:
+                        if response_limit is not None and received > response_limit:
                             f.truncate(response_start)
-                            raise OSError(f"HTTP response exceeds Content-Range: {content_range!r}")
+                            raise OSError(f"HTTP response exceeds {limit_description}")
                         f.write(chunk)
                 if response_length is not None and received < response_length:
                     raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes")

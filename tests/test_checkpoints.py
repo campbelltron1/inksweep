@@ -207,3 +207,49 @@ def test_fetch_rolls_back_overlong_range(tmp_path, monkeypatch, suffix_size):
     backoff.assert_called_once_with(5)
     assert not part.exists()
     assert not (tmp_path / "model.ckpt.bad").exists()
+
+
+@pytest.mark.parametrize("prefix", [b"", b"pre"])
+@pytest.mark.parametrize("oversize", ["declared", "streamed"])
+def test_fetch_retries_oversized_full_response(tmp_path, monkeypatch, prefix, oversize):
+    content = b"s" * ((1 << 22) + 6)
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", len(content)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    if prefix:
+        part.write_bytes(prefix)
+
+    first = BytesIO(content + b"extra")
+    first.status = 200
+    first.headers = {"Content-Length": str(len(content) + 5)} if oversize == "declared" else {}
+    first.read = Mock(wraps=first.read)
+    second = BytesIO(content)
+    second.status = 200
+    second.headers = {"Content-Length": str(len(content))}
+    network = Mock(side_effect=[first, second])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+
+    def check_partial(_):
+        if oversize == "declared" and prefix:
+            assert part.read_bytes() == prefix
+        else:
+            assert not part.exists() or part.stat().st_size == 0
+
+    backoff = Mock(side_effect=check_partial)
+    monkeypatch.setattr(checkpoints.time, "sleep", backoff)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    initial_range = "bytes=3-" if prefix else None
+    retry_range = initial_range if oversize == "declared" else None
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == [
+        initial_range, retry_range
+    ]
+    if oversize == "declared":
+        first.read.assert_not_called()
+    else:
+        assert [call.args[0] for call in first.read.call_args_list] == [1 << 22, 7]
+    backoff.assert_called_once_with(5)
+    assert not part.exists()
+    assert not (tmp_path / "model.ckpt.bad").exists()
