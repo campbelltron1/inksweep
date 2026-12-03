@@ -650,3 +650,65 @@ def test_checkpoint_checksum_recovery(tmp_path, monkeypatch, scenario, ranges):
         assert not (tmp_path / "model.ckpt").exists()
     assert not part.exists()
     assert requests == ranges
+
+
+@pytest.mark.parametrize("outcome", ["complete", "exhausted", "stale-prefix"])
+def test_fetch_continues_segmented_ranges_without_total(tmp_path, monkeypatch, outcome):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt"
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+    part = tmp_path / "model.ckpt.part"
+
+    def response(status, body, headers):
+        result = BytesIO(body)
+        result.status = status
+        result.headers = headers
+        return result
+
+    if outcome == "stale-prefix":
+        part.write_bytes(b"xxx")
+        responses = [
+            response(206, content[3:9], {"Content-Range": "bytes 3-8/*"}),
+            response(206, content[9:], {"Content-Range": "bytes 9-11/*"}),
+            HTTPError(checkpoint.url, 416, "Range Not Satisfiable", {}, None),
+            response(200, content, {}),
+        ]
+        ranges = ["bytes=3-", "bytes=9-", "bytes=12-", None]
+    else:
+        class InterruptedResponse(BytesIO):
+            def read1(self, size=-1):
+                chunk = super().read1(size)
+                if not chunk:
+                    raise TimeoutError("lengthless response stalled")
+                return chunk
+
+        first = InterruptedResponse(content[:3])
+        first.status = 200
+        first.headers = {}
+        responses = [
+            first,
+            response(206, content[3:6], {"Content-Range": "bytes 3-5/*"}),
+            response(206, content[6:9], {"Content-Range": "bytes 6-8/*"}),
+            response(206, content[9:], {"Content-Range": "bytes 9-11/*"}),
+        ]
+        ranges = [None, "bytes=3-", "bytes=6-", "bytes=9-"]
+        if outcome == "exhausted":
+            responses[-1] = response(206, b"xxx", {"Content-Range": "bytes 9-11/*"})
+            responses.append(response(206, b"!", {"Content-Range": "bytes 12-12/*"}))
+            ranges.append("bytes=12-")
+
+    network = Mock(side_effect=responses)
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    bad = tmp_path / "model.ckpt.bad"
+    if outcome == "exhausted":
+        with pytest.raises(RuntimeError, match="downloaded file has sha256"):
+            checkpoints.fetch(checkpoint.key, tmp_path)
+        assert bad.read_bytes() == content[:9] + b"xxx!"
+        assert not (tmp_path / checkpoint.filename).exists()
+    else:
+        assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+        assert not bad.exists()
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == ranges

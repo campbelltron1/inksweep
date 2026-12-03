@@ -267,6 +267,9 @@ def _download(
             got = sha256_file(part)
             if got == expected_sha256:
                 return None
+            if resp.status == 206 and total_size is None and attempt < retries:
+                # Without a total, a complete range can still be followed by more bytes.
+                continue
             if not inherited_prefix or attempt == retries:
                 return got
             # A stale prefix can survive a valid 206. Spend the next attempt
