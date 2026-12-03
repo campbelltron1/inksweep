@@ -181,7 +181,30 @@ def test_bench_cli_requires_a_recorded_map(monkeypatch, tmp_path, failure):
     assert status == (0 if failure == "mixed" else 1)
 
 
-@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+@pytest.mark.parametrize("report_name", ["bench.json", "bench.md"])
+def test_bench_cli_rejects_report_directory_before_replacing_maps(monkeypatch, tmp_path, report_name):
+    output = tmp_path / "bench"
+    (output / report_name).mkdir(parents=True)
+    previous = output / "exact" / "previous.tif"
+    previous.parent.mkdir()
+    tifffile.imwrite(previous, np.ones((2, 2), dtype=np.uint8))
+    original = previous.read_bytes()
+
+    spec = fake_spec()
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None}, {}))
+
+    with pytest.raises(SystemExit, match="benchmark report destination is a directory") as error:
+        cli.main(["bench", "synthetic", "--device", "cpu", "--no-download", "--out", str(output),
+                  "--configs", "exact", "--depths", "0"])
+
+    assert previous.is_file() and previous.read_bytes() == original
+    assert not (output / ("bench.md" if report_name == "bench.json" else "bench.json")).exists()
+    assert str(output / report_name) in str(error.value)
+
+
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to", "directory_symlink"])
 def test_bench_cli_replaces_markdown_link_without_overwriting_its_target(monkeypatch, tmp_path, link):
     output = tmp_path / "bench"
     output.mkdir()
@@ -189,7 +212,10 @@ def test_bench_cli_replaces_markdown_link_without_overwriting_its_target(monkeyp
     timings = "fake\t0\t2\t0\n"
     reference.write_text(timings)
     markdown = output / "bench.md"
-    getattr(markdown, link)(reference)
+    if link == "directory_symlink":
+        markdown.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        getattr(markdown, link)(reference)
 
     spec = fake_spec()
     monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())

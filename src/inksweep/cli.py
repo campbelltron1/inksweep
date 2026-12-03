@@ -362,13 +362,20 @@ def cmd_bench(a: argparse.Namespace) -> int:
         _require_cuda("--max-gpu-mem-gb", [device])
     if any(conf.get("cuda_graphs") for conf in configs):
         _require_cuda("fast-graphs", [device])
+    output = Path(a.out)
+    report_json = output / "bench.json"
+    report_markdown = output / "bench.md"
+    for report_path in (report_json, report_markdown):
+        # Atomic publication replaces a symlink itself, even if it points to a directory.
+        if not report_path.is_symlink() and report_path.is_dir():
+            raise SystemExit(f"benchmark report destination is a directory: {report_path}")
     report = bench(a.surface, readers, parse_depths(a.depths), configs, a.out, ckpt_dir=a.ckpt_dir,
                    download=not a.no_download, device=device, rows=_range(a.rows), cols=_range(a.cols),
                    voxel_um=a.voxel_um, orientations=_csv(a.orientations), phases=phases,
                    reference_tsv=a.reference_tsv, max_gpu_mem_gb=a.max_gpu_mem_gb, profile=a.profile)
-    iox.write_json(Path(a.out) / "bench.json", report)
+    iox.write_json(report_json, report)
     md = markdown(report)
-    iox.write_bytes(Path(a.out) / "bench.md", (md + "\n").encode("utf-8"))
+    iox.write_bytes(report_markdown, (md + "\n").encode("utf-8"))
     print(md)
     if not any(reader["maps"] for entry in report["configs"] for reader in entry["readers"].values()):
         print("Benchmark recorded no maps. See bench.json and bench.md for details.", file=sys.stderr)
