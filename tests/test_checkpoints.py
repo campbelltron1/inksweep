@@ -712,3 +712,39 @@ def test_fetch_continues_segmented_ranges_without_total(tmp_path, monkeypatch, o
         assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
         assert not bad.exists()
     assert [call.args[0].get_header("Range") for call in network.call_args_list] == ranges
+
+
+
+@pytest.mark.parametrize("failure", [IncompleteRead(b""), TimeoutError(), None])
+@pytest.mark.parametrize("forced_restart", [False, True])
+def test_fetch_keeps_partial_when_replacement_delivers_no_bytes(tmp_path, monkeypatch, failure, forced_restart):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", size=len(content)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(content[:6])
+
+    class EmptyResponse(BytesIO):
+        status = 200
+        headers = {"Content-Length": str(len(content))}
+
+        def read1(self, size=-1):
+            if failure is not None:
+                raise failure
+            return b""
+
+    responses = [EmptyResponse()] + [OSError("unavailable")] * (3 if forced_restart else 4)
+    if forced_restart:
+        responses.insert(0, HTTPError(checkpoint.url, 416, "Range Not Satisfiable", {}, None))
+    network = Mock(side_effect=responses)
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+
+    with pytest.raises(RuntimeError, match="failed after 5 attempts"):
+        checkpoints.fetch(checkpoint.key, tmp_path)
+
+    retry_range = None if forced_restart else "bytes=6-"
+    assert part.read_bytes() == content[:6]
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == ["bytes=6-"] + [retry_range] * 4

@@ -12,6 +12,7 @@ import os
 import re
 import time
 import urllib.request
+from contextlib import ExitStack
 from dataclasses import dataclass
 from http.client import IncompleteRead
 from pathlib import Path
@@ -208,11 +209,8 @@ def _download(
                     raise OSError(f"Content-Length exceeds {limit_description}")
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
-                with open(part, mode) as f:
-                    if mode == "wb":
-                        inherited_prefix = False
-                    advertised_size = total_size if expected_size is None else None
-                    restart = False
+                with ExitStack() as files:
+                    f = None
                     received = 0
                     while True:
                         read_size = 1 << 22
@@ -231,8 +229,21 @@ def _download(
                             read_error = exc
                         received += len(chunk)
                         if response_limit is not None and received > response_limit:
-                            f.truncate(response_start)
+                            if f is not None:
+                                f.truncate(response_start)
                             raise OSError(f"HTTP response exceeds {limit_description}")
+                        if f is None:
+                            if not chunk:
+                                # Keep the previous partial if a replacement never starts.
+                                if read_error is not None:
+                                    raise read_error
+                                if response_length or total_size:
+                                    break
+                            f = files.enter_context(open(part, mode))
+                            if mode == "wb":
+                                inherited_prefix = False
+                            advertised_size = total_size if expected_size is None else None
+                            restart = False
                         if chunk:
                             f.write(chunk)
                         if read_error is not None or not chunk:
