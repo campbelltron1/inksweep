@@ -1047,3 +1047,67 @@ def test_render_rejects_unusable_output_directory_before_cache_io(tmp_path, dang
     out.symlink_to(actual, target_is_directory=True)
     assert main(args) == 0
     assert (actual / "surface.json").is_file()
+
+
+@pytest.mark.parametrize("layer_divisor", [4, 32])
+def test_render_rejects_unrepresentable_stack_before_cache_io(tmp_path, monkeypatch, layer_divisor):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    cache = tmp_path / "cache"
+    out = tmp_path / "out"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(cache), "--out", str(out),
+        "--normal-sign", "keep", "--voxel-um", "8", "--procs", "1", "--fetch-workers", "1",
+        "--layers", str(np.iinfo(np.intp).max // layer_divisor), "--step", "0",
+    ]
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("oversized stack reached CT sampling")
+
+    monkeypatch.setattr(R, "render_layers", unexpected_render)
+    assert main(args + ["--plan-only"]) == 0
+    # Use a fresh cache to check that an ordinary render leaves no side effects.
+    cache = tmp_path / "render-cache"
+    args[args.index("--cache") + 1] = str(cache)
+    with pytest.raises(SystemExit, match="layer (stack exceeds|offsets exceed) the NumPy index range"):
+        main(args)
+    assert not cache.exists()
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("shape, layer_divisor", [((8, 8, 3), 32), ((1, 1, 3), 4)])
+def test_render_layers_rejects_unrepresentable_allocations(monkeypatch, shape, layer_divisor):
+    points = np.empty(shape, dtype=np.float32)
+
+    def unexpected_arange(*args, **kwargs):
+        pytest.fail("oversized render reached offset allocation")
+
+    monkeypatch.setattr(np, "arange", unexpected_arange)
+    with pytest.raises(ValueError, match="layer (stack exceeds|offsets exceed) the NumPy index range"):
+        R.render_layers(points, points, np.iinfo(np.intp).max // layer_divisor, ())
+
+
+def test_render_uses_configured_fetch_workers_for_sampling(tmp_path, monkeypatch):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    worker_counts = []
+    store_type = R.ChunkStore
+
+    class RecordingStore(store_type):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            worker_counts.append(self.workers)
+
+    monkeypatch.setattr(R, "ChunkStore", RecordingStore)
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"), "--out", str(out),
+        "--normal-sign", "keep", "--voxel-um", "8", "--procs", "1", "--fetch-workers", "1",
+        "--layers", "1", "--no-coarse-check",
+    ]) == 0
+    assert (out / "layers.zarr").is_dir()
+    assert worker_counts == [1, 1]

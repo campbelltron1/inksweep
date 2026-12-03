@@ -589,6 +589,14 @@ def _validate_layer_geometry(n_layers: int, step: float) -> None:
         raise ValueError("--step and --layers produce nonfinite layer offsets")
 
 
+def _validate_render_allocations(n_layers: int, height: int, width: int) -> None:
+    max_index = int(np.iinfo(np.intp).max)
+    if int(n_layers) * height * width > max_index:
+        raise ValueError("layer stack exceeds the NumPy index range")
+    if n_layers > max_index // np.dtype(np.float64).itemsize:
+        raise ValueError("layer offsets exceed the NumPy index range")
+
+
 def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: tuple, step: float = 1.0,
                   flip: bool = False, tile: int = 64, procs: int = 8, max_span: int = 1500) -> np.ndarray:
     """``(n_layers, H, W)`` uint8 for precomputed surface points and normals (render pixels)."""
@@ -597,9 +605,10 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
     _validate_layer_geometry(n_layers, step)
     if tile < 1:
         raise ValueError("tile size must be positive")
+    h, w = pts.shape[:2]
+    _validate_render_allocations(n_layers, h, w)
     offs = (np.arange(n_layers) - 0.5 * (n_layers - 1)) * step
     d = -nrm if flip else nrm
-    h, w = pts.shape[:2]
     out = np.zeros((n_layers, h, w), np.uint8)
     valid = np.isfinite(pts).all(-1) & np.isfinite(d).all(-1)
     jobs = []
@@ -787,6 +796,11 @@ def cmd_render(a: argparse.Namespace) -> int:
         raise SystemExit(f"--render-scale produces a raster too large: {exc}") from None
     if H < 1 or W < 1:
         raise SystemExit(f"--render-scale produces an empty raster ({H} × {W}); increase --render-scale")
+    if not a.plan_only:
+        try:
+            _validate_render_allocations(a.layers, H, W)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     n = vertex_normals(p)
     pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
     fout, npx = (float("nan"), 0)
@@ -837,7 +851,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     if bad:
         raise SystemExit(f"{len(bad)} level-0 chunks are missing where the coarse level has data (fetch failure), "
                          f"e.g. {bad[:5]}")
-    store_args = (a.volume, str(a.cache), 4)
+    store_args = (a.volume, str(a.cache), store.workers)
     t_r = time.time()
     layers = render_layers(pts, nrm, a.layers, store_args, a.step, flip, procs=a.procs)
     render_s = time.time() - t_r
