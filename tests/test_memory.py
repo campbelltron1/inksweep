@@ -181,6 +181,28 @@ def test_bench_cli_requires_a_recorded_map(monkeypatch, tmp_path, failure):
     assert status == (0 if failure == "mixed" else 1)
 
 
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+def test_bench_cli_replaces_markdown_link_without_overwriting_its_target(monkeypatch, tmp_path, link):
+    output = tmp_path / "bench"
+    output.mkdir()
+    reference = tmp_path / "reference.tsv"
+    timings = "fake\t0\t2\t0\n"
+    reference.write_text(timings)
+    markdown = output / "bench.md"
+    getattr(markdown, link)(reference)
+
+    spec = fake_spec()
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None}, {}))
+    assert cli.main(["bench", "synthetic", "--device", "cpu", "--no-download", "--out", str(output),
+                     "--configs", "exact", "--depths", "0", "--reference-tsv", str(reference)]) == 0
+
+    assert reference.read_text() == timings
+    assert not markdown.is_symlink()
+    assert markdown.read_text().startswith("surface syn")
+
+
 def test_bench_cli_reports_tiff_decode_oom(monkeypatch, tmp_path):
     source = tmp_path / "surface.tiff"
     tifffile.imwrite(source, surface().layers, photometric="minisblack")

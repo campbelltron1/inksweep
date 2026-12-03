@@ -368,7 +368,7 @@ def cmd_bench(a: argparse.Namespace) -> int:
                    reference_tsv=a.reference_tsv, max_gpu_mem_gb=a.max_gpu_mem_gb, profile=a.profile)
     iox.write_json(Path(a.out) / "bench.json", report)
     md = markdown(report)
-    (Path(a.out) / "bench.md").write_text(md + "\n")
+    iox.write_bytes(Path(a.out) / "bench.md", (md + "\n").encode("utf-8"))
     print(md)
     if not any(reader["maps"] for entry in report["configs"] for reader in entry["readers"].values()):
         print("Benchmark recorded no maps. See bench.json and bench.md for details.", file=sys.stderr)
