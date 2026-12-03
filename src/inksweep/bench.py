@@ -3,7 +3,8 @@
 The report includes the selected device. Each configuration runs every reader at the given depths in a fresh output
 folder. The first map of each reader is reported separately (it includes cuDNN autotuning and, with ``--compile``, compilation), the rest give the steady
 state. Reference timings (``timings.tsv`` of the recipe's ``run_depth_sweep.sh``: model, d, seconds, rc; one job =
-both orientations of one depth) can be passed to report speedups against the reference pipeline.
+both orientations of one depth) can be passed to report speedups against the reference pipeline when both runs
+cover all requested depths.
 
 Peak GPU memory is the largest per-map peak of PyTorch's caching allocator (``gpu_peak_reserved_mb``, what it held
 from the driver; ``gpu_peak_allocated_mb``, what tensors used), the surface volume and the weights included. With
@@ -31,6 +32,7 @@ from .compare import REFERENCE_KEYS
 from .readers.spec import ReaderSpec
 from .runner import PEAK_KEYS, make_specs, resolve_checkpoints
 from .sweep import MapRecord, StageTimer, Sweep, SweepConfig, empty_cache
+from .tiling import centre_out
 
 
 def crop_surface(surface: iox.SurfaceVolume, rows: Optional[tuple[int, int]],
@@ -199,18 +201,22 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
                                               max_gpu_mem_gb=max_gpu_mem_gb, profile=profile))
     if reference_tsv:
         ref = reference_seconds(reference_tsv)
+        requested_depths = centre_out(depths)
+        expected_maps = len(requested_depths) * len(orientations)
         report["reference"] = {}
         for spec in specs:
             key = REFERENCE_KEYS.get(spec.name, spec.name)
             if key in ref:
-                vals = [ref[key][d] for d in depths if d in ref[key]]
+                vals = [ref[key][d] for d in requested_depths if d in ref[key]]
                 if vals:
                     # one reference job runs both orientations of a depth
                     per_map = float(np.mean(vals)) / 2.0
                     report["reference"][spec.name] = dict(seconds_per_map=per_map, jobs=len(vals))
+                    if len(vals) != len(requested_depths):
+                        continue
                     for entry in report["configs"]:
                         r = entry["readers"].get(spec.name)
-                        if r and not r.get("oom") and r.get("seconds_per_map"):
+                        if r and r["maps"] == expected_maps and not r.get("oom") and r.get("seconds_per_map"):
                             r["speedup_vs_reference"] = round(per_map / r["seconds_per_map"], 2)
     return report
 

@@ -246,3 +246,32 @@ def test_peaks_are_measured_on_cuda(tmp_path):
     spec = fake_spec()
     rec = sweep.run_map(spec, spec.load(None, sweep.device), 0, "reverse")
     assert rec.gpu_peak_allocated_mb > 0 and rec.gpu_peak_reserved_mb >= rec.gpu_peak_allocated_mb
+
+
+@pytest.mark.parametrize(
+    ("depths", "timings", "maps", "compare"),
+    [
+        ([0, 100], "fake\t0\t2\t0\nfake\t100\t200\t0\n", 2, False),
+        ([0, 1], "fake\t0\t2\t0\nfake\t1\t200\t1\n", 4, False),
+        ([0, 1, 1], "fake\t0\t2\t0\nfake\t1\t200\t0\n", 4, True),
+    ],
+)
+def test_bench_compares_reference_only_with_complete_depth_coverage(
+    tmp_path, monkeypatch, depths, timings, maps, compare,
+):
+    spec = fake_spec()
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None}, {}))
+    reference = tmp_path / "timings.tsv"
+    reference.write_text(timings)
+    report = B.bench("synthetic", [spec.name], depths, [{"mode": "exact"}], str(tmp_path / "out"),
+                     ckpt_dir="", download=False, device="cpu", orientations=("reverse", "forward"),
+                     reference_tsv=reference)
+    row = report["configs"][0]["readers"][spec.name]
+    assert row["maps"] == maps
+    if compare:
+        assert report["reference"][spec.name] == {"seconds_per_map": 50.5, "jobs": 2}
+        assert row["speedup_vs_reference"] == round(50.5 / row["seconds_per_map"], 2)
+    else:
+        assert "speedup_vs_reference" not in row
