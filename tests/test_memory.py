@@ -328,6 +328,31 @@ def test_bench_duplicate_implicit_label(tmp_path):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("alias", ["symlink", "parent"])
+def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_path, alias):
+    output = tmp_path / "bench"
+    primary = output / "primary"
+    primary.mkdir(parents=True)
+    previous_map = primary / "previous.tiff"
+    previous_map.write_bytes(b"previous map")
+    if alias == "symlink":
+        label = "second"
+        (output / label).symlink_to(primary, target_is_directory=True)
+    else:
+        label = "primary/../primary"
+
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("aliased configs must be rejected before opening the surface")
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    configs = [dict(mode="exact", label="primary"), dict(mode="exact", label=label)]
+    with pytest.raises(ValueError, match="duplicate benchmark output directory"):
+        B.bench("unused.tiff", ["fake"], [0], configs, output,
+                ckpt_dir=tmp_path, download=False, device="cpu")
+    assert previous_map.read_bytes() == b"previous map"
+
+
 @pytest.mark.parametrize("configs", ["", ",,"])
 def test_bench_cli_rejects_empty_configs(monkeypatch, tmp_path, configs):
     def unexpected_surface(*args, **kwargs):

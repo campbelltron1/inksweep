@@ -212,10 +212,13 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     if not configs:
         raise ValueError("at least one benchmark configuration is required")
     config_dirs = []
+    resolved_config_dirs: set[Path] = set()
     for conf in configs:
         config_dir = Path(out_dir) / (conf.get("label") or conf["mode"])
-        if config_dir in config_dirs:
+        resolved_dir = config_dir.resolve()
+        if resolved_dir in resolved_config_dirs:
             raise ValueError(f"duplicate benchmark output directory: {config_dir}")
+        resolved_config_dirs.add(resolved_dir)
         config_dirs.append(config_dir)
 
     sweep_configs = [
