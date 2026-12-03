@@ -441,18 +441,16 @@ def check_absent_against_coarse(store: ChunkStore, keys: Sequence[tuple[int, int
     return bad
 
 
-def _single_level_attrs(data: bytes, level: str) -> bytes:
-    """A volume's ``.zattrs`` with every OME multiscale listing only dataset ``level`` (the copy has no other)."""
-    try:
-        attrs = json.loads(data)
-    except ValueError:
-        return data
-    if not isinstance(attrs, dict):
-        return data
-    for ms in attrs.get("multiscales") or []:
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _single_level_attrs(attrs: dict, level: str) -> bytes:
+    """Limit OME multiscale dataset lists to the level being exported."""
+    for ms in attrs["multiscales"]:
         if isinstance(ms, dict) and isinstance(ms.get("datasets"), list):
             ms["datasets"] = [d for d in ms["datasets"] if isinstance(d, dict) and str(d.get("path")) == str(level)]
-    return (json.dumps(attrs, indent=1) + "\n").encode()
+    return (json.dumps(attrs, indent=1, allow_nan=False) + "\n").encode()
 
 
 def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike, level: str = "0",
@@ -500,8 +498,15 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
             version = group.get("zarr_format") if isinstance(group, dict) else None
             if type(version) is not int or version != 2:
                 raise ValueError(f"{volume}: invalid CT .zgroup metadata: expected integer zarr_format 2")
-        if key == ".zattrs" and not keep_attrs:
-            data = _single_level_attrs(data, level)
+        else:
+            try:
+                attrs = json.loads(data, parse_constant=_reject_json_constant)
+                if not isinstance(attrs, dict):
+                    raise ValueError("expected a JSON object")
+                if key == ".zattrs" and not keep_attrs and isinstance(attrs.get("multiscales"), list):
+                    data = _single_level_attrs(attrs, level)
+            except ValueError as exc:
+                raise ValueError(f"{volume}: invalid CT {key} metadata: {exc}") from exc
         optional_metadata[key] = data
 
     dest = Path(dest)

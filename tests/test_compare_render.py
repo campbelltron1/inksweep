@@ -519,6 +519,43 @@ def test_export_refreshes_default_group_only_in_owned_destination(tmp_path, owne
         assert sorted(dest.iterdir()) == [group]
 
 
+@pytest.mark.parametrize("key", [".zattrs", "0/.zattrs"])
+@pytest.mark.parametrize("keep_attrs", [False, True])
+@pytest.mark.parametrize("invalid", [b"{broken", b"[]", b'{"value": NaN}'])
+def test_export_rejects_invalid_attributes_before_publication(tmp_path, key, keep_attrs, invalid):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    previous = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    (src / ".zgroup").write_bytes(b'{"zarr_format": 2, "updated": true}')
+    (src / key).write_bytes(invalid)
+
+    with pytest.raises(ValueError, match="invalid CT .*zattrs metadata"):
+        R.export_level(str(src), cache, dest, keep_attrs=keep_attrs)
+
+    assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
+
+
+@pytest.mark.parametrize("keep_attrs", [False, True])
+def test_export_preserves_valid_attributes(tmp_path, keep_attrs):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    group_attrs = b'{"multiscales":[{"datasets":[{"path":"0"},{"path":"1"}]}],"name":"volume"}'
+    level_attrs = b'{ "units": "voxel" }\n'
+    (src / ".zattrs").write_bytes(group_attrs)
+    (src / "0" / ".zattrs").write_bytes(level_attrs)
+
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), tmp_path / "cache", dest, keep_attrs=keep_attrs)
+
+    exported = (dest / ".zattrs").read_bytes()
+    if keep_attrs:
+        assert exported == group_attrs
+    else:
+        assert json.loads(exported) == {"multiscales": [{"datasets": [{"path": "0"}]}], "name": "volume"}
+    assert (dest / "0" / ".zattrs").read_bytes() == level_attrs
+
+
 def test_export_removes_stale_attributes_after_source_removal(tmp_path):
     src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
     (src / "0" / ".zattrs").write_text('{"units": "stale"}')
