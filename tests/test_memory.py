@@ -1706,3 +1706,22 @@ def test_bench_preflights_reader_output_aliases(tmp_path, names, rerun):
         assert [row["maps"] for row in run()["readers"].values()] == [1, 1]
         assert loads == list(names)
         assert len(list(out.rglob("*.json"))) == 2
+
+
+@pytest.mark.parametrize("label", ["bench.json", "bench.md/nested"])
+def test_bench_rejects_report_collision_before_replacing_maps(monkeypatch, tmp_path, label):
+    exact = tmp_path / "exact"
+    exact.mkdir()
+    previous = exact / "previous.tiff"
+    previous.write_bytes(b"previous map")
+
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("conflicting report paths must be rejected before opening the surface")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    with pytest.raises(ValueError, match="benchmark report would replace a configuration directory"):
+        B.bench("synthetic", ["fake"], [0], [dict(mode="exact"), dict(mode="exact", label=label)],
+                tmp_path, ckpt_dir=tmp_path, device="cpu",
+                report_paths=(tmp_path / "bench.json", tmp_path / "bench.md"))
+    assert previous.read_bytes() == b"previous map"

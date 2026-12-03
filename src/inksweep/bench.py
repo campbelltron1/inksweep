@@ -410,6 +410,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     surface_keys = _input_path_keys(Path(surface_path))
     reference_keys = _input_path_keys(Path(reference_tsv)) if reference_tsv else set()
     for config_dir in config_dirs:
+        _check_report_publication(report_paths, config_dir, "a configuration directory")
         keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         _check_surface_cleanup(config_dir, keys, surface_keys)
