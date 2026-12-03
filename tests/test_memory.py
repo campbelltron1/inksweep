@@ -54,6 +54,12 @@ def test_reader_spec_rejects_embedded_nul():
         fake_spec("invalid\0reader")
 
 
+@pytest.mark.parametrize("voxel_size_um", [float("nan"), float("inf")])
+def test_reader_spec_rejects_nonfinite_voxel_size(voxel_size_um):
+    with pytest.raises(ValueError, match="voxel_size_um must be finite and positive"):
+        fake_spec().with_options(voxel_size_um=voxel_size_um)
+
+
 def test_bench_config_writes_maps_below_reader_directory(tmp_path):
     spec = fake_spec("fake.v1")
     report = B.bench_config(surface(), [spec], {spec.name: []}, {"mode": "exact"},

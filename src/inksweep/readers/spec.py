@@ -26,6 +26,7 @@ reproduce their reference implementations exactly.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional, Sequence
 
@@ -191,8 +192,8 @@ class ReaderSpec:
                 raise ValueError(f"{self.name}: {key} must be positive")
         if self.stride > self.tile:
             raise ValueError(f"{self.name}: stride {self.stride} > tile {self.tile} leaves gaps")
-        if self.voxel_size_um <= 0:
-            raise ValueError(f"{self.name}: voxel_size_um must be positive")
+        if not math.isfinite(self.voxel_size_um) or self.voxel_size_um <= 0:
+            raise ValueError(f"{self.name}: voxel_size_um must be finite and positive")
         if self.blend not in BLEND_MODES:
             raise ValueError(f"{self.name}: blend must be one of {BLEND_MODES}, got {self.blend!r}")
         if self.stitch not in STITCHES:
