@@ -93,6 +93,7 @@ def test_fetch_resumes_interrupted_chunked_response(
     ]
 
 
+@pytest.mark.parametrize("read_error", [IncompleteRead, TimeoutError])
 @pytest.mark.parametrize(
     ("prefix", "interrupted_body", "pinned_size", "requests"),
     [
@@ -104,7 +105,7 @@ def test_fetch_resumes_interrupted_chunked_response(
     ],
 )
 def test_fetch_checks_digest_after_complete_interrupted_response(
-    tmp_path, monkeypatch, prefix, interrupted_body, pinned_size, requests,
+    tmp_path, monkeypatch, prefix, interrupted_body, pinned_size, requests, read_error,
 ):
     content = b"prefixsuffix"
     checkpoint = checkpoints.Checkpoint(
@@ -119,9 +120,14 @@ def test_fetch_checks_digest_after_complete_interrupted_response(
 
     class InterruptedResponse(BytesIO):
         def read1(self, size):
-            raise IncompleteRead(interrupted_body)
+            if read_error is IncompleteRead:
+                raise IncompleteRead(interrupted_body)
+            chunk = super().read1(size)
+            if chunk:
+                return chunk
+            raise TimeoutError("response stalled")
 
-    first = InterruptedResponse()
+    first = InterruptedResponse(interrupted_body)
     first.status = 206 if prefix else 200
     first.headers = {"Content-Range": "bytes 3-11/12"} if prefix else {}
     replacement = BytesIO(content)

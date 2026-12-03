@@ -217,6 +217,9 @@ def _download(
                             # The chunk decoder can return bytes already read with the error.
                             chunk = exc.partial
                             read_error = exc
+                        except TimeoutError as exc:
+                            chunk = b""
+                            read_error = exc
                         received += len(chunk)
                         if response_limit is not None and received > response_limit:
                             f.truncate(response_start)
@@ -226,10 +229,10 @@ def _download(
                         if read_error is not None or not chunk:
                             break
                 if response_length is not None and received < response_length:
-                    raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes")
+                    raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes") from read_error
                 total = response_start + received
                 if total_size is not None and total < total_size:
-                    raise OSError(f"incomplete checkpoint: received {total} of {total_size} bytes")
+                    raise OSError(f"incomplete checkpoint: received {total} of {total_size} bytes") from read_error
                 if read_error is not None:
                     # The payload can be intact even if the final chunk marker is missing.
                     if expected_sha256 is not None and sha256_file(part) == expected_sha256:
