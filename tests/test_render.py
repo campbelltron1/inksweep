@@ -569,3 +569,38 @@ def test_render_rejects_invalid_geometry_options_before_io(tmp_path, option, val
         ])
     assert not cache.exists()
     assert not output.exists()
+
+
+@pytest.mark.parametrize("rows, cols, scale, shape", [
+    (5, 5, "0.01", "0 × 0"),
+    (3, 5, "0.0625", "0 × 1"),
+    (5, 3, "0.0625", "1 × 0"),
+])
+def test_render_rejects_empty_raster(tmp_path, rows, cols, scale, shape):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=rows, cols=cols, step=4)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    cache = tmp_path / "cache"
+    output = tmp_path / "out"
+    with pytest.raises(SystemExit, match=f"empty raster .*{shape}"):
+        main([
+            "render", str(mesh), "--volume", str(volume), "--cache", str(cache),
+            "--out", str(output), "--voxel-um", "8", "--render-scale", scale,
+            "--normal-sign", "keep", "--plan-only",
+        ])
+    assert not cache.exists()
+    assert not output.exists()
+
+
+def test_render_accepts_single_pixel_raster(tmp_path, capsys):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(tmp_path / "out"), "--voxel-um", "8", "--render-scale", "0.0625",
+        "--normal-sign", "keep", "--plan-only",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["render_hw"] == [1, 1]

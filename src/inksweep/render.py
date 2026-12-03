@@ -628,9 +628,11 @@ def cmd_render(a: argparse.Namespace) -> int:
 
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
-    n = vertex_normals(p)
     gs = float(meta["scale"][0])
     H, W = render_shape(p, gs, a.render_scale)
+    if H < 1 or W < 1:
+        raise SystemExit(f"--render-scale produces an empty raster ({H} × {W}); increase --render-scale")
+    n = vertex_normals(p)
     pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
     fout, npx = (float("nan"), 0)
     if a.umbilicus:
