@@ -426,6 +426,49 @@ def test_bench_rejects_symlink_inside_another_output(monkeypatch, tmp_path, reve
     assert marker.read_bytes() == b"previous map"
 
 
+@pytest.mark.parametrize("placement", ["inside", "chained", "separate"])
+@pytest.mark.parametrize("single_config", [False, True])
+def test_bench_cleanup_protects_surface(monkeypatch, tmp_path, placement, single_config):
+    output = tmp_path / "bench"
+    config = output / "exact"
+    config.mkdir(parents=True)
+    marker = config / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    source = (config if placement == "inside" else tmp_path) / "surface.tiff"
+    tifffile.imwrite(source, np.zeros((2, 4, 4), dtype=np.uint8), photometric="minisblack")
+    original = source.read_bytes()
+    argument = source
+    if placement == "chained":
+        (config / "linked.tiff").symlink_to(source)
+        argument = tmp_path / "alias.tiff"
+        argument.symlink_to("bench/exact/linked.tiff")
+
+    def sweep(surface, out, cfg, *, device, profile):
+        out.mkdir()
+        (out / "map.tiff").write_bytes(b"new map")
+        return SimpleNamespace(device=device, load_seconds=0.0)
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({}, None))
+    monkeypatch.setattr(B, "Sweep", sweep)
+
+    def run():
+        if single_config:
+            loaded = iox.open_surface(argument)
+            return B.bench_config(loaded, [], {}, dict(mode="exact"), config, depths=[0], device="cpu")
+        return B.bench(str(argument), ["fake"], [0], [dict(mode="exact")], output,
+                       ckpt_dir=tmp_path, download=False, device="cpu")
+
+    if placement == "separate":
+        run()
+        assert (config / "map.tiff").read_bytes() == b"new map"
+    else:
+        with pytest.raises(ValueError, match="benchmark output directory would remove the input surface"):
+            run()
+        assert marker.read_bytes() == b"previous map"
+    assert argument.read_bytes() == original
+
+
 @pytest.mark.parametrize("labels, error", [
     (("first", "FIRST"), "duplicate"),
     (("first", "FIRST/child"), "nested"),

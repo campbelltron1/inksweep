@@ -145,7 +145,11 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
     cfg = _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb)
     sweep_device = torch.device(device)
     cfg.validate_backend(sweep_device.type)
-    return _run_bench_config(surface, specs, paths, conf, Path(out), cfg, sweep_device, profile)
+    out = Path(out)
+    if surface.path is not None:
+        keys, _ = _benchmark_path_keys(out)
+        _check_surface_cleanup(out, keys, _surface_path_keys(surface.path))
+    return _run_bench_config(surface, specs, paths, conf, out, cfg, sweep_device, profile)
 
 
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
@@ -207,7 +211,7 @@ def _path_keys(path: Path) -> set[_OutputKey]:
     return {path, (info.st_dev, info.st_ino)}
 
 
-def _benchmark_output_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
+def _benchmark_path_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
     parents: set[Path] = set()
     following: set[Path] = set()
 
@@ -222,7 +226,7 @@ def _benchmark_output_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]
                 directory = candidate
                 continue
             if candidate in following:
-                raise ValueError(f"symlink loop in benchmark output directory: {path}")
+                raise ValueError(f"symlink loop in benchmark path: {path}")
             following.add(candidate)
             target = directory / candidate.readlink()
             directory = resolve_parts(Path(target.anchor), target.parts[1:])
@@ -236,6 +240,16 @@ def _benchmark_output_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]
     parents.update(resolved.parents)
     ancestors = {key for parent in parents for key in _path_keys(parent)}
     return _path_keys(resolved), ancestors
+
+
+def _surface_path_keys(path: Path) -> set[_OutputKey]:
+    keys, parents = _benchmark_path_keys(path)
+    return keys | parents
+
+
+def _check_surface_cleanup(path: Path, output_keys: set[_OutputKey], surface_keys: set[_OutputKey]) -> None:
+    if output_keys & surface_keys:
+        raise ValueError(f"benchmark output directory would remove the input surface: {path}")
 
 
 def _check_benchmark_output(path: Path, keys: set[_OutputKey], parents: set[_OutputKey],
@@ -264,9 +278,11 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     config_dirs = [Path(out_dir) / (conf.get("label") or conf["mode"]) for conf in configs]
     output_keys: set[_OutputKey] = set()
     ancestor_keys: set[_OutputKey] = set()
+    surface_keys = _surface_path_keys(Path(surface_path))
     for config_dir in config_dirs:
-        keys, parents = _benchmark_output_keys(config_dir)
+        keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
+        _check_surface_cleanup(config_dir, keys, surface_keys)
         output_keys.update(keys)
         ancestor_keys.update(parents)
 
@@ -294,12 +310,13 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     ancestor_keys.clear()
     for conf, config_dir, cfg in zip(configs, config_dirs, sweep_configs):
         # A previous sweep can create a filesystem alias that did not exist at preflight.
-        keys, parents = _benchmark_output_keys(config_dir)
+        keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
+        _check_surface_cleanup(config_dir, keys, surface_keys)
         report["configs"].append(
             _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile)
         )
-        keys, parents = _benchmark_output_keys(config_dir)
+        keys, parents = _benchmark_path_keys(config_dir)
         output_keys.update(keys)
         ancestor_keys.update(parents)
     if ref is not None:
