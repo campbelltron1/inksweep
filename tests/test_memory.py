@@ -132,6 +132,39 @@ def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path, error):
         assert ("capped at 22 GiB" in md) == bool(metadata.get("max_gpu_mem_gb"))
 
 
+@pytest.mark.parametrize("load_error", ["missing_voxel_size", "out_of_memory", None])
+def test_bench_checks_surface_before_replacing_maps(monkeypatch, tmp_path, load_error):
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    loaded = surface()
+    spec = fake_spec()
+    if load_error == "missing_voxel_size":
+        loaded.voxel_size_um = None
+    elif load_error == "out_of_memory":
+        def fail_read(*args, **kwargs):
+            raise MemoryError("surface allocation failed")
+
+        monkeypatch.setattr(type(loaded), "read", fail_read)
+
+    def run():
+        return B.bench_config(loaded, [spec], {spec.name: []}, dict(mode="exact"),
+                              out, depths=[0], device="cpu")
+
+    if load_error == "missing_voxel_size":
+        with pytest.raises(ValueError, match="voxel size is unknown"):
+            run()
+    elif load_error == "out_of_memory":
+        assert "out of memory loading the surface volume" in run()["error"]
+    else:
+        assert run()["readers"][spec.name]["maps"] == 1
+        assert not marker.exists()
+        return
+
+    assert marker.read_bytes() == b"previous map"
+
+
 def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
     run_map = S.Sweep.run_map
 
@@ -489,17 +522,11 @@ def test_bench_checks_output_parent_before_replacing_maps(monkeypatch, tmp_path,
 
     def open_surface(*args, **kwargs):
         opened.append(True)
-        return SimpleNamespace(name="fixture", shape=(1, 1, 1))
-
-    def sweep(surface, out, cfg, *, device, profile):
-        out.mkdir(parents=True)
-        (out / "map.tiff").write_bytes(b"map")
-        return SimpleNamespace(device=device, load_seconds=0.0)
+        return surface()
 
     monkeypatch.setattr(B.iox, "open_surface", open_surface)
-    monkeypatch.setattr(B, "make_specs", lambda *args: [])
-    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({}, None))
-    monkeypatch.setattr(B, "Sweep", sweep)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": []}, None))
     configs = [dict(mode="exact", label="first"), dict(mode="fast", label="parent/nested/child")]
 
     def run():
@@ -513,9 +540,10 @@ def test_bench_checks_output_parent_before_replacing_maps(monkeypatch, tmp_path,
         assert old_map.read_bytes() == b"previous map"
         assert parent.is_symlink()
     else:
-        assert len(run()["configs"]) == 2
-        assert (first / "map.tiff").read_bytes() == b"map"
-        assert (parent / "nested/child/map.tiff").read_bytes() == b"map"
+        assert [entry["readers"]["fake"]["maps"] for entry in run()["configs"]] == [1, 1]
+        assert not old_map.exists()
+        assert list(first.rglob("*.tif"))
+        assert list((parent / "nested/child").rglob("*.tif"))
 
 
 def test_bench_accepts_distinct_existing_output_directories(monkeypatch, tmp_path):
@@ -596,7 +624,7 @@ def test_bench_cleanup_protects_surface(monkeypatch, tmp_path, placement, single
     marker = config / "previous.tiff"
     marker.write_bytes(b"previous map")
     source = (config if placement == "inside" else tmp_path) / "surface.tiff"
-    tifffile.imwrite(source, np.zeros((2, 4, 4), dtype=np.uint8), photometric="minisblack")
+    tifffile.imwrite(source, surface().read(), photometric="minisblack")
     original = source.read_bytes()
     argument = source
     if placement == "chained":
@@ -604,25 +632,20 @@ def test_bench_cleanup_protects_surface(monkeypatch, tmp_path, placement, single
         argument = tmp_path / "alias.tiff"
         argument.symlink_to("bench/exact/linked.tiff")
 
-    def sweep(surface, out, cfg, *, device, profile):
-        out.mkdir()
-        (out / "map.tiff").write_bytes(b"new map")
-        return SimpleNamespace(device=device, load_seconds=0.0)
-
-    monkeypatch.setattr(B, "make_specs", lambda *args: [])
-    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({}, None))
-    monkeypatch.setattr(B, "Sweep", sweep)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": []}, None))
 
     def run():
         if single_config:
-            loaded = iox.open_surface(argument)
-            return B.bench_config(loaded, [], {}, dict(mode="exact"), config, depths=[0], device="cpu")
+            loaded = iox.open_surface(argument, voxel_size_um=9.0)
+            return B.bench_config(loaded, [fake_spec()], {"fake": []}, dict(mode="exact"), config, depths=[0], device="cpu")
         return B.bench(str(argument), ["fake"], [0], [dict(mode="exact")], output,
-                       ckpt_dir=tmp_path, download=False, device="cpu")
+                       ckpt_dir=tmp_path, download=False, device="cpu", voxel_um=9.0)["configs"][0]
 
     if placement == "separate":
-        run()
-        assert (config / "map.tiff").read_bytes() == b"new map"
+        assert run()["readers"]["fake"]["maps"] == 1
+        assert not marker.exists()
+        assert list(config.rglob("*.tif"))
     else:
         with pytest.raises(ValueError, match="benchmark output directory would remove the input surface"):
             run()

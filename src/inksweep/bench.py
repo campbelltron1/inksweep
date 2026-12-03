@@ -159,8 +159,7 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
                       out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
     label = conf.get("label") or conf["mode"]
     reader_checkpoints = [(spec, paths[spec.name]) for spec in specs]
-    if _existing_output_directory(out):    # a benchmark always computes: no resume markers from earlier runs
-        shutil.rmtree(out)
+    replace_output = _existing_output_directory(out)
     t0 = time.time()
     entry: dict = dict(label=label, config=conf, readers={})
     try:
@@ -172,6 +171,8 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
         entry.update(error=f"out of memory loading the surface volume: {_first_line(exc)}",
                      wall_s=round(time.time() - t0, 2))
         return entry
+    if replace_output:    # a benchmark always computes: no resume markers from earlier runs
+        shutil.rmtree(out)
     cache_device = sweep.device
     entry["volume_to_gpu_s"] = round(sweep.load_seconds, 3)
     for spec, checkpoint_files in reader_checkpoints:
