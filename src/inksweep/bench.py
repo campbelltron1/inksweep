@@ -263,6 +263,11 @@ def _check_checkpoint_cleanup(path: Path, output_keys: set[_OutputKey], checkpoi
         raise ValueError(f"benchmark output directory would remove a reader checkpoint: {path}")
 
 
+def _check_reference_cleanup(path: Path, output_keys: set[_OutputKey], reference_keys: set[_OutputKey]) -> None:
+    if output_keys & reference_keys:
+        raise ValueError(f"benchmark output directory would remove the reference TSV: {path}")
+
+
 def _check_benchmark_output(path: Path, keys: set[_OutputKey], parents: set[_OutputKey],
                             outputs: set[_OutputKey], ancestors: set[_OutputKey]) -> None:
     if keys & outputs:
@@ -290,10 +295,12 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     output_keys: set[_OutputKey] = set()
     ancestor_keys: set[_OutputKey] = set()
     surface_keys = _input_path_keys(Path(surface_path))
+    reference_keys = _input_path_keys(Path(reference_tsv)) if reference_tsv else set()
     for config_dir in config_dirs:
         keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         _check_surface_cleanup(config_dir, keys, surface_keys)
+        _check_reference_cleanup(config_dir, keys, reference_keys)
         output_keys.update(keys)
         ancestor_keys.update(parents)
 
@@ -328,6 +335,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         _check_surface_cleanup(config_dir, keys, surface_keys)
+        _check_reference_cleanup(config_dir, keys, reference_keys)
         _check_checkpoint_cleanup(config_dir, keys, checkpoint_keys)
         report["configs"].append(
             _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile)

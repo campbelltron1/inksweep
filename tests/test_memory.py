@@ -515,6 +515,45 @@ def test_bench_cleanup_protects_checkpoints(monkeypatch, tmp_path, placement):
     assert argument.read_bytes() == b"reader checkpoint"
 
 
+@pytest.mark.parametrize("placement", ["inside", "chained", "separate"])
+def test_bench_cleanup_protects_reference(monkeypatch, tmp_path, placement):
+    output = tmp_path / "bench"
+    first, later = output / "first", output / "later"
+    first.mkdir(parents=True)
+    later.mkdir()
+    marker = first / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    reference = (later if placement == "inside" else tmp_path) / "timings.tsv"
+    timings = "fake\t0\t2\t0\n"
+    reference.write_text(timings)
+    if placement == "chained":
+        (later / "linked.tsv").symlink_to(reference)
+        reference = tmp_path / "alias.tsv"
+        reference.symlink_to("bench/later/linked.tsv")
+
+    spec = fake_spec()
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None}, {}))
+
+    def run():
+        return B.bench("synthetic", [spec.name], [0],
+                       [dict(mode="exact", label="first"), dict(mode="exact", label="later")],
+                       output, ckpt_dir="", download=False, device="cpu", reference_tsv=reference)
+
+    if placement == "separate":
+        report = run()
+        assert report["reference"][spec.name] == {"seconds_per_map": 1.0, "jobs": 1}
+        for config in report["configs"]:
+            row = config["readers"][spec.name]
+            assert row["speedup_vs_reference"] == round(1.0 / row["seconds_per_map"], 2)
+    else:
+        with pytest.raises(ValueError, match="benchmark output directory would remove the reference TSV"):
+            run()
+        assert marker.read_bytes() == b"previous map"
+    assert reference.read_text() == timings
+
+
 @pytest.mark.parametrize("labels, error", [
     (("first", "FIRST"), "duplicate"),
     (("first", "FIRST/child"), "nested"),
