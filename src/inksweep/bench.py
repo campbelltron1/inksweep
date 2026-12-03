@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import math
 import shutil
+import stat
 import time
 from pathlib import Path
 from typing import Optional, Sequence
@@ -156,7 +157,7 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
                       out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
     label = conf.get("label") or conf["mode"]
-    if out.exists():                       # a benchmark always computes: no resume markers from earlier runs
+    if _existing_output_directory(out):    # a benchmark always computes: no resume markers from earlier runs
         shutil.rmtree(out)
     t0 = time.time()
     entry: dict = dict(label=label, config=conf, readers={})
@@ -297,6 +298,16 @@ def _check_reference_cleanup(path: Path, output_keys: set[_OutputKey], reference
         raise ValueError(f"benchmark output directory would remove the reference TSV: {path}")
 
 
+def _existing_output_directory(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"benchmark output must be a directory or absent: {path}")
+    return True
+
+
 def _check_benchmark_output(path: Path, keys: set[_OutputKey], parents: set[_OutputKey],
                             outputs: set[_OutputKey], ancestors: set[_OutputKey]) -> None:
     if keys & outputs:
@@ -334,6 +345,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         _check_surface_cleanup(config_dir, keys, surface_keys)
         _check_reference_cleanup(config_dir, keys, reference_keys)
+        _existing_output_directory(config_dir)
         output_keys.update(keys)
         ancestor_keys.update(parents)
 

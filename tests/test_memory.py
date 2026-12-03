@@ -443,6 +443,32 @@ def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_pa
     assert previous_map.read_bytes() == b"previous map"
 
 
+@pytest.mark.parametrize("kind", ["file", "symlink", "dangling symlink"])
+def test_bench_rejects_invalid_output_before_replacing_maps(monkeypatch, tmp_path, kind):
+    exact = tmp_path / "exact"
+    exact.mkdir()
+    old_map = exact / "previous.tiff"
+    old_map.write_bytes(b"previous map")
+    fast = tmp_path / "fast"
+    if kind == "file":
+        fast.write_text("existing file")
+    else:
+        target = tmp_path / "target"
+        if kind == "symlink":
+            target.mkdir()
+        fast.symlink_to(target, target_is_directory=True)
+
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("invalid outputs must be rejected before opening the surface")
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    with pytest.raises(ValueError, match="benchmark output must be a directory or absent"):
+        B.bench("unused.tiff", ["fake"], [0], [dict(mode="exact"), dict(mode="fast")],
+                tmp_path, ckpt_dir=tmp_path, download=False, device="cpu")
+    assert old_map.read_bytes() == b"previous map"
+
+
 def test_bench_accepts_distinct_existing_output_directories(monkeypatch, tmp_path):
     first = tmp_path / "first"
     first.mkdir()
