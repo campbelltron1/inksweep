@@ -173,8 +173,10 @@ def _download(
                 total_size = expected_size
                 content_length = resp.headers.get("Content-Length", "")
                 response_length = int(content_length) if content_length.isdecimal() else None
-                response_limit = expected_size if resp.status == 200 else None
-                limit_description = f"checkpoint size {expected_size}"
+                if resp.status == 200 and total_size is None:
+                    total_size = response_length
+                response_limit = total_size if resp.status == 200 else None
+                limit_description = f"checkpoint size {total_size}"
                 if resp.status == 206:
                     content_range = resp.headers.get("Content-Range", "")
                     byte_range = re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)", content_range, re.IGNORECASE)
@@ -209,7 +211,7 @@ def _download(
                 with open(part, mode) as f:
                     if mode == "wb":
                         inherited_prefix = False
-                    advertised_size = total_size if resp.status == 206 and expected_size is None else None
+                    advertised_size = total_size if expected_size is None else None
                     restart = False
                     received = 0
                     while True:

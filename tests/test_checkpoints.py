@@ -309,8 +309,13 @@ def test_fetch_resumes_using_content_range_without_content_length(tmp_path, monk
     assert [request.args[0].get_header("Range") for request in network.call_args_list] == ["bytes=6-", "bytes=9-"]
 
 
-@pytest.mark.parametrize("next_range", ["bytes 6-8/*", "bytes 6-8/13", "bytes 6-12/*"])
-def test_fetch_tracks_advertised_size_until_full_replacement(tmp_path, monkeypatch, next_range):
+@pytest.mark.parametrize(("first_total", "next_range"), [
+    ("12", "bytes 6-8/*"),
+    ("*", "bytes 6-8/*"),
+    ("11", "bytes 6-8/13"),
+    ("12", "bytes 6-12/*"),
+])
+def test_fetch_tracks_advertised_size_until_full_replacement(tmp_path, monkeypatch, first_total, next_range):
     content = b"prefixsuffix"
     checkpoint = checkpoints.Checkpoint(
         "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt"
@@ -324,22 +329,18 @@ def test_fetch_tracks_advertised_size_until_full_replacement(tmp_path, monkeypat
         return result
 
     if next_range == "bytes 6-8/*":
-        first_range = "bytes 3-5/12"
         continuation = [response(206, content[9:], {"Content-Range": "bytes 9-11/*"})]
         expected_ranges = [None, "bytes=3-", "bytes=6-", "bytes=9-"]
     else:
-        first_range = "bytes 3-5/12"
-        if next_range == "bytes 6-8/13":
-            first_range = "bytes 3-5/11"
         continuation = [
             response(200, content[:6], {"Content-Length": "12"}),
-            response(206, content[6:], {"Content-Range": "bytes 6-11/12"}),
+            response(206, content[6:], {"Content-Range": "bytes 6-11/*"}),
         ]
         expected_ranges = [None, "bytes=3-", "bytes=6-", None, "bytes=6-"]
 
     network = Mock(side_effect=[
-        response(200, content[:3], {"Content-Length": "12"}),
-        response(206, content[3:6], {"Content-Range": first_range}),
+        response(200, content[:3], {"Content-Length": "11" if first_total == "11" else "12"}),
+        response(206, content[3:6], {"Content-Range": f"bytes 3-5/{first_total}"}),
         response(206, content[6:9], {"Content-Range": next_range}),
         *continuation,
     ])
