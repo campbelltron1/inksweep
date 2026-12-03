@@ -568,11 +568,21 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
     return i0, j0, np.clip(np.floor(blk + 1e-4), 0, 255).astype(np.uint8)   # C++ truncation (measured)
 
 
+def _validate_layer_geometry(n_layers: int, step: float) -> None:
+    if not 1 <= n_layers <= np.iinfo(np.intp).max:
+        raise ValueError("--layers must be at least 1 and fit the NumPy index range")
+    if not math.isfinite(step):
+        raise ValueError("--step must be finite")
+    if not math.isfinite(0.5 * (n_layers - 1) * step):
+        raise ValueError("--step and --layers produce nonfinite layer offsets")
+
+
 def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: tuple, step: float = 1.0,
                   flip: bool = False, tile: int = 64, procs: int = 8, max_span: int = 1500) -> np.ndarray:
     """``(n_layers, H, W)`` uint8 for precomputed surface points and normals (render pixels)."""
     import multiprocessing as mp
 
+    _validate_layer_geometry(n_layers, step)
     offs = (np.arange(n_layers) - 0.5 * (n_layers - 1)) * step
     d = -nrm if flip else nrm
     h, w = pts.shape[:2]
@@ -632,10 +642,10 @@ def add_render_args(p: argparse.ArgumentParser) -> None:
 
 
 def cmd_render(a: argparse.Namespace) -> int:
-    if a.layers < 1:
-        raise SystemExit("--layers must be at least 1")
-    if not math.isfinite(a.step):
-        raise SystemExit("--step must be finite")
+    try:
+        _validate_layer_geometry(a.layers, a.step)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     for option, value in (("--render-scale", a.render_scale), ("--voxel-um", a.voxel_um)):
         if not math.isfinite(value) or value <= 0:
             raise SystemExit(f"{option} must be finite and positive")

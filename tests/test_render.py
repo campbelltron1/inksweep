@@ -571,6 +571,26 @@ def test_render_rejects_invalid_geometry_options_before_io(tmp_path, option, val
     assert not output.exists()
 
 
+def test_render_cli_rejects_nonfinite_layer_offsets_before_io(tmp_path):
+    from inksweep.cli import main
+
+    with pytest.raises(SystemExit, match="--step and --layers produce nonfinite layer offsets"):
+        main([
+            "render", str(tmp_path / "missing-mesh"), "--volume", str(tmp_path / "volume"),
+            "--cache", str(tmp_path / "cache"), "--out", str(tmp_path / "out"),
+            "--voxel-um", "8", "--layers", "5", "--step", "1e308",
+        ])
+
+
+def test_render_layers_rejects_nonfinite_layer_offsets_before_io(tmp_path):
+    pts = np.ones((1, 1, 3), dtype=np.float32)
+    cache = tmp_path / "cache"
+    with pytest.raises(ValueError, match="nonfinite layer offsets"):
+        R.render_layers(pts, pts, 5, (str(tmp_path / "volume"), str(cache), 1),
+                        step=-1e308, procs=1)
+    assert not cache.exists()
+
+
 @pytest.mark.parametrize("rows, cols, scale, shape", [
     (5, 5, "0.01", "0 × 0"),
     (3, 5, "0.0625", "0 × 1"),
