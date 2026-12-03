@@ -491,15 +491,25 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
 
 
 # ----------------------------------------------------------------------------------------------- rendering
-def _tile_box(p: np.ndarray, n: np.ndarray, v: np.ndarray, offs: np.ndarray) -> Optional[tuple[np.ndarray, np.ndarray]]:
+def _tile_box(p: np.ndarray, n: np.ndarray, v: np.ndarray, offs: np.ndarray,
+              max_span: int) -> Optional[tuple[np.ndarray, np.ndarray]]:
     q = p[v]
     m = n[v]
     if not len(q):
         return None
-    ends = np.concatenate([q + offs[0] * m, q + offs[-1] * m])
-    lo = np.floor(np.nanmin(ends, 0)).astype(int) - 1
-    hi = np.ceil(np.nanmax(ends, 0)).astype(int) + 2
-    return lo, hi
+    with np.errstate(over="ignore", invalid="ignore"):
+        ends = np.concatenate([q + offs[0] * m, q + offs[-1] * m])
+    if not np.isfinite(ends).all():
+        return None
+
+    # Pad and measure spans with Python integers so neither operation can wrap.
+    lo = [math.floor(x) - 1 for x in ends.min(axis=0)]
+    hi = [math.ceil(x) + 2 for x in ends.max(axis=0)]
+    limits = np.iinfo(np.intp)
+    for lower, upper in zip(lo, hi):
+        if lower < limits.min or upper > limits.max or upper - lower > min(max_span, limits.max):
+            return None
+    return np.array(lo, dtype=np.intp), np.array(hi, dtype=np.intp)
 
 
 def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: ChunkStore,
@@ -515,12 +525,11 @@ def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: Chunk
             v = valid[i0:i0 + tile, j0:j0 + tile]
             if not v.any():
                 continue
-            box = _tile_box(pts[i0:i0 + tile, j0:j0 + tile], nrm[i0:i0 + tile, j0:j0 + tile], v, offs)
+            box = _tile_box(pts[i0:i0 + tile, j0:j0 + tile], nrm[i0:i0 + tile, j0:j0 + tile],
+                            v, offs, max_span)
             if box is None:
                 continue
             lo, hi = box
-            if np.any(hi - lo > max_span):
-                continue
             lo = np.maximum(lo, 0)
             hi = np.minimum(hi, shape_xyz)
             if np.any(lo >= hi):
@@ -552,12 +561,10 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
     from scipy import ndimage
 
     i0, j0, p, n, v, offs, max_span = args
-    box = _tile_box(p, n, v, offs)
+    box = _tile_box(p, n, v, offs, max_span)
     if box is None:
         return i0, j0, None
     lo, hi = box
-    if np.any(hi - lo > max_span):          # folded or exploding mesh: leave the tile empty
-        return i0, j0, None
     vol = store.read_box(lo[2], hi[2], lo[1], hi[1], lo[0], hi[0])
     s = p[None] + offs[:, None, None, None] * n[None]
     sv = s[:, v]

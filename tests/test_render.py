@@ -365,6 +365,32 @@ def test_plan_chunks_skips_tile_outside_partial_edge(tmp_path):
     assert R.plan_chunks(pts, normals, offsets, store) == [(0, 0, 1)]
 
 
+@pytest.mark.parametrize(("xs", "layers", "step"), [
+    ([1e20], 1, 1.0),
+    ([-float(2**63)], 1, 1.0),
+    ([-float(2**62), float(2**62)], 1, 1.0),
+    ([1e308], 3, 1e308),
+])
+def test_render_skips_tiles_with_unrepresentable_bounds(tmp_path, monkeypatch, xs, layers, step):
+    volume = iox.write_zarr_layers(
+        tmp_path / "volume.zarr", np.full((3, 3, 7), 71, dtype=np.uint8), chunks=(4, 4)
+    )
+    store = R.ChunkStore(str(volume), tmp_path / "cache")
+    points = np.array([[[x, 1.0, 1.0] for x in xs]])
+    normals = np.broadcast_to([1.0, 0.0, 0.0], points.shape)
+    offsets = (np.arange(layers) - 0.5 * (layers - 1)) * step
+
+    def unexpected_read(*args):
+        pytest.fail("invalid tile reached read_box")
+
+    monkeypatch.setattr(R.ChunkStore, "read_box", unexpected_read)
+    with np.errstate(over="raise", invalid="raise"):
+        assert R.plan_chunks(points, normals, offsets, store) == []
+        rendered = R.render_layers(points, normals, layers, (str(volume), store.cache), step=step, procs=1)
+    assert rendered.shape == (layers, 1, len(xs))
+    assert not rendered.any()
+
+
 def test_render_plan_reports_uncached_decoded_bytes(tmp_path, capsys):
     from inksweep.cli import main
 
