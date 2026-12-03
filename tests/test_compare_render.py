@@ -231,3 +231,37 @@ def test_export_chunk_publication_preserves_previous_output(tmp_path, monkeypatc
     assert os.path.samefile(target, store.path(key)) == (mode == "link")
     assert np.array_equal(iox.open_surface(dest).read(), vol)
     assert sorted(dest.rglob("*")) == previous_files
+
+
+@pytest.mark.parametrize("key", [".zgroup", ".zattrs", "0/.zarray", "0/.zattrs"])
+def test_export_metadata_write_failure_preserves_previous_file(tmp_path, monkeypatch, key):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    (src / "0" / ".zattrs").write_text('{"units": "voxels"}')
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    target = dest / key
+    previous = target.read_bytes()
+    manifest = dest / "inksweep_export.json"
+    previous_manifest = manifest.read_bytes()
+    updated = json.loads(previous)
+    updated["updated"] = True
+    (src / key).write_text(json.dumps(updated))
+    write_bytes = type(target).write_bytes
+
+    def fail_write(path, data):
+        if json.loads(data) == updated:
+            write_bytes(path, b"partial")
+            raise OSError("injected metadata write error")
+        return write_bytes(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(target), "write_bytes", fail_write)
+        with pytest.raises(OSError, match="injected metadata write"):
+            R.export_level(str(src), cache, dest)
+
+    assert target.read_bytes() == previous
+    assert manifest.read_bytes() == previous_manifest
+    assert not list(dest.rglob("*.part*"))
+    R.export_level(str(src), cache, dest)
+    assert json.loads(target.read_bytes()) == updated

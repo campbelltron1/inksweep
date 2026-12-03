@@ -302,14 +302,16 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
             continue
         if key == ".zattrs" and not keep_attrs:
             data = _single_level_attrs(data, level)
-        (dest / key).write_bytes(data)
+        iox.write_bytes(dest / key, data)
     if not (dest / ".zgroup").exists():
-        (dest / ".zgroup").write_text(json.dumps({"zarr_format": 2}) + "\n")
-    (arr / ".zarray").write_bytes(store._get_bytes(f"{level}/.zarray"))
+        iox.write_bytes(dest / ".zgroup", b'{"zarr_format": 2}\n')
+    iox.write_bytes(arr / ".zarray", store._get_bytes(f"{level}/.zarray"))
     try:
-        (arr / ".zattrs").write_bytes(store._get_bytes(f"{level}/.zattrs"))
+        attrs = store._get_bytes(f"{level}/.zattrs")
     except (urllib.error.URLError, OSError):
         pass
+    else:
+        iox.write_bytes(arr / ".zattrs", attrs)
     size = int(np.prod(store.chunks))
     root = Path(cache)
     linked = copied = encoded = 0
