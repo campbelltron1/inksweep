@@ -328,7 +328,7 @@ def test_bench_duplicate_implicit_label(tmp_path):
     assert not out.exists()
 
 
-@pytest.mark.parametrize("alias", ["symlink", "parent"])
+@pytest.mark.parametrize("alias", ["symlink", "parent", "case"])
 def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_path, alias):
     output = tmp_path / "bench"
     primary = output / "primary"
@@ -338,8 +338,12 @@ def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_pa
     if alias == "symlink":
         label = "second"
         (output / label).symlink_to(primary, target_is_directory=True)
-    else:
+    elif alias == "parent":
         label = "primary/../primary"
+    else:
+        label = "PRIMARY"
+        if not (output / label).exists():
+            pytest.skip("requires a case-insensitive filesystem")
 
     def unexpected_surface(*args, **kwargs):
         pytest.fail("aliased configs must be rejected before opening the surface")
@@ -351,6 +355,28 @@ def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_pa
         B.bench("unused.tiff", ["fake"], [0], configs, output,
                 ckpt_dir=tmp_path, download=False, device="cpu")
     assert previous_map.read_bytes() == b"previous map"
+
+
+def test_bench_accepts_distinct_existing_output_directories(monkeypatch, tmp_path):
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "FIRST"
+    if second.exists():
+        second = tmp_path / "second"
+    second.mkdir()
+
+    class SurfaceOpened(Exception):
+        pass
+
+    def open_surface(*args, **kwargs):
+        raise SurfaceOpened
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B.iox, "open_surface", open_surface)
+    configs = [dict(mode="exact", label=path.name) for path in (first, second)]
+    with pytest.raises(SurfaceOpened):
+        B.bench("unused.tiff", ["fake"], [0], configs, tmp_path,
+                ckpt_dir=tmp_path, download=False, device="cpu")
 
 
 @pytest.mark.parametrize("configs", ["", ",,"])
