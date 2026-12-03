@@ -170,7 +170,8 @@ def _download(url: str, dest: Path, retries: int = 5, timeout: float = 60.0) -> 
             return
         except Exception as exc:  # network errors: retry with back-off
             last = exc
-            time.sleep(min(60, 5 * attempt))
+            if attempt < retries:
+                time.sleep(min(60, 5 * attempt))
     raise RuntimeError(f"download failed after {retries} attempts: {url}: {last}")
 
 
