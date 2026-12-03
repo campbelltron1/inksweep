@@ -18,7 +18,8 @@ Conventions (those of ``vc_render_tifxyz``):
 So without flipping, layer ``i`` lies at depth ``d = i - n // 2`` (+ 0.5 voxel) along ``N``. The surface-volume
 contract needs +d away from the scroll axis: ``--normal-sign auto`` measures, against the scroll's umbilicus, the share
 of pixels whose ``N`` points outward and flips the normals when it is below one half; it refuses meshes whose normals
-point both ways (share between 0.2 and 0.8) unless ``--force``. ``keep`` renders like ``vc_render_tifxyz`` without
+point both ways (share between 0.2 and 0.8) or have no valid normal samples unless ``--force``. A forced render
+with no measurement keeps the original sign. ``keep`` renders like ``vc_render_tifxyz`` without
 ``--flip-normals`` (the PHerc. 343 render), ``flip`` like ``--flip-normals``. The decision and the measured share are
 written to ``surface.json``. (For model-order renders others use ``flip-normals = not left_handed_coordinates``; with the
 contract's +d-outward stacks the readers' reading side is then the ``reverse`` orientation.)
@@ -613,10 +614,25 @@ def cmd_render(a: argparse.Namespace) -> int:
     pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
     fout, npx = (float("nan"), 0)
     if a.umbilicus:
-        fout, npx = outward_fraction(pts, nrm, load_umbilicus(a.umbilicus))
+        axis = load_umbilicus(a.umbilicus)
+        fout, npx = outward_fraction(pts, nrm, axis)
+        if not npx:
+            # The coarse grid can miss small valid regions. Scan in row batches
+            # to bound the memory used by the dense fallback.
+            outward_count = 0
+            for start in range(0, H, 64):
+                rows = slice(start, start + 64)
+                share, count = outward_fraction(pts[rows], nrm[rows], axis, every=1)
+                if count:
+                    outward_count += round(share * count)
+                    npx += count
+            if npx:
+                fout = outward_count / npx
     if a.normal_sign == "auto":
         if not a.umbilicus:
             raise SystemExit("--normal-sign auto needs --umbilicus")
+        if not npx and not a.force:
+            raise SystemExit("normal sign ambiguous: no valid normal samples; give --normal-sign or --force")
         if 0.2 < fout < 0.8 and not a.force:
             raise SystemExit(f"normal sign ambiguous: outward share {fout:.3f}; give --normal-sign or --force")
         flip = fout < 0.5

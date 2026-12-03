@@ -385,3 +385,41 @@ def test_render_reports_outward_share_as_valid_json(tmp_path, capsys, with_axis)
     assert manifest["outward_share_plus_d"] == expected
     assert (manifest["measured_px"] > 0) == with_axis
     assert attrs["inksweep_render"]["outward_share_mesh_normals"] == expected
+
+
+@pytest.mark.parametrize(("rows", "axis_x", "options", "flip", "share"), [
+    (3, 0, [], True, 0.0),
+    (3, 60, [], False, 1.0),
+    (2, 0, [], None, None),
+    (2, 0, ["--force"], False, None),
+    (2, 0, ["--normal-sign", "flip"], True, None),
+])
+def test_render_auto_normal_sign_on_sparse_mesh(tmp_path, capsys, rows, axis_x, options, flip, share):
+    import tifffile
+
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=rows, cols=3, step=2.0)
+    # Swap x and z so the mesh normals point along -x.
+    x, z = (tifffile.imread(mesh / f"{coord}.tif") for coord in ("x", "z"))
+    tifffile.imwrite(mesh / "x.tif", z)
+    tifffile.imwrite(mesh / "z.tif", x)
+    volume = make_volume(tmp_path, shape=(64, 64, 64))
+    axis = tmp_path / "axis.json"
+    axis.write_text(json.dumps({"control_points": [{"x": axis_x, "y": 0, "z": z} for z in (0, 64)]}))
+    cache = tmp_path / "cache"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(cache),
+        "--out", str(tmp_path / "surface"), "--voxel-um", "8", "--layers", "1",
+        "--umbilicus", str(axis), "--plan-only", *options,
+    ]
+
+    if flip is None:
+        with pytest.raises(SystemExit, match="no valid normal samples"):
+            main(args)
+        assert not cache.exists()
+    else:
+        assert main(args) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["flip_normals"] is flip
+        assert plan["outward_share"] == share
