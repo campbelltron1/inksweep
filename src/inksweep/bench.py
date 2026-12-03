@@ -1,7 +1,7 @@
 """``inksweep bench``: wall time, tiles/s and peak GPU memory per reader and mode on one surface volume (or a crop).
 
-Each configuration runs every reader at the given depths in a fresh output folder; the first map of each reader is
-reported separately (it includes cuDNN autotuning and, with ``--compile``, compilation), the rest give the steady
+The report includes the selected device. Each configuration runs every reader at the given depths in a fresh output
+folder. The first map of each reader is reported separately (it includes cuDNN autotuning and, with ``--compile``, compilation), the rest give the steady
 state. Reference timings (``timings.tsv`` of the recipe's ``run_depth_sweep.sh``: model, d, seconds, rc; one job =
 both orientations of one depth) can be passed to report speedups against the reference pipeline.
 
@@ -170,7 +170,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
     report: dict = dict(surface=surface.name, shape=list(surface.shape), depths=list(depths),
                         orientations=list(orientations), phases=[list(p) for p in phases],
-                        max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
+                        device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
     for conf in configs:
         label = conf.get("label") or conf["mode"]
         report["configs"].append(bench_config(surface, specs, paths, conf, Path(out_dir) / label, depths=depths,
@@ -200,6 +200,8 @@ def _gib(mb: Optional[float]) -> str:
 
 def markdown(report: dict) -> str:
     head = f"surface {report['surface']} {report['shape']}, depths {report['depths']}"
+    if report.get("device"):
+        head += f", device {report['device']}"
     if report.get("max_gpu_mem_gb"):
         head += f", CUDA allocator capped at {report['max_gpu_mem_gb']:g} GiB"
     lines = [head, "",

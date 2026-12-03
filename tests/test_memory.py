@@ -92,6 +92,21 @@ def test_bench_records_out_of_memory_and_goes_on(tmp_path):
     assert "capped at 22 GiB" in md and "| exact | bad | out of memory |" in md and "| exact | good | " in md
 
 
+def test_bench_reports_device(monkeypatch, tmp_path):
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": None}, {}))
+
+    report = B.bench("synthetic", ["fake"], [0], [{"mode": "exact"}], str(tmp_path),
+                     ckpt_dir="", download=False, device="cpu")
+
+    assert report["configs"][0]["readers"]["fake"]["maps"] == 1
+    assert report["device"] == "cpu"
+    assert ", device cpu" in B.markdown(report).splitlines()[0]
+    del report["device"]
+    assert B.markdown(report).splitlines()[0] == "surface syn [11, 70, 101], depths [0]"
+
+
 def test_bench_does_not_hide_other_errors(tmp_path):
     def broken(paths, device):
         raise ValueError("not a memory problem")
