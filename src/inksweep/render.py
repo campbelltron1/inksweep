@@ -215,6 +215,11 @@ class ChunkStore:
         self.workers = workers
         self._zarray_bytes = self._get_bytes(f"{level}/.zarray")
         self.meta = json.loads(self._zarray_bytes)
+        if not isinstance(self.meta, dict):
+            raise ValueError(f"{volume}: CT .zarray metadata must be a JSON object")
+        version = self.meta.get("zarr_format", 2)
+        if type(version) is not int or version != 2:
+            raise ValueError(f"{volume}: invalid CT zarr_format {version!r}: expected integer 2")
         if self.meta.get("dtype") not in ("|u1", "uint8"):
             raise ValueError(f"{volume}: dtype {self.meta.get('dtype')} is not uint8")
         max_index = int(np.iinfo(np.intp).max)

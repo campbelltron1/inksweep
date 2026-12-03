@@ -1200,3 +1200,48 @@ def test_ct_chunk_key_separator_round_trip(tmp_path, sep, key):
     dest = tmp_path / "export.zarr"
     R.export_level(str(level.parent), cache, dest)
     assert (dest / "0" / key).read_bytes() == b"\x2a"
+
+
+@pytest.mark.parametrize("version", [3, None, "2", 2.0, True])
+def test_ct_rejects_invalid_zarr_version_before_claiming_cache(tmp_path, version):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "zarr_format": version, "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1],
+    }))
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    with pytest.raises(ValueError, match="invalid CT zarr_format"):
+        R.export_level(str(level.parent), cache, dest)
+    assert not cache.exists()
+    assert not dest.exists()
+
+
+def test_ct_rejects_non_object_array_metadata(tmp_path):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text("[]")
+    cache = tmp_path / "cache"
+    with pytest.raises(ValueError, match="CT .zarray metadata must be a JSON object"):
+        R.ChunkStore(str(level.parent), cache)
+    assert not cache.exists()
+
+
+@pytest.mark.parametrize("version_metadata", [{}, {"zarr_format": 2}])
+def test_ct_export_preserves_zarr_version_metadata(tmp_path, version_metadata):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    zarray = level / ".zarray"
+    zarray.write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], **version_metadata,
+    }))
+    (level / "0.0.0").write_bytes(b"\x2a")
+    cache = tmp_path / "cache"
+    R.ChunkStore(str(level.parent), cache).ensure([(0, 0, 0)])
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(level.parent), cache, dest)
+    assert json.loads((dest / ".zgroup").read_text()) == {"zarr_format": 2}
+    assert (dest / "0" / ".zarray").read_bytes() == zarray.read_bytes()
+    store = R.ChunkStore(str(dest), tmp_path / "export-cache")
+    store.ensure([(0, 0, 0)])
+    assert store.read_box(0, 1, 0, 1, 0, 1).item() == 42
