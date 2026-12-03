@@ -803,3 +803,64 @@ def test_render_rejects_overlapping_mesh_paths(tmp_path, overlap):
         ])
     assert (mesh / "meta.json").read_bytes() == original
     assert not cache.exists()
+
+
+@pytest.mark.parametrize("failure", ["copy", "manifest", "publish", "rollback"])
+def test_render_rerun_preserves_previous_outputs(tmp_path, monkeypatch, failure):
+    from pathlib import Path
+
+    from inksweep import io, render
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8",
+        "--procs", "1", "--fetch-workers", "1",
+    ]
+    assert main(args + ["--layers", "1"]) == 0
+    (out / "notes.txt").write_text("keep")
+    original = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    (mesh / "new.txt").write_text("updated mesh")
+
+    def fail(*args, **kwargs):
+        raise OSError("injected render failure")
+
+    rename = render.os.rename
+
+    def fail_publication(src, dst):
+        if Path(dst) == out / "surface.json" and Path(src).parent.name == "new":
+            fail()
+        if failure == "rollback" and Path(dst) == out / "layers.zarr" and Path(src).parent.name == "previous":
+            raise OSError("injected rollback failure")
+        return rename(src, dst)
+
+    with monkeypatch.context() as patch:
+        if failure == "copy":
+            patch.setattr(render.shutil, "copytree", fail)
+        elif failure == "manifest":
+            patch.setattr(io, "write_json", fail)
+        else:
+            patch.setattr(render.os, "rename", fail_publication)
+        with pytest.raises(OSError, match="injected render failure") as error:
+            main(args + ["--layers", "3"])
+
+    if failure == "rollback":
+        recovery, = out.glob(".render.*")
+        backup = recovery / "previous" / "layers.zarr"
+        assert render.tree_sha256(backup) == json.loads(original[Path("surface.json")])["layers_tree_sha256"]
+        assert any(str(backup) in note for note in error.value.__notes__)
+        assert (out / "surface.json").read_bytes() == original[Path("surface.json")]
+        assert (out / "notes.txt").read_text() == "keep"
+        return
+
+    assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == original
+    assert main(args + ["--layers", "3"]) == 0
+    assert io.open_surface(out).layers.shape[0] == 3
+    manifest = json.loads((out / "surface.json").read_text())
+    assert manifest["n_layers"] == 3
+    assert manifest["layers_tree_sha256"] == render.tree_sha256(out / "layers.zarr")
+    assert (out / "mesh.tifxyz" / "new.txt").read_text() == "updated mesh"
+    assert (out / "notes.txt").read_text() == "keep"

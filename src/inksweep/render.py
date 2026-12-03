@@ -31,6 +31,7 @@ data where a level-0 chunk is missing, the render stops (a fetch failure, not em
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
@@ -46,7 +47,7 @@ from functools import partial
 from itertools import product
 from math import prod
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Optional, Sequence
 
 import numpy as np
@@ -657,6 +658,63 @@ def _path_contains(parent: Path, child: Path) -> bool:
     )
 
 
+def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: dict) -> None:
+    """Stage the render, then replace its three outputs with rollback on publication failure."""
+    names = ("mesh.tifxyz", "layers.zarr", "surface.json")
+    out.mkdir(parents=True, exist_ok=True)
+    staging = Path(mkdtemp(prefix=".render.", dir=out))
+    new = staging / "new"
+    previous = staging / "previous"
+    preserve_staging = False
+    try:
+        new.mkdir()
+        previous.mkdir()
+        mesh_copy = new / "mesh.tifxyz"
+        shutil.copytree(mesh, mesh_copy)
+        surface["mesh_sha256"] = {
+            name: iox.sha256_file(mesh_copy / name)
+            for name in ("x.tif", "y.tif", "z.tif", "meta.json") if (mesh_copy / name).exists()
+        }
+        iox.write_zarr_layers(new / "layers.zarr", layers, attrs=dict(inksweep_render=surface))
+        surface["layers_tree_sha256"] = tree_sha256(new / "layers.zarr")
+        iox.write_json(new / "surface.json", surface)
+
+        out_fd = os.open(out, os.O_RDONLY)
+        try:
+            fcntl.flock(out_fd, fcntl.LOCK_EX)
+            for name in names:
+                dest = out / name
+                expected_type = dest.is_file() if name == "surface.json" else dest.is_dir()
+                if dest.is_symlink() or (dest.exists() and not expected_type):
+                    raise ValueError(f"unexpected render output type at {dest}")
+            backed_up = []
+            published = []
+            try:
+                for name in names:
+                    if (out / name).exists():
+                        os.rename(out / name, previous / name)
+                        backed_up.append(name)
+                    os.rename(new / name, out / name)
+                    published.append(name)
+            except BaseException as error:
+                moves = [(out / name, new / name) for name in reversed(published)]
+                moves.extend((previous / name, out / name) for name in reversed(backed_up))
+                for source, target in moves:
+                    try:
+                        os.rename(source, target)
+                    except OSError as restore_error:
+                        preserve_staging = True
+                        error.add_note(f"Could not restore {source} to {target}: {restore_error}")
+                if preserve_staging:
+                    error.add_note(f"Render recovery files retained in {staging}")
+                raise
+        finally:
+            os.close(out_fd)
+    finally:
+        if not preserve_staging:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
 def cmd_render(a: argparse.Namespace) -> int:
     try:
         _validate_layer_geometry(a.layers, a.step)
@@ -740,10 +798,6 @@ def cmd_render(a: argparse.Namespace) -> int:
     t_r = time.time()
     layers = render_layers(pts, nrm, a.layers, store_args, a.step, flip, procs=a.procs)
     render_s = time.time() - t_r
-    out.mkdir(parents=True, exist_ok=True)
-    if mesh_out.exists():
-        shutil.rmtree(mesh_out)
-    shutil.copytree(a.tifxyz, mesh_out)
     if outward_share is None:
         plus_d = None
         positive_d = "unknown (no radial normal samples)" if a.umbilicus else "unknown (no umbilicus given)"
@@ -762,14 +816,10 @@ def cmd_render(a: argparse.Namespace) -> int:
         positive_d=positive_d, flip_normals=bool(flip), normal_sign_rule=a.normal_sign,
         outward_share_mesh_normals=outward_share, outward_share_plus_d=plus_d, measured_px=npx,
         render_scale=a.render_scale, step=a.step, mesh=Path(a.tifxyz).name,
-        mesh_sha256={f: iox.sha256_file(Path(a.tifxyz) / f) for f in ("x.tif", "y.tif", "z.tif", "meta.json")
-                     if (Path(a.tifxyz) / f).exists()},
         renderer="inksweep.render (port of the EconLearn clean-room vc_render_tifxyz renderer, MIT)",
         command=" ".join(sys.argv), chunks=len(keys), absent_chunks=sum(store.key(k) in store.absent for k in keys),
         seconds=dict(fetch=round(fetch_s, 1), render=round(render_s, 1), total=round(time.time() - t0, 1)),
         z_range=z_range)
-    iox.write_zarr_layers(out / "layers.zarr", layers, attrs=dict(inksweep_render=surface))
-    surface["layers_tree_sha256"] = tree_sha256(out / "layers.zarr")
-    iox.write_json(out / "surface.json", surface)
+    _write_render_outputs(out, Path(a.tifxyz), layers, surface)
     print(json.dumps(dict(out=str(out), shape=list(layers.shape), flip_normals=flip, seconds=surface["seconds"])))
     return 0
