@@ -212,15 +212,17 @@ class ChunkStore:
         self.volume = volume.rstrip("/")
         self.level = level
         self.cache = Path(cache)
-        self.cache.mkdir(parents=True, exist_ok=True)
         self.workers = workers
         self._zarray_bytes = self._get_bytes(f"{level}/.zarray")
         self.meta = json.loads(self._zarray_bytes)
         if self.meta.get("dtype") not in ("|u1", "uint8"):
             raise ValueError(f"{volume}: dtype {self.meta.get('dtype')} is not uint8")
-        self.shape = tuple(int(v) for v in self.meta["shape"])
-        self.chunks = tuple(int(v) for v in self.meta["chunks"])
+        max_index = int(np.iinfo(np.intp).max)
+        self.shape = self._dimensions("shape", minimum=0, maximum=max_index)
+        self.chunks = self._dimensions("chunks", minimum=1, maximum=max_index)
         self.chunk_bytes = prod(self.chunks)  # uint8, including padding in edge chunks
+        if self.chunk_bytes > max_index:
+            raise ValueError(f"{volume}: invalid CT chunks: chunk byte size exceeds the NumPy index range")
         self.sep = self.meta.get("dimension_separator", ".")
         self.order = self.meta.get("order", "C")
         self.fill_value = self.meta.get("fill_value")
@@ -233,11 +235,20 @@ class ChunkStore:
             self.codec = numcodecs.get_codec(comp)
         else:
             self.codec = None
+        self.cache.mkdir(parents=True, exist_ok=True)
         self.absent_file = self.cache / ".absent"
         self._check_cache_source()
         self.absent = set(self.absent_file.read_text().split()) if self.absent_file.exists() else set()
         self.lock = threading.Lock()
         self.fetched_bytes = 0
+
+    def _dimensions(self, field: str, minimum: int, maximum: int) -> tuple[int, int, int]:
+        values = self.meta.get(field)
+        if not isinstance(values, list) or len(values) != 3 or any(
+            type(value) is not int or not minimum <= value <= maximum for value in values
+        ):
+            raise ValueError(f"{self.volume}: invalid CT {field}: expected three integers from {minimum} to {maximum}")
+        return values[0], values[1], values[2]
 
     def _check_cache_source(self) -> None:
         volume = self.volume if self._is_url() else str(Path(self.volume).resolve())
@@ -432,7 +443,7 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     so the copy holds the same bytes as the bucket; compressed ones are re-encoded with the volume's codec.
     """
     store = ChunkStore(volume, cache, level=level)
-    size = int(np.prod(store.chunks))
+    size = store.chunk_bytes
     root = Path(cache)
     cached_chunks = []
     for p in sorted(root.glob("*/*/*")):

@@ -119,6 +119,32 @@ def test_absent_chunks_are_not_cached_as_zero(tmp_path):
     assert not store.path((5, 5, 5)).exists()
 
 
+@pytest.mark.parametrize(("field", "dimensions"), [
+    ("chunks", [0, 1, 2]),
+    ("chunks", [1, 2]),
+    ("chunks", [1, 2, 1.5]),
+    ("chunks", [int(np.iinfo(np.intp).max), 2, 1]),
+    ("shape", [-1, 1, 2]),
+    ("shape", [True, 1, 2]),
+    ("shape", [1, 1, 2, 3]),
+    ("shape", [1, 1, int(np.iinfo(np.intp).max) + 1]),
+])
+def test_ct_cache_rejects_invalid_dimensions_before_claiming_cache(tmp_path, field, dimensions):
+    level = tmp_path / "volume" / "0"
+    level.mkdir(parents=True)
+    metadata = dict(dtype="|u1", shape=[1, 1, 2], chunks=[1, 1, 2])
+    zarray = level / ".zarray"
+    zarray.write_text(json.dumps({**metadata, field: dimensions}))
+    cache = tmp_path / "cache"
+
+    with pytest.raises(ValueError, match=f"invalid CT {field}"):
+        R.ChunkStore(str(level.parent), cache)
+
+    assert not cache.exists()
+    zarray.write_text(json.dumps(metadata))
+    assert R.ChunkStore(str(level.parent), cache).chunk_bytes == 2
+
+
 @pytest.mark.parametrize("failure", ["write", "replace"])
 def test_chunk_cache_cleans_up_failed_publication(tmp_path, monkeypatch, failure):
     level = tmp_path / "volume" / "0"
