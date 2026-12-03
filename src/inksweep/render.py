@@ -224,6 +224,8 @@ class ChunkStore:
         if self.chunk_bytes > max_index:
             raise ValueError(f"{volume}: invalid CT chunks: chunk byte size exceeds the NumPy index range")
         self.sep = self.meta.get("dimension_separator", ".")
+        if self.sep not in (".", "/"):
+            raise ValueError(f"{volume}: invalid CT dimension_separator {self.sep!r}: expected '.' or '/'")
         self.order = self.meta.get("order", "C")
         if self.order not in ("C", "F"):
             raise ValueError(f"{volume}: invalid CT order {self.order!r}: expected 'C' or 'F'")

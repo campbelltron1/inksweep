@@ -1168,3 +1168,35 @@ def test_ct_preserves_sparse_fill_and_export_metadata(tmp_path, fill, expected):
     dest = tmp_path / "export.zarr"
     R.export_level(str(level.parent), cache, dest)
     assert (dest / "0" / ".zarray").read_bytes() == zarray.read_bytes()
+
+
+@pytest.mark.parametrize("sep", ["", "-", None, 1])
+def test_ct_rejects_invalid_chunk_key_separator(tmp_path, sep):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], "dimension_separator": sep,
+    }))
+    cache = tmp_path / "cache"
+    with pytest.raises(ValueError, match="invalid CT dimension_separator"):
+        R.ChunkStore(str(level.parent), cache)
+    assert not cache.exists()
+
+
+@pytest.mark.parametrize("sep, key", [(None, "0.0.0"), (".", "0.0.0"), ("/", "0/0/0")])
+def test_ct_chunk_key_separator_round_trip(tmp_path, sep, key):
+    level = tmp_path / "volume.zarr" / "0"
+    chunk = level / key
+    chunk.parent.mkdir(parents=True)
+    chunk.write_bytes(b"\x2a")
+    meta = {"zarr_format": 2, "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1]}
+    if sep is not None:
+        meta["dimension_separator"] = sep
+    (level / ".zarray").write_text(json.dumps(meta))
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(level.parent), cache)
+    store.ensure([(0, 0, 0)])
+    assert store.read_box(0, 1, 0, 1, 0, 1).item() == 42
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(level.parent), cache, dest)
+    assert (dest / "0" / key).read_bytes() == b"\x2a"
