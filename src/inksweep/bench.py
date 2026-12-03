@@ -32,7 +32,7 @@ import torch
 from . import io as iox
 from .compare import REFERENCE_KEYS
 from .readers.spec import ReaderSpec
-from .runner import PEAK_KEYS, make_specs, resolve_checkpoints
+from .runner import PEAK_KEYS, make_specs, resolve_checkpoints, validate_unique_reader_names
 from .sweep import MapRecord, StageTimer, Sweep, SweepConfig, empty_cache
 from .tiling import centre_out
 
@@ -143,6 +143,7 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
                  phases: Sequence[tuple[int, int]] = ((0, 0),), device: str = "cuda",
                  max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
     """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
+    validate_unique_reader_names(specs)
     cfg = _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb)
     sweep_device = torch.device(device)
     cfg.validate_backend(sweep_device.type)

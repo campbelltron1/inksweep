@@ -47,10 +47,14 @@ def make_specs(names: Sequence[str], plugins: Sequence[str] = (), overrides: Opt
         if changes:
             spec = spec.with_options(**changes)
         out.append(spec)
-    names_seen = [s.name for s in out]
-    if len(set(names_seen)) != len(names_seen):
-        raise ValueError(f"duplicate reader names: {names_seen}")
+    validate_unique_reader_names(out)
     return out
+
+
+def validate_unique_reader_names(specs: Sequence[ReaderSpec]) -> None:
+    names = [spec.name for spec in specs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate reader names: {names}")
 
 
 def resolve_checkpoints(specs: Sequence[ReaderSpec], ckpt_dir: str, download: bool,

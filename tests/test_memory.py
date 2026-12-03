@@ -699,6 +699,22 @@ def test_bench_config_checks_reader_mapping_before_cleanup(tmp_path, missing):
         assert not marker.exists()
 
 
+@pytest.mark.parametrize("names", [("shared", "shared"), ("first", "second", "first")])
+def test_bench_config_rejects_duplicate_reader_names_before_cleanup(tmp_path, names):
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    specs = [fake_spec(name) for name in names]
+    paths = {name: [] for name in names}
+
+    with pytest.raises(ValueError, match="duplicate reader names"):
+        B.bench_config(surface(), specs, paths, dict(mode="exact"), out,
+                       depths=[0], device="cpu")
+
+    assert marker.read_bytes() == b"previous map"
+
+
 @pytest.mark.parametrize("placement", ["inside", "chained", "separate"])
 def test_bench_cleanup_protects_reference(monkeypatch, tmp_path, placement):
     output = tmp_path / "bench"
