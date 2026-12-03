@@ -385,3 +385,37 @@ def test_fetch_restarts_after_rejected_range(tmp_path, monkeypatch, outcome):
         if outcome == "segmented":
             expected_ranges.append("bytes=6-")
         assert ranges == expected_ranges
+
+
+@pytest.mark.parametrize("status", [401, 404, 410, 416, 408, 429, 503])
+def test_fetch_retries_only_recoverable_http_errors(tmp_path, monkeypatch, status):
+    content = b"checkpoint"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", size=len(content)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    stale = b"x" * len(content)
+    part.write_bytes(stale)
+
+    response = BytesIO(content)
+    response.status = 200
+    response.headers = {"Content-Length": str(len(content))}
+    error = HTTPError(checkpoint.url, status, "test response", {}, None)
+    retryable = status in (408, 429, 503)
+    network = Mock(side_effect=[error, response] if retryable else [error] * 5)
+    backoff = Mock()
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", backoff)
+
+    if retryable:
+        assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+        assert network.call_count == 2
+        backoff.assert_called_once_with(5)
+    else:
+        with pytest.raises(RuntimeError, match=f"HTTP Error {status}"):
+            checkpoints.fetch(checkpoint.key, tmp_path)
+        assert network.call_count == 1
+        backoff.assert_not_called()
+        assert part.read_bytes() == stale
+    assert all(call.args[0].get_header("Range") is None for call in network.call_args_list)

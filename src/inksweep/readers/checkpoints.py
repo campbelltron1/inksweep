@@ -221,10 +221,12 @@ def _download(
         except Exception as exc:  # network errors: retry with back-off
             last = exc
             if isinstance(exc, HTTPError):
+                exc.close()
                 if have and exc.code == 416:
                     # Keep the old partial until a replacement response can be written.
                     restart = True
-                exc.close()
+                elif 400 <= exc.code < 500 and exc.code not in (408, 429):
+                    raise RuntimeError(f"checkpoint request failed: {url}: {exc}") from exc
             if attempt < retries:
                 time.sleep(min(60, 5 * attempt))
     raise RuntimeError(f"download failed after {retries} attempts: {url}: {last}")
