@@ -391,6 +391,13 @@ class Sweep:
             if rec.get("batch") != batch:
                 raise RuntimeError(f"{p}: made with batch {rec.get('batch')}, requested {batch}; "
                                    "use a new output folder or delete the reader's maps")
+        recorded_device = rec.get("device")
+        if recorded_device is None:
+            return None  # a legacy marker cannot establish which backend produced the map
+        recorded_backend = recorded_device.partition(":")[0]
+        if recorded_backend != self.device.type:
+            raise RuntimeError(f"{p}: made on backend {recorded_backend!r}, requested {self.device.type!r}; "
+                               "use a new output folder or delete the reader's maps")
         surface_digest = rec.get("surface_digest")
         if surface_digest is None:
             return None  # a legacy marker cannot establish which surface produced the map

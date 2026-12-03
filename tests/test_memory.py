@@ -644,7 +644,7 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel, device
 
     fresh = run()
     assert fresh["timings"]["per_reader"]["fake"]["maps"] == 2
-    sweep = S.Sweep(surface(), tmp_path, cfg, device="cpu")
+    sweep = S.Sweep(surface(), tmp_path, cfg, device=device)
     retained = sweep.map_path(spec, "reading", 0)
     saved = retained.read_bytes()
 
@@ -768,3 +768,39 @@ def test_resume_verifies_phase_selection_mask(monkeypatch, tmp_path, device, wor
     assert not run(mask).get("resumed")
     assert run(mask)["resumed"]
     assert path.read_bytes() == saved_map
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires Apple MPS")
+@pytest.mark.parametrize("initial_device,other_device", [("cpu", "mps"), ("mps", "cpu")])
+@pytest.mark.parametrize("worker", [False, True])
+def test_resume_rejects_different_backend(monkeypatch, tmp_path, initial_device, other_device, worker):
+    from queue import Queue
+
+    spec = fake_spec()
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",), precision="fp16")
+    monkeypatch.setattr(S.iox, "open_surface", lambda **kwargs: source)
+
+    def run(device):
+        if not worker:
+            records = []
+            sweep = S.Sweep(source, tmp_path, cfg, device=device)
+            sweep.run_reader(spec, None, on_map=lambda rec: records.append({"tiles": rec.tiles}),
+                             on_resume=records.append)
+            return records[0]
+        jobs, results = Queue(), Queue()
+        jobs.put(S.plan_jobs([spec], cfg)[0])
+        jobs.put(None)
+        S._worker(0, device, {}, str(tmp_path), cfg, lambda: [spec], {"fake": None}, jobs, results, None)
+        kind, record = results.get_nowait()
+        if kind == "error":
+            raise RuntimeError(record)
+        assert kind == "ok"
+        return record
+
+    assert run(initial_device)["tiles"] == 24
+    assert run(initial_device)["resumed"]
+    files = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    with pytest.raises(RuntimeError, match=rf"made on backend '{initial_device}', requested '{other_device}'"):
+        run(other_device)
+    assert files == {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
