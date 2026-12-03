@@ -176,7 +176,20 @@ class ChunkStore:
     def _check_cache_source(self) -> None:
         volume = self.volume if self._is_url() else str(Path(self.volume).resolve())
         source = json.dumps([volume, str(self.level)]).encode()
-        identity = hashlib.sha256(source).hexdigest().encode() + b"\n"
+        layout = {
+            "zarr_format": self.meta.get("zarr_format", 2),
+            "shape": self.shape,
+            "chunks": self.chunks,
+            "dimension_separator": self.sep,
+            "order": self.order,
+            "fill_value": self.fill_value,
+            "compressor": self.meta.get("compressor") or None,
+            "filters": self.meta.get("filters") or [],
+        }
+        # Both accepted dtype spellings denote the same one-byte unsigned values.
+        legacy_identity = hashlib.sha256(source).hexdigest().encode() + b"\n"
+        layout_digest = hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest().encode()
+        identity = b"v2 " + legacy_identity.rstrip() + b" " + layout_digest + b"\n"
         marker = self.cache / ".ct-source"
         try:
             cached = marker.read_bytes()
@@ -198,8 +211,10 @@ class ChunkStore:
                     except FileExistsError:
                         pass
                 cached = marker.read_bytes()
+        if cached == legacy_identity:
+            raise ValueError(f"{self.cache}: cache marker has no array layout. Use an empty cache directory.")
         if cached != identity:
-            raise ValueError(f"{self.cache}: cache belongs to a different CT volume or level. "
+            raise ValueError(f"{self.cache}: cache belongs to a different CT volume or level, or array layout. "
                              "Use a separate cache directory.")
 
     def _is_url(self) -> bool:

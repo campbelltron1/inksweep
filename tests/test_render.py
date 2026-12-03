@@ -1,4 +1,5 @@
 """The clean-room renderer on a synthetic plane through a synthetic volume (layer order and normal sign)."""
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -208,3 +209,70 @@ def test_ct_cache_has_one_source_when_claimed_concurrently(tmp_path, monkeypatch
     assert len(winners) == 1
     assert R.ChunkStore(winners[0], cache).volume == winners[0]
     assert sorted(p.name for p in cache.iterdir()) == [".ct-source"]
+
+
+@pytest.mark.parametrize("operation", ["render", "export"])
+def test_ct_cache_rejects_a_changed_chunk_layout(tmp_path, operation):
+    voxels = np.arange(8, dtype=np.uint8).reshape((2, 2, 2))
+    vol = iox.write_zarr_layers(tmp_path / "volume.zarr", voxels)
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(vol), cache)
+    key = (0, 0, 0)
+    store.ensure([key])
+    saved = store.path(key).read_bytes()
+    marker = cache / ".ct-source"
+    claim = marker.read_bytes()
+    zarray = vol / "0" / ".zarray"
+    meta = json.loads(zarray.read_bytes())
+    zarray.write_text(json.dumps({**meta, "order": "F"}))
+    (vol / "0" / store.key(key)).write_bytes(bytes(store.codec.encode(voxels.tobytes(order="F"))))
+    dest = tmp_path / "export.zarr"
+
+    with pytest.raises(ValueError, match="CT volume.*array layout"):
+        if operation == "export":
+            R.export_level(str(vol), cache, dest)
+        else:
+            points = np.zeros((2, 2, 3))
+            R.render_layers(points, points, 1, (str(vol), cache), tile=1, procs=1)
+
+    assert not dest.exists()
+    assert store.path(key).read_bytes() == saved
+    assert marker.read_bytes() == claim
+    fresh = R.ChunkStore(str(vol), tmp_path / "fresh")
+    fresh.ensure([key])
+    np.testing.assert_array_equal(fresh.chunk(key), voxels)
+
+
+def test_ct_cache_ignores_equivalent_metadata(tmp_path):
+    voxels = np.arange(8, dtype=np.uint8).reshape((2, 2, 2))
+    vol = iox.write_zarr_layers(tmp_path / "volume.zarr", voxels)
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(vol), cache)
+    key = (0, 0, 0)
+    store.ensure([key])
+    zarray = vol / "0" / ".zarray"
+    meta = json.loads(zarray.read_bytes())
+    meta["description"] = "Edited without changing the array"
+    zarray.write_text(json.dumps(meta, sort_keys=True, indent=2))
+    reused = R.ChunkStore(str(vol), cache)
+    assert reused.ensure([key]) == 0
+    dest = tmp_path / "export.zarr"
+    assert R.export_level(str(vol), cache, dest)["chunks"] == 1
+    np.testing.assert_array_equal(iox.open_surface(dest).read(), voxels)
+
+
+def test_ct_cache_preserves_source_only_claim(tmp_path):
+    voxels = np.full((2, 2, 2), 29, dtype=np.uint8)
+    vol = iox.write_zarr_layers(tmp_path / "volume.zarr", voxels)
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(vol), cache)
+    key = (0, 0, 0)
+    store.ensure([key])
+    saved = store.path(key).read_bytes()
+    marker = cache / ".ct-source"
+    legacy = hashlib.sha256(json.dumps([str(vol.resolve()), "0"]).encode()).hexdigest() + "\n"
+    marker.write_text(legacy)
+    with pytest.raises(ValueError, match="no array layout"):
+        R.ChunkStore(str(vol), cache)
+    assert marker.read_text() == legacy
+    assert store.path(key).read_bytes() == saved
