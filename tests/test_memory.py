@@ -361,7 +361,7 @@ def test_bench_reads_reference_before_preparing_inputs(monkeypatch, tmp_path, is
 @pytest.mark.parametrize(("orientations", "message"), [
     ("down", "orientation 'down'"),
     ("", "at least one orientation"),
-    ("reverse,reverse", "duplicate benchmark orientations"),
+    ("reverse,reverse", "duplicate sweep orientations"),
 ])
 def test_bench_invalid_orientations_preserve_previous_maps(monkeypatch, tmp_path, orientations, message):
     monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())

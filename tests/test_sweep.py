@@ -255,6 +255,33 @@ def test_resume_rejects_reversed_reading_orientation(tmp_path, device):
     assert not np.array_equal(iox.read_tif(fresh.map_path(spec, "reading", 0)), iox.read_tif(old_map))
 
 
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+def test_sweep_orientation_override_validated_before_writing(tmp_path, device):
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device=device)
+    spec = fake_spec()
+    for orientations, message in [
+        (("reverse", "reverse"), "duplicate sweep orientations"),
+        (("reverse", "invalid"), "orientation 'invalid'"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            sweep.run_reader(spec, None, orientations=orientations)
+        assert not list(tmp_path.rglob("*.tif"))
+
+    records = sweep.run_reader(spec, None, orientations=("reverse", "forward"))
+    assert [record.orientation for record in records] == ["reverse", "forward"]
+    assert [record.tiles for record in records] == [24, 24]
+    assert all(sweep.map_path(spec, side, 0).is_file() for side in ("reading", "blind"))
+
+
+def test_sweep_config_rejects_duplicate_orientations():
+    cfg = SweepConfig(depths=[0], orientations=("reverse", "reverse"))
+    with pytest.raises(ValueError, match="duplicate sweep orientations"):
+        cfg.validate()
+
+
 class CountingDepthWeighted(DepthWeighted):
     """Records the batch size of every forward pass."""
 

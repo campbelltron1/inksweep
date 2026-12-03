@@ -136,8 +136,6 @@ def _benchmark_sweep_config(conf: dict, depths: Sequence[int], orientations: Seq
     cfg.validate()
     if not cfg.orientations:
         raise ValueError("a benchmark requires at least one orientation")
-    if len(set(cfg.orientations)) != len(cfg.orientations):
-        raise ValueError("duplicate benchmark orientations would overwrite maps")
     return cfg
 
 

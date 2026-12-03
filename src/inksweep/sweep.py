@@ -59,6 +59,14 @@ MPS_GROUP_BYTES = 1 << 27     # tile group cap on Apple GPUs (unified memory), s
 ORIENTATIONS = ("forward", "reverse")
 
 
+def _validate_orientations(orientations: Sequence[str]) -> None:
+    for orientation in orientations:
+        if orientation not in ORIENTATIONS:
+            raise ValueError(f"orientation {orientation!r} not in {ORIENTATIONS}")
+    if len(set(orientations)) != len(orientations):
+        raise ValueError("duplicate sweep orientations would overwrite maps")
+
+
 @dataclass
 class SweepConfig:
     """Everything that defines a sweep (recorded in ``ink.json`` and hashed into the resume markers)."""
@@ -83,9 +91,7 @@ class SweepConfig:
     max_gpu_mem_gb: Optional[float] = None    # cap of the CUDA caching allocator (GiB), see cap_gpu_memory
 
     def validate(self) -> None:
-        for o in self.orientations:
-            if o not in ORIENTATIONS:
-                raise ValueError(f"orientation {o!r} not in {ORIENTATIONS}")
+        _validate_orientations(self.orientations)
         if self.reading not in ORIENTATIONS:
             raise ValueError("reading orientation must be forward or reverse")
         if self.mode not in ("exact", "fast"):
@@ -698,6 +704,7 @@ class Sweep:
         """Run pending maps and notify on_map as each map completes."""
         depths = centre_out(depths if depths is not None else self.cfg.depths)
         orientations = list(orientations or self.cfg.orientations)
+        _validate_orientations(orientations)
         todo = [(o, d) for o in orientations for d in depths
                 if self.depth_ok(spec, d) and not self.is_done(spec, o, d)]
         records: list[MapRecord] = []
