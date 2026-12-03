@@ -688,3 +688,54 @@ def test_resume_verifies_surface_inputs(tmp_path, change, device):
             S.Sweep(updated, tmp_path, cfg, device=device).run_reader(spec, None)
         assert path.read_bytes() == saved_map
         assert marker.read_bytes() == saved_marker
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+@pytest.mark.parametrize("worker", [False, True])
+def test_resume_verifies_phase_selection_mask(monkeypatch, tmp_path, device, worker):
+    from queue import Queue
+
+    spec = fake_spec()
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",),
+                        phases=((0, 0), (8, 12)), phase_merge="select")
+    mask = np.zeros((source.height, source.width), dtype=bool)
+    initial = S.Sweep(source, tmp_path, cfg, device=device, phase_mask=mask)
+    path = initial.map_path(spec, "reading", 0)
+    marker = initial.done_path(spec, "reading", 0)
+    monkeypatch.setattr(S.iox, "open_surface", lambda **kwargs: source)
+
+    def run(selection):
+        if not worker:
+            records = []
+            sweep = S.Sweep(source, tmp_path, cfg, device=device, phase_mask=selection)
+            sweep.run_reader(spec, None, on_map=lambda rec: records.append({"tiles": rec.tiles}),
+                             on_resume=records.append)
+            return records[0]
+        jobs, results = Queue(), Queue()
+        jobs.put(S.plan_jobs([spec], cfg)[0])
+        jobs.put(None)
+        S._worker(0, device, {}, str(tmp_path), cfg, lambda: [spec], {"fake": None}, jobs, results, selection)
+        kind, record = results.get_nowait()
+        if kind == "error":
+            raise RuntimeError(record)
+        assert kind == "ok"
+        return record
+
+    assert run(mask)["tiles"] == 24
+    assert run(np.asfortranarray(mask, dtype=np.uint8))["resumed"]
+    saved_map, saved_marker = path.read_bytes(), marker.read_bytes()
+    with pytest.raises(RuntimeError, match="made with a different phase selection mask"):
+        run(~mask)
+    assert path.read_bytes() == saved_map
+    assert marker.read_bytes() == saved_marker
+
+    legacy = json.loads(saved_marker)
+    legacy.pop("phase_mask_digest")
+    marker.write_text(json.dumps(legacy))
+    assert not run(mask).get("resumed")
+    assert run(mask)["resumed"]
+    assert path.read_bytes() == saved_map

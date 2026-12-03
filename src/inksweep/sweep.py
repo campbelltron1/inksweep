@@ -336,10 +336,13 @@ class Sweep:
         surface_hash = hashlib.sha256(json.dumps([self.vol_cpu.shape, self.voxel_um]).encode())
         surface_hash.update(self.vol_cpu)
         self._surface_digest = surface_hash.hexdigest()
+        self.phase_mask = None
+        self._phase_mask_digest = None
         if cfg.phase_merge == "select":
             if phase_mask is None or phase_mask.shape != (self.H, self.W):
                 raise ValueError("a select merge needs a phase mask of the render shape")
-        self.phase_mask = phase_mask
+            self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
+            self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         self.occupancy = (self.vol != 0).any(0)                      # CT data in any layer (villa's occupancy scan)
         self._graphs: dict[Any, Any] = {}
 
@@ -392,6 +395,13 @@ class Sweep:
         if surface_digest != self._surface_digest:
             raise RuntimeError(f"{p}: made with a different surface; "
                                "use a new output folder or delete the reader's maps")
+        if self._phase_mask_digest is not None:
+            phase_mask_digest = rec.get("phase_mask_digest")
+            if phase_mask_digest is None:
+                return None  # a legacy select marker cannot verify the mask
+            if phase_mask_digest != self._phase_mask_digest:
+                raise RuntimeError(f"{p}: made with a different phase selection mask; "
+                                   "use a new output folder or delete the reader's maps")
         expected = [self.map_path(spec, side, d)]
         if cfg.keep_raw:
             expected.append(self.raw_path(spec, side, d))
@@ -702,7 +712,8 @@ class Sweep:
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
         iox.write_json(self.done_path(spec, side, d), asdict(rec) | dict(batch=bs, amp=str(amp),
                                                                        device=str(self.device),
-                                                                       surface_digest=self._surface_digest))
+                                                                       surface_digest=self._surface_digest,
+                                                                       phase_mask_digest=self._phase_mask_digest))
         return rec
 
     def prepare_module(self, spec: ReaderSpec, module: torch.nn.Module) -> torch.nn.Module:
