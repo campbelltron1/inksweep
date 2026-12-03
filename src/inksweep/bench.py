@@ -208,10 +208,32 @@ def _path_keys(path: Path) -> set[_OutputKey]:
 
 
 def _benchmark_output_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
-    resolved = path.resolve()
-    # Cleanup can also remove a symlink used to reach a different output.
-    parents = set(resolved.parents)
-    parents.update(parent.resolve() for parent in path.parents)
+    parents: set[Path] = set()
+    following: set[Path] = set()
+
+    def resolve_parts(directory: Path, parts: tuple[str, ...]) -> Path:
+        for part in parts:
+            parents.add(directory)
+            if part == "..":
+                directory = directory.parent
+                continue
+            candidate = directory / part
+            if not candidate.is_symlink():
+                directory = candidate
+                continue
+            if candidate in following:
+                raise ValueError(f"symlink loop in benchmark output directory: {path}")
+            following.add(candidate)
+            target = directory / candidate.readlink()
+            directory = resolve_parts(Path(target.anchor), target.parts[1:])
+            following.remove(candidate)
+        return directory
+
+    # Record directories traversed inside symlink targets as well as the final
+    # ancestors. Cleanup of one of those directories can break another output.
+    absolute = path.absolute()
+    resolved = resolve_parts(Path(absolute.anchor), absolute.parts[1:])
+    parents.update(resolved.parents)
     ancestors = {key for parent in parents for key in _path_keys(parent)}
     return _path_keys(resolved), ancestors
 

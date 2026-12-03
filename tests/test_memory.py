@@ -395,7 +395,8 @@ def test_bench_rejects_nested_outputs_before_opening_surface(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_bench_rejects_symlink_inside_another_output(monkeypatch, tmp_path, reverse):
+@pytest.mark.parametrize("chained", [False, True])
+def test_bench_rejects_symlink_inside_another_output(monkeypatch, tmp_path, reverse, chained):
     output = tmp_path / "bench"
     primary = output / "primary"
     primary.mkdir(parents=True)
@@ -411,7 +412,10 @@ def test_bench_rejects_symlink_inside_another_output(monkeypatch, tmp_path, reve
 
     monkeypatch.setattr(B, "make_specs", lambda *args: [])
     monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
-    labels = ["primary", "primary/linked/child"]
+    alias = output / "alias"
+    if chained:
+        alias.symlink_to("primary/linked", target_is_directory=True)
+    labels = ["primary", "alias/child" if chained else "primary/linked/child"]
     if reverse:
         labels.reverse()
     configs = [dict(mode="exact", label=label) for label in labels]
@@ -428,7 +432,7 @@ def test_bench_rejects_symlink_inside_another_output(monkeypatch, tmp_path, reve
     (("first/child", "FIRST"), "nested"),
     (("first", "second"), None),
 ])
-@pytest.mark.parametrize("symlinked_root", [False, True])
+@pytest.mark.parametrize("symlinked_root", [False, True, "chain"])
 def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels, error, symlinked_root):
     probe = tmp_path / "probe"
     probe.mkdir()
@@ -450,6 +454,10 @@ def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels
     if symlinked_root:
         target = tmp_path / "target"
         target.mkdir()
+        if symlinked_root == "chain":
+            link = tmp_path / "link"
+            link.symlink_to(target, target_is_directory=True)
+            target = link
         output.symlink_to(target, target_is_directory=True)
     configs = [dict(mode="exact", label=label) for label in labels]
 
