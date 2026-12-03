@@ -60,7 +60,7 @@ covers rendering against the scroll axis, a first look in fast mode, other reade
 | `inksweep render` | tifxyz mesh + OME-Zarr volume → surface volume, without VC3D |
 | `inksweep compare` | each map against the reference chain's |
 | `inksweep compare-render` | two renders of one mesh, layer by layer |
-| `inksweep bench` | wall time, tiles per second and GPU memory per reader and mode (`--profile`: per stage) |
+| `inksweep bench` | wall time, tiles per second and GPU memory per reader and mode (`--profile`: per stage). Exits with status 1 if no maps are recorded and still writes both reports |
 | `inksweep doctor` | checks the environment and prints a fix for every problem |
 
 Also `readers`, `fetch`, `ensemble`, `depth-mean`, `export-ct` and `export-reference`.

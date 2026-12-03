@@ -4,13 +4,15 @@ Everything but the last test runs on the CPU (the CUDA calls are faked or absent
 """
 from types import SimpleNamespace
 
+import json
+
 import numpy as np
 import pytest
 import torch
 from torch import nn
 
 from inksweep import bench as B
-from inksweep import io as iox
+from inksweep import cli, io as iox
 from inksweep import sweep as S
 from inksweep.readers.spec import ReaderSpec
 from inksweep.runner import summarise_records
@@ -101,6 +103,32 @@ def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path):
         assert oom_row.endswith("| - | - |")
         assert "| exact | good | " in md
         assert ("capped at 22 GiB" in md) == bool(metadata.get("max_gpu_mem_gb"))
+
+
+@pytest.mark.parametrize("failure", ["surface", "reader", "mixed", "skipped"])
+def test_bench_cli_requires_a_recorded_map(monkeypatch, tmp_path, failure):
+    def oom(*args, **kwargs):
+        raise RuntimeError("out of memory (test)")
+
+    good = fake_spec("good")
+    bad = fake_spec("bad").with_options(load=oom)
+    specs = [bad, good] if failure == "mixed" else [bad] if failure == "reader" else [good]
+    if failure == "surface":
+        monkeypatch.setattr(B, "Sweep", oom)
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: specs)
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None for spec in specs}, {}))
+    status = cli.main(["bench", "synthetic", "--device", "cpu", "--no-download", "--out", str(tmp_path),
+                       "--configs", "exact", "--depths", "100" if failure == "skipped" else "0"])
+
+    report = json.loads((tmp_path / "bench.json").read_text())
+    entry = report["configs"][0]
+    if failure == "surface":
+        assert "out of memory" in entry["error"]
+    else:
+        assert sum(reader["maps"] for reader in entry["readers"].values()) == (1 if failure == "mixed" else 0)
+    assert (tmp_path / "bench.md").read_text().startswith("surface syn")
+    assert status == (0 if failure == "mixed" else 1)
 
 
 def test_bench_reports_device(monkeypatch, tmp_path):

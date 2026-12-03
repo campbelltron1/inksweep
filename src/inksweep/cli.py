@@ -358,6 +358,9 @@ def cmd_bench(a: argparse.Namespace) -> int:
     md = markdown(report)
     (Path(a.out) / "bench.md").write_text(md + "\n")
     print(md)
+    if not any(reader["maps"] for entry in report["configs"] for reader in entry["readers"].values()):
+        print("Benchmark recorded no maps. See bench.json and bench.md for details.", file=sys.stderr)
+        return 1
     return 0
 
 
