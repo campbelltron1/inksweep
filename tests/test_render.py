@@ -113,3 +113,16 @@ def test_chunk_cache_cleans_up_failed_publication(tmp_path, monkeypatch, failure
     assert store.ensure([key]) == 0
     assert list(dest.parent.iterdir()) == [dest]
     assert store.fetched_bytes == 2
+
+
+@pytest.mark.parametrize("second_procs", [1, 2])
+def test_render_uses_current_volume(tmp_path, second_procs):
+    points = np.zeros((3, 3, 3))
+    for value, procs in ((29, 1), (71, second_procs)):
+        volume = iox.write_zarr_layers(
+            tmp_path / f"vol-{value}.zarr", np.full((2, 2, 2), value, dtype=np.uint8)
+        )
+        store_args = (str(volume), tmp_path / f"cache-{value}", 1)
+        R.ChunkStore(*store_args).ensure([(0, 0, 0)])
+        layers = R.render_layers(points, points, 1, store_args, tile=1, procs=procs)
+        np.testing.assert_array_equal(layers, np.full((1, 3, 3), value, dtype=np.uint8))

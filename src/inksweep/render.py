@@ -40,6 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from itertools import product
 from pathlib import Path
 from typing import Optional, Sequence
@@ -422,16 +423,26 @@ def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: Chunk
     return sorted(keys)
 
 
-_STORE: dict = {}
+_worker_store: ChunkStore | None = None
 
 
-def _render_tile(args: tuple) -> tuple[int, int, Optional[np.ndarray]]:
+def _reset_worker_store() -> None:
+    global _worker_store
+    _worker_store = None
+
+
+def _render_worker_tile(store_args: tuple, args: tuple) -> tuple[int, int, Optional[np.ndarray]]:
+    global _worker_store
+    # Open lazily so metadata errors are reported as task failures.
+    if _worker_store is None:
+        _worker_store = ChunkStore(*store_args)
+    return _render_tile(_worker_store, args)
+
+
+def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.ndarray]]:
     from scipy import ndimage
 
-    i0, j0, p, n, v, offs, store_args, max_span = args
-    if "store" not in _STORE:
-        _STORE["store"] = ChunkStore(*store_args)
-    store = _STORE["store"]
+    i0, j0, p, n, v, offs, max_span = args
     box = _tile_box(p, n, v, offs)
     if box is None:
         return i0, j0, None
@@ -464,15 +475,19 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
             v = valid[i0:i0 + tile, j0:j0 + tile]
             if v.any():
                 jobs.append((i0, j0, pts[i0:i0 + tile, j0:j0 + tile], d[i0:i0 + tile, j0:j0 + tile], v, offs,
-                             store_args, max_span))
+                             max_span))
+    if not jobs:
+        return out
     if procs > 1 and len(jobs) > 1:
-        with mp.get_context("fork").Pool(procs) as pool:
-            for i0, j0, blk in pool.imap_unordered(_render_tile, jobs, chunksize=4):
+        render_tile = partial(_render_worker_tile, store_args)
+        with mp.get_context("fork").Pool(procs, initializer=_reset_worker_store) as pool:
+            for i0, j0, blk in pool.imap_unordered(render_tile, jobs, chunksize=4):
                 if blk is not None:
                     out[:, i0:i0 + blk.shape[1], j0:j0 + blk.shape[2]] = blk
     else:
+        store = ChunkStore(*store_args)
         for job in jobs:
-            i0, j0, blk = _render_tile(job)
+            i0, j0, blk = _render_tile(store, job)
             if blk is not None:
                 out[:, i0:i0 + blk.shape[1], j0:j0 + blk.shape[2]] = blk
     return out

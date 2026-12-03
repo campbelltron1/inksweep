@@ -167,7 +167,7 @@ def test_render_rejects_unsupported_chunk_filters(tmp_path, filt):
         store.chunk((0, 0, 0))
 
 
-def test_sparse_ct_fill_and_padding(tmp_path, monkeypatch):
+def test_sparse_ct_fill_and_padding(tmp_path):
     vol = np.full((2, 2, 3), 29, dtype=np.uint8)
     src = raw_volume(tmp_path, vol, chunks=(2, 2, 2))
     metadata = src / "0" / ".zarray"
@@ -187,8 +187,6 @@ def test_sparse_ct_fill_and_padding(tmp_path, monkeypatch):
     assert not store.read_box(0, 2, 0, 2, 3, 4).any()
     assert not store.read_box(1, 1, 0, 2, 0, 3).size
 
-    # Render a scan line via the same store initialization used by the tile workers.
-    monkeypatch.setattr(R, "_STORE", {})
     pts = np.array([[[-1., 0., 0.], [0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]]])
     rendered = R.render_layers(pts, np.zeros_like(pts), 1, (str(src), cache), procs=1)
     np.testing.assert_array_equal(rendered[0, 0], expected[1, 1])
