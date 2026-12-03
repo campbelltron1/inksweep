@@ -135,6 +135,11 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
                       precision=conf.get("precision", "reference"), batch=conf.get("batch"),
                       compile=bool(conf.get("compile", False)), cuda_graphs=bool(conf.get("cuda_graphs", False)),
                       keep_raw=True, max_gpu_mem_gb=max_gpu_mem_gb)
+    cfg.validate()
+    if not cfg.orientations:
+        raise ValueError("a benchmark requires at least one orientation")
+    if len(set(cfg.orientations)) != len(cfg.orientations):
+        raise ValueError("duplicate benchmark orientations would overwrite maps")
     out = Path(out)
     if out.exists():                       # a benchmark always computes: no resume markers from earlier runs
         shutil.rmtree(out)

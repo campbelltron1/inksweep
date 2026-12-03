@@ -356,3 +356,25 @@ def test_bench_reads_reference_before_preparing_inputs(monkeypatch, tmp_path, is
 
     assert Path(exc.value.filename) == reference
     assert not out.exists()
+
+
+@pytest.mark.parametrize(("orientations", "message"), [
+    ("down", "orientation 'down'"),
+    ("", "at least one orientation"),
+    ("reverse,reverse", "duplicate benchmark orientations"),
+])
+def test_bench_invalid_orientations_preserve_previous_maps(monkeypatch, tmp_path, orientations, message):
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": None}, {}))
+    out = tmp_path / "bench"
+    previous_map = out / "exact" / "previous.tiff"
+    previous_map.parent.mkdir(parents=True)
+    previous_map.write_bytes(b"previous map")
+
+    try:
+        with pytest.raises(ValueError, match=message):
+            cli.main(["bench", "synthetic", "--device", "cpu", "--out", str(out),
+                      "--configs", "exact", "--depths", "0", "--orientations", orientations])
+    finally:
+        assert previous_map.read_bytes() == b"previous map"
