@@ -353,7 +353,10 @@ def cmd_bench(a: argparse.Namespace) -> int:
         if a.batch:
             conf["batch"] = a.batch
         configs.append(conf)
-    phases = tuple(tuple(int(v) for v in p.split(",")) for p in a.phase) or ((0, 0),)
+    try:
+        phases = tuple(tuple(int(v) for v in p.split(",")) for p in a.phase) or ((0, 0),)
+    except ValueError as exc:
+        raise SystemExit("--phase requires two nonnegative integers: PAD_ROWS,PAD_COLS") from exc
     device = resolve_device(a.device)
     if a.max_gpu_mem_gb is not None:
         _require_cuda("--max-gpu-mem-gb", [device])

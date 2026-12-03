@@ -447,3 +447,30 @@ def test_bench_resolves_plugin_reader(monkeypatch, tmp_path):
     report = B.bench("synthetic", ["local"], [0], [{"mode": "exact"}], str(tmp_path / "bench"),
                      ckpt_dir=str(tmp_path), download=False, device="cpu", plugins=[str(plugin)])
     assert report["configs"][0]["readers"]["local"]["maps"] == 1
+
+
+@pytest.mark.parametrize("phase", ["1", "0,1,2", "-1,0", "0,foo"])
+def test_bench_cli_rejects_invalid_phase_before_loading_surface(monkeypatch, tmp_path, phase):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("opened the surface with an invalid phase")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    marker = tmp_path / "exact" / "previous.tiff"
+    marker.parent.mkdir()
+    marker.write_bytes(b"previous map")
+    with pytest.raises((SystemExit, ValueError), match="two nonnegative integers"):
+        cli.main(["bench", "synthetic", "--device", "cpu", "--out", str(tmp_path),
+                  "--configs", "exact", "--phase=" + phase])
+    assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("phases", [(), ((1,),), ((0, 1, 2),), ((-1, 0),), ((0, 1.5),)])
+def test_bench_config_rejects_invalid_phases_before_replacing_maps(tmp_path, phases):
+    marker = tmp_path / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    try:
+        with pytest.raises(ValueError, match="at least one phase|two nonnegative integers"):
+            B.bench_config(surface(), [fake_spec()], {"fake": None}, {"mode": "exact"}, tmp_path,
+                           depths=[0], phases=phases, device="cpu")
+    finally:
+        assert marker.read_bytes() == b"previous map"

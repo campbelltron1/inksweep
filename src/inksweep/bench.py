@@ -22,6 +22,7 @@ import csv
 import math
 import shutil
 import time
+from numbers import Integral
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -123,11 +124,20 @@ def summarise_profile(recs: Sequence[MapRecord]) -> Optional[dict]:
                 tiles_per_s=sum(r.tiles for r in steady) / max(sum(r.seconds for r in steady), 1e-9))
 
 
+def _validate_phases(phases: Sequence[tuple[int, int]]) -> None:
+    if not phases:
+        raise ValueError("a benchmark requires at least one phase")
+    for phase in phases:
+        if len(phase) != 2 or any(not isinstance(pad, Integral) or pad < 0 for pad in phase):
+            raise ValueError(f"benchmark phase {phase!r} must contain two nonnegative integers")
+
+
 def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
                  out: str | Path, *, depths: Sequence[int], orientations: Sequence[str] = ("reverse",),
                  phases: Sequence[tuple[int, int]] = ((0, 0),), device: str = "cuda",
                  max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
     """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
+    _validate_phases(phases)
     label = conf.get("label") or conf["mode"]
     merge = "none" if len(phases) == 1 else "mean"
     cfg = SweepConfig(depths=list(depths), orientations=tuple(orientations), reading="reverse",
@@ -209,6 +219,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
             raise ValueError(f"duplicate benchmark output directory: {config_dir}")
         config_dirs.append(config_dir)
 
+    _validate_phases(phases)
     ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
