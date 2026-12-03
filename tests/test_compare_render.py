@@ -220,6 +220,24 @@ def test_coarse_absence_check_uses_only_in_bounds_nonfill_voxels(tmp_path):
     assert R.check_absent_against_coarse(store, [key], level=1) == [store.key(key)]
 
 
+@pytest.mark.parametrize(("width", "coarse_chunk"), [(8, 2), (3, 1)])
+def test_coarse_absence_check_fetches_entire_footprint(tmp_path, width, coarse_chunk):
+    src = raw_volume(tmp_path, np.zeros((4, 4, width), dtype=np.uint8), chunks=(4, 4, width))
+    coarse = src / "1"
+    coarse.mkdir()
+    meta = json.loads((src / "0" / ".zarray").read_text())
+    meta.update(shape=[2, 2, (width + 1) // 2], chunks=[2, 2, coarse_chunk])
+    (coarse / ".zarray").write_text(json.dumps(meta))
+    key = (0, 0, 0)
+    (src / "0" / "0" / "0" / "0").unlink()
+    block = coarse / "0" / "0" / "1"
+    block.parent.mkdir(parents=True)
+    block.write_bytes(bytes([29] * (4 * coarse_chunk)))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    store.ensure([key])
+    assert R.check_absent_against_coarse(store, [key], level=1) == [store.key(key)]
+
+
 def expected(vol, keys, chunks):
     want = np.zeros_like(vol)
     for c in keys:

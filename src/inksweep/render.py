@@ -40,6 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -275,18 +276,22 @@ def check_absent_against_coarse(store: ChunkStore, keys: Sequence[tuple[int, int
         return []
     coarse = ChunkStore(store.volume, store.cache / f"level{level}", workers=store.workers, level=str(level))
     f = 2 ** level
-    per = [max(1, ch // f) for ch in store.chunks]
+    boxes = []
     need = set()
     for c in absent:
-        lo = [c[i] * store.chunks[i] // f for i in range(3)]
-        need.add(tuple(lo[i] // coarse.chunks[i] for i in range(3)))
+        start = [index * chunk for index, chunk in zip(c, store.chunks)]
+        stop = [min(origin + chunk, size) for origin, chunk, size in zip(start, store.chunks, store.shape)]
+        lo = [origin // f for origin in start]
+        hi = [min((end + f - 1) // f, size) for end, size in zip(stop, coarse.shape)]
+        if any(begin >= end for begin, end in zip(lo, hi)):
+            continue
+        boxes.append((c, lo, hi))
+        ranges = [range(begin // chunk, (end - 1) // chunk + 1)
+                  for begin, end, chunk in zip(lo, hi, coarse.chunks)]
+        need.update(product(*ranges))
     coarse.ensure(sorted(need))
     bad = []
-    for c in absent:
-        lo = [c[i] * store.chunks[i] // f for i in range(3)]
-        hi = [min(lo[i] + per[i], coarse.shape[i]) for i in range(3)]
-        if any(lo[i] >= hi[i] for i in range(3)):
-            continue
+    for c, lo, hi in boxes:
         box = coarse.read_box(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
         if np.any(box != coarse.fill_value):
             bad.append(store.key(c))
