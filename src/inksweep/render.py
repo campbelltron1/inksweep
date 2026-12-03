@@ -112,13 +112,22 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
 
 
 def load_umbilicus(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Control points ``{"control_points": [{"x", "y", "z"}, ...]}`` -> sorted (z, x(z), y(z))."""
+    """Load finite control points with one axis position per z, sorted by z."""
     cp = json.loads(Path(path).read_text())["control_points"]
-    z = np.array([q["z"] for q in cp], float)
-    x = np.array([q["x"] for q in cp], float)
-    y = np.array([q["y"] for q in cp], float)
-    o = np.argsort(z)
-    return z[o], x[o], y[o]
+    if not cp:
+        raise ValueError(f"{path}: umbilicus needs at least one control point")
+    points = np.array([(q["z"], q["x"], q["y"]) for q in cp], dtype=float)
+    if not np.isfinite(points).all():
+        raise ValueError(f"{path}: umbilicus control points must be finite")
+
+    z, x, y = points[np.argsort(points[:, 0])].T
+    same_height = z[1:] == z[:-1]
+    conflicting = same_height & ((x[1:] != x[:-1]) | (y[1:] != y[:-1]))
+    if conflicting.any():
+        height = z[1:][conflicting][0]
+        raise ValueError(f"{path}: conflicting umbilicus control points at the same z ({height:g})")
+    keep = np.r_[True, ~same_height]
+    return z[keep], x[keep], y[keep]
 
 
 def outward_fraction(pts: np.ndarray, nrm: np.ndarray, umb: tuple[np.ndarray, np.ndarray, np.ndarray],

@@ -11,6 +11,34 @@ from inksweep import io as iox
 from inksweep import render as R
 
 
+@pytest.mark.parametrize("points, message", [
+    ([], "at least one"),
+    ([{"x": "NaN", "y": 0, "z": 1}], "finite"),
+    ([{"x": 0, "y": 0, "z": "Infinity"}], "finite"),
+    ([{"x": 20, "y": 0, "z": 40}, {"x": 40, "y": 0, "z": 40}], "same z"),
+    ([{"x": 40, "y": 0, "z": 40}, {"x": 20, "y": 0, "z": 40}], "same z"),
+    ([{"x": 20, "y": 1, "z": 40}, {"x": 20, "y": 2, "z": 40}], "same z"),
+])
+def test_load_umbilicus_rejects_invalid_axis(tmp_path, points, message):
+    path = tmp_path / "axis.json"
+    path.write_text(json.dumps({"control_points": points}))
+    with pytest.raises(ValueError, match=message):
+        R.load_umbilicus(path)
+
+
+@pytest.mark.parametrize("points, expected", [
+    ([(40, 6, 8), (0, 2, 4), (40, 6, 8)], ([0, 40], [2, 6], [4, 8])),
+    ([(40, 6, 8)], ([40], [6], [8])),
+])
+def test_load_umbilicus_sorts_and_collapses_identical_points(tmp_path, points, expected):
+    path = tmp_path / "axis.json"
+    path.write_text(json.dumps({"control_points": [
+        {"z": z, "x": x, "y": y} for z, x, y in points
+    ]}))
+    for actual, wanted in zip(R.load_umbilicus(path), expected):
+        np.testing.assert_array_equal(actual, wanted)
+
+
 def make_mesh(tmp_path, z0=30.0, rows=8, cols=10, step=20.0):
     import tifffile
 
