@@ -231,6 +231,30 @@ def test_resume_markers_and_digest(tmp_path):
         Sweep(surface_of(vol), tmp_path / "res", other, device="cpu").run_reader(spec, None)
 
 
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+def test_resume_rejects_reversed_reading_orientation(tmp_path, device):
+    surf = surface_of(synthetic_volume(9))
+    spec = fake_spec()
+    original = SweepConfig(depths=[0], orientations=("reverse",), reading="reverse")
+    first = Sweep(surf, tmp_path / "original", original, device=device)
+    assert first.run_reader(spec, None)[0].orientation == "reverse"
+    assert first.run_reader(spec, None) == []
+    old_map = first.map_path(spec, "reading", 0)
+    saved = old_map.read_bytes()
+
+    changed = SweepConfig(depths=[0], orientations=("forward",), reading="forward")
+    with pytest.raises(RuntimeError, match="made for orientation 'reverse'"):
+        Sweep(surf, first.out, changed, device=device).run_reader(spec, None)
+    assert old_map.read_bytes() == saved
+
+    fresh = Sweep(surf, tmp_path / "fresh", changed, device=device)
+    assert fresh.run_reader(spec, None)[0].orientation == "forward"
+    assert not np.array_equal(iox.read_tif(fresh.map_path(spec, "reading", 0)), iox.read_tif(old_map))
+
+
 class CountingDepthWeighted(DepthWeighted):
     """Records the batch size of every forward pass."""
 

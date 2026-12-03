@@ -350,6 +350,10 @@ class Sweep:
         if rec.get("digest") != self.cfg.digest(spec):
             raise RuntimeError(f"{p}: made with other settings (digest {rec.get('digest')} != "
                                f"{self.cfg.digest(spec)}); use a new output folder or delete the reader's maps")
+        recorded_orientation = rec.get("orientation")
+        if recorded_orientation != orientation:
+            raise RuntimeError(f"{p}: made for orientation {recorded_orientation!r}, requested {orientation!r}; "
+                               "use a new output folder or delete the reader's maps")
         return self.map_path(spec, self.cfg.side(orientation), d).is_file()
 
     # ------------------------------------------------------------------ geometry
