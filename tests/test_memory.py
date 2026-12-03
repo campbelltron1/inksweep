@@ -253,6 +253,10 @@ def test_peaks_are_measured_on_cuda(tmp_path):
     [
         ([0, 100], "fake\t0\t2\t0\nfake\t100\t200\t0\n", 2, False),
         ([0, 1], "fake\t0\t2\t0\nfake\t1\t200\t1\n", 4, False),
+        *[
+            ([0, 1], f"fake\t0\t2\t0\nfake\t1\t{seconds}\t0\n", 4, False)
+            for seconds in ("NaN", "inf", "-inf", "0", "-2", "")
+        ],
         ([0, 1, 1], "fake\t0\t2\t0\nfake\t1\t200\t0\n", 4, True),
     ],
 )
@@ -270,6 +274,7 @@ def test_bench_compares_reference_only_with_complete_depth_coverage(
                      reference_tsv=reference)
     row = report["configs"][0]["readers"][spec.name]
     assert row["maps"] == maps
+    json.dumps(report, allow_nan=False)
     if compare:
         assert report["reference"][spec.name] == {"seconds_per_map": 50.5, "jobs": 2}
         assert row["speedup_vs_reference"] == round(50.5 / row["seconds_per_map"], 2)

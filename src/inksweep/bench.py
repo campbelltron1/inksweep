@@ -19,6 +19,7 @@ Profiling is off by default. Run without profiling to measure throughput.
 from __future__ import annotations
 
 import csv
+import math
 import shutil
 import time
 from pathlib import Path
@@ -46,13 +47,18 @@ def crop_surface(surface: iox.SurfaceVolume, rows: Optional[tuple[int, int]],
 
 
 def reference_seconds(tsv: str | Path) -> dict[str, dict[int, float]]:
-    """``{recipe model key: {d: seconds}}`` from a ``run_depth_sweep.sh`` timings file (successful jobs only)."""
+    """Read positive, finite durations for successful jobs from a ``run_depth_sweep.sh`` timings file."""
     out: dict[str, dict[int, float]] = {}
     with open(tsv) as f:
         for row in csv.reader(f, delimiter="\t"):
             if len(row) < 4 or row[3] != "0":
                 continue
-            out.setdefault(row[0], {})[int(row[1])] = float(row[2])
+            try:
+                seconds = float(row[2])
+            except ValueError:
+                continue
+            if math.isfinite(seconds) and seconds > 0:
+                out.setdefault(row[0], {})[int(row[1])] = seconds
     return out
 
 
