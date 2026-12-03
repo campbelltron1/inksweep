@@ -40,3 +40,21 @@ def test_cli_rejects_cuda_allocator_cap_on_other_devices(tmp_path, command, devi
         cli.main([command, str(tmp_path / "missing-surface"), "--out", str(output),
                   "--readers", "hecate", "--device", device, "--max-gpu-mem-gb", "2"])
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "option"),
+    [
+        ("run", ["--cuda-graphs"], "--cuda-graphs"),
+        ("bench", ["--configs", "exact,fast-graphs"], "fast-graphs"),
+    ],
+)
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_cli_rejects_cuda_graphs_on_other_devices(tmp_path, command, args, option, device):
+    from inksweep import cli
+
+    output = tmp_path / "output"
+    with pytest.raises(SystemExit, match=f"{option} requires a CUDA device"):
+        cli.main([command, str(tmp_path / "missing-surface"), "--out", str(output),
+                  "--readers", "hecate", "--device", device, *args])
+    assert not output.exists()

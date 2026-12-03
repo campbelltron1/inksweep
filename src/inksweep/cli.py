@@ -83,7 +83,7 @@ def add_run_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--batch", type=int)
     p.add_argument("--compile", action="store_true", help="fast mode: torch.compile the readers")
     p.add_argument("--cuda-graphs", action="store_true",
-                   help="CUDA graphs for the forward passes (exact mode: replays the same kernels as eager execution)")
+                   help="CUDA only: graphs for the forward passes (exact mode: replays the same kernels as eager execution)")
     p.add_argument("--no-channels-last", action="store_true")
     p.add_argument("--no-reference-storage", action="store_true",
                    help="do not emulate the reference's 8-bit storage in the contract maps")
@@ -159,7 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--out", required=True)
     b.add_argument("--readers", default="dnative,hecate,ink9_s42,ink9_s43")
     b.add_argument("--depths", default="0")
-    b.add_argument("--configs", default="exact,fast", help="comma list of exact | fast | fast-compile | fast-graphs")
+    b.add_argument("--configs", default="exact,fast",
+                   help="comma list of exact | fast | fast-compile | fast-graphs (CUDA only)")
     b.add_argument("--rows")
     b.add_argument("--cols")
     b.add_argument("--orientations", default="reverse")
@@ -224,9 +225,9 @@ def _ensemble_cfg(a: argparse.Namespace, readers: Sequence[str], defaults: dict)
                 area=tuple(int(v) for v in a.area.split(",")) if a.area else None, grey=not a.no_grey)
 
 
-def _check_cuda_memory_cap(cap: Optional[float], devices: Sequence[str]) -> None:
-    if cap is not None and any(device.split(":", 1)[0] != "cuda" for device in devices):
-        raise SystemExit("--max-gpu-mem-gb requires a CUDA device")
+def _require_cuda(option: str, devices: Sequence[str]) -> None:
+    if any(device.split(":", 1)[0] != "cuda" for device in devices):
+        raise SystemExit(f"{option} requires a CUDA device")
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -249,7 +250,10 @@ def cmd_run(a: argparse.Namespace) -> int:
                       keep_raw=not a.no_raw, keep_phases=a.keep_phases, need_masks=not a.no_need_masks,
                       resample_threads=a.resample_threads, max_gpu_mem_gb=a.max_gpu_mem_gb)
     devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus else [resolve_device(a.device)]
-    _check_cuda_memory_cap(a.max_gpu_mem_gb, devices)
+    if a.max_gpu_mem_gb is not None:
+        _require_cuda("--max-gpu-mem-gb", devices)
+    if a.cuda_graphs:
+        _require_cuda("--cuda-graphs", devices)
     overrides: dict = {}
     for k, v in _pairs(a.tile).items():
         overrides.setdefault(k, {}).update(tile=int(v[0]), stride=int(v[0]) // 2)
@@ -342,7 +346,10 @@ def cmd_bench(a: argparse.Namespace) -> int:
         configs.append(conf)
     phases = tuple(tuple(int(v) for v in p.split(",")) for p in a.phase) or ((0, 0),)
     device = resolve_device(a.device)
-    _check_cuda_memory_cap(a.max_gpu_mem_gb, [device])
+    if a.max_gpu_mem_gb is not None:
+        _require_cuda("--max-gpu-mem-gb", [device])
+    if any(conf.get("cuda_graphs") for conf in configs):
+        _require_cuda("fast-graphs", [device])
     report = bench(a.surface, _csv(a.readers), parse_depths(a.depths), configs, a.out, ckpt_dir=a.ckpt_dir,
                    download=not a.no_download, device=device, rows=_range(a.rows), cols=_range(a.cols),
                    voxel_um=a.voxel_um, orientations=_csv(a.orientations), phases=phases,
