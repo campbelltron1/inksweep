@@ -249,7 +249,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                       channels_last=not a.no_channels_last, reference_storage=not a.no_reference_storage,
                       keep_raw=not a.no_raw, keep_phases=a.keep_phases, need_masks=not a.no_need_masks,
                       resample_threads=a.resample_threads, max_gpu_mem_gb=a.max_gpu_mem_gb)
-    devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus else [resolve_device(a.device)]
+    devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus is not None else [resolve_device(a.device)]
     if a.max_gpu_mem_gb is not None:
         _require_cuda("--max-gpu-mem-gb", devices)
     if a.cuda_graphs:

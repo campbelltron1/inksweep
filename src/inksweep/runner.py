@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 import numpy as np
+import torch
 
 from . import __version__
 from . import io as iox
@@ -135,6 +136,16 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
     cfg.validate()
     if len(reader_names) == 0:
         raise ValueError("at least one sweep reader is required")
+    if len(devices) == 0:
+        raise ValueError("at least one sweep device is required")
+    backends = set()
+    for device in devices:
+        try:
+            backends.add(torch.device(device).type)
+        except RuntimeError as exc:
+            raise ValueError(f"invalid sweep device {device!r}") from exc
+    if len(backends) > 1:
+        raise ValueError("sweep devices must use the same backend")
     t_start = time.time()
     specs = make_specs(reader_names, plugins, overrides)
     out = Path(out_dir)

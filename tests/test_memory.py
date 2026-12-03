@@ -392,6 +392,42 @@ def test_run_validates_readers_before_preparing_surface(monkeypatch, tmp_path, r
     assert not out.exists()
 
 
+@pytest.mark.parametrize(("devices", "message"), [
+    ([], "at least one sweep device"),
+    (["cpu", "mps"], "same backend"),
+    (["cuda:bad"], "invalid sweep device"),
+])
+def test_run_validates_devices_before_preparing_surface(monkeypatch, tmp_path, devices, message):
+    from inksweep import runner
+
+    def unexpected_setup(*args, **kwargs):
+        pytest.fail("started preparing the sweep before validating devices")
+
+    monkeypatch.setattr(runner, "make_specs", unexpected_setup)
+    monkeypatch.setattr(runner.iox, "open_surface", unexpected_setup)
+    monkeypatch.setattr(runner, "resolve_checkpoints", unexpected_setup)
+    out = tmp_path / "run"
+    with pytest.raises(ValueError, match=message):
+        runner.run("unused", str(out), ["fake"], S.SweepConfig(depths=[0]), devices=devices)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("selection", ["", ","])
+def test_run_rejects_explicit_empty_cuda_device_list(monkeypatch, tmp_path, selection):
+    from inksweep import cli, runner
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("opened the surface with an empty CUDA device list")
+
+    monkeypatch.setattr(runner.iox, "open_surface", unexpected_open)
+    manifest = tmp_path / "ink.json"
+    manifest.write_text('{"previous": true}')
+    with pytest.raises(ValueError, match="at least one sweep device"):
+        cli.main(["run", "unused", "--out", str(tmp_path), "--readers", "fake",
+                  "--no-ensemble", f"--gpus={selection}"])
+    assert manifest.read_text() == '{"previous": true}'
+
+
 @pytest.mark.parametrize(("orientations", "message"), [
     ("down", "orientation 'down'"),
     ("", "at least one orientation"),
