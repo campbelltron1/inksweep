@@ -237,6 +237,9 @@ def _download(
                     # The payload can be intact even if the final chunk marker is missing.
                     if expected_sha256 is not None and sha256_file(part) == expected_sha256:
                         return None
+                    if expected_sha256 is not None and inherited_prefix and total_size == total:
+                        # The advertised payload is complete, so a range at EOF cannot fix the digest.
+                        restart = True
                     raise read_error
         except Exception as exc:  # network errors: retry with back-off
             last = exc

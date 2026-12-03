@@ -99,6 +99,7 @@ def test_fetch_resumes_interrupted_chunked_response(
     [
         (b"", b"prefixsuffix", True, [None]),
         (b"pre", b"fixsuffix", True, ["bytes=3-"]),
+        (b"old", b"fixsuffix", False, ["bytes=3-", None]),
         (b"", b"prefixsuffix", False, [None]),
         (b"", b"prefixsuffiy", True, [None, None]),
         (b"", b"prefixsuffix!", True, [None, None]),
