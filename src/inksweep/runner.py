@@ -134,6 +134,8 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         name: Optional[str] = None) -> dict:
     """The whole run; returns the ``ink.json`` dict (also written to ``out_dir/ink.json``)."""
     cfg.validate()
+    if cfg.phase_merge == "select" and not phase_mask_spec:
+        raise ValueError("a select merge needs a phase mask")
     if len(reader_names) == 0:
         raise ValueError("at least one sweep reader is required")
     if len(devices) == 0:
@@ -152,9 +154,9 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     surface = iox.open_surface(surface_path, voxel_size_um=voxel_um, name=name)
+    phase_mask = iox.load_phase_mask(phase_mask_spec, (surface.height, surface.width)) if phase_mask_spec else None
     paths, ck_records = resolve_checkpoints(specs, ckpt_dir, download, explicit_checkpoints)
     checkpoint_hashes = {name: [entry["sha256"] for entry in entries] for name, entries in ck_records.items()}
-    phase_mask = iox.load_phase_mask(phase_mask_spec, (surface.height, surface.width)) if phase_mask_spec else None
     surface_args = dict(path=str(surface_path), voxel_size_um=voxel_um, name=name)
     t_sweep = time.time()
     if len(devices) > 1:

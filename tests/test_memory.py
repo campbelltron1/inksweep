@@ -958,3 +958,49 @@ def test_sweep_rejects_cuda_options_before_reading_surface(monkeypatch, tmp_path
 
     assert not read_calls
     assert not out.exists()
+
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+@pytest.mark.parametrize("missing", [True, False])
+def test_select_sweep_validates_mask_before_reading_surface(tmp_path, monkeypatch, device, missing):
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS is not available")
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")
+    mask = None if missing else np.zeros((1, 1), dtype=bool)
+
+    def unexpected_surface_read():
+        pytest.fail("read the surface before validating the phase mask")
+
+    monkeypatch.setattr(source, "read", unexpected_surface_read)
+    with pytest.raises(ValueError, match="select merge needs a phase mask of the render shape"):
+        S.Sweep(source, tmp_path, cfg, device=device, phase_mask=mask)
+
+
+@pytest.mark.parametrize("mask_spec", [None, "wrong-shape.tif"])
+def test_select_runner_validates_mask_before_resolving_checkpoints(tmp_path, monkeypatch, mask_spec):
+    from inksweep import runner
+
+    cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")
+    surface_loads = []
+
+    def open_surface(*args, **kwargs):
+        surface_loads.append(True)
+        return surface()
+
+    def unexpected_checkpoint_resolution(*args, **kwargs):
+        pytest.fail("resolved checkpoints before validating the phase mask")
+
+    monkeypatch.setattr(runner, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(iox, "open_surface", open_surface)
+    monkeypatch.setattr(runner, "resolve_checkpoints", unexpected_checkpoint_resolution)
+    if mask_spec is not None:
+        mask_path = tmp_path / mask_spec
+        tifffile.imwrite(mask_path, np.ones((2, 2), dtype=np.uint8))
+        mask_spec = f"tif:{mask_path}"
+
+    with pytest.raises(ValueError, match="phase mask"):
+        runner.run("surface.tif", str(tmp_path / "out"), ["fake"], cfg,
+                   devices=["cpu"], phase_mask_spec=mask_spec)
+    assert surface_loads == ([] if mask_spec is None else [True])

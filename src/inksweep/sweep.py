@@ -328,6 +328,10 @@ class Sweep:
         cfg.validate()
         if surface.voxel_size_um is None:
             raise ValueError("the surface volume's voxel size is unknown: pass --voxel-um or a surface.json")
+        if cfg.phase_merge == "select" and (
+            phase_mask is None or phase_mask.shape != (surface.height, surface.width)
+        ):
+            raise ValueError("a select merge needs a phase mask of the render shape")
         self.cfg = cfg
         self._checkpoint_hashes = checkpoint_hashes or {}
         self.out = Path(out_dir)
@@ -353,8 +357,6 @@ class Sweep:
         self.phase_mask = None
         self._phase_mask_digest = None
         if cfg.phase_merge == "select":
-            if phase_mask is None or phase_mask.shape != (self.H, self.W):
-                raise ValueError("a select merge needs a phase mask of the render shape")
             self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
             self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         self.occupancy = (self.vol != 0).any(0)                      # CT data in any layer (villa's occupancy scan)
