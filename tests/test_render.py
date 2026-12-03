@@ -1217,6 +1217,34 @@ def test_ct_rejects_invalid_zarr_version_before_claiming_cache(tmp_path, version
     assert not dest.exists()
 
 
+@pytest.mark.parametrize("field, value", [
+    ("compressor", False),
+    ("compressor", 0),
+    ("compressor", ""),
+    ("compressor", []),
+    ("compressor", {}),
+    ("compressor", {"id": 7}),
+    ("filters", False),
+    ("filters", {}),
+    ("filters", {"id": "delta"}),
+    ("filters", [None]),
+    ("filters", [{}]),
+    ("filters", [{"id": ""}]),
+])
+def test_ct_export_rejects_malformed_codecs_before_claiming_cache(tmp_path, field, value):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], field: value,
+    }))
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    with pytest.raises(ValueError, match=f"invalid CT {field}"):
+        R.export_level(str(level.parent), cache, dest)
+    assert not cache.exists()
+    assert not dest.exists()
+
+
 def test_ct_rejects_non_object_array_metadata(tmp_path):
     level = tmp_path / "volume.zarr" / "0"
     level.mkdir(parents=True)

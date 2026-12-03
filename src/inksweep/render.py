@@ -245,12 +245,21 @@ class ChunkStore:
             raise ValueError(f"{volume}: invalid CT fill_value {self.fill_value!r}: "
                              "expected null or an integer from 0 to 255")
         comp = self.meta.get("compressor")
-        if comp:
+        if comp is not None:
+            if not isinstance(comp, dict) or not isinstance(comp.get("id"), str) or not comp["id"]:
+                raise ValueError(f"{volume}: invalid CT compressor: expected null or a codec object with an id")
             import numcodecs
 
             self.codec = numcodecs.get_codec(comp)
         else:
             self.codec = None
+        filters = self.meta.get("filters")
+        if filters is not None and (
+            not isinstance(filters, list)
+            or any(not isinstance(filt, dict) or not isinstance(filt.get("id"), str) or not filt["id"]
+                   for filt in filters)
+        ):
+            raise ValueError(f"{volume}: invalid CT filters: expected null or a list of codec objects with ids")
         self.cache.mkdir(parents=True, exist_ok=True)
         self.absent_file = self.cache / ".absent"
         self._check_cache_source()
