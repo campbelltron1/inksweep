@@ -310,7 +310,26 @@ def _input_path_keys(path: Path) -> set[_OutputKey]:
     return keys | parents
 
 
-def _check_report_publication(reports: Sequence[Path], source: Path, description: str) -> None:
+def _future_entries_alias(entry: Path, destination: Path) -> bool:
+    # Mirror the missing suffixes on the destination filesystem. The existing
+    # directories can have different spellings or be reached through symlinks.
+    def split_missing(path: Path) -> tuple[Path, Path]:
+        directory = path.parent
+        while not directory.is_dir():
+            directory = directory.parent
+        return directory, path.relative_to(directory)
+
+    entry_base, entry_suffix = split_missing(entry)
+    dest_base, dest_suffix = split_missing(destination)
+    if len(entry_suffix.parts) != len(dest_suffix.parts) or not entry_base.samefile(dest_base):
+        return False
+    with TemporaryDirectory(prefix=".bench-report-", dir=dest_base) as probe:
+        (Path(probe) / entry_suffix).mkdir(parents=True)
+        return (Path(probe) / dest_suffix).is_dir()
+
+
+def _check_report_publication(reports: Sequence[Path], source: Path, description: str, *,
+                              source_will_be_created: bool = False) -> None:
     if not reports:
         return
     entries: set[Path] = set()
@@ -332,7 +351,8 @@ def _check_report_publication(reports: Sequence[Path], source: Path, description
                     if entry.name in names and destination.name in names:
                         continue  # Distinct hard links on a case-sensitive filesystem.
             except FileNotFoundError:
-                continue
+                if not source_will_be_created or not _future_entries_alias(entry, destination):
+                    continue
             raise ValueError(f"benchmark report would replace {description}: {report}")
 
 
@@ -410,7 +430,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     surface_keys = _input_path_keys(Path(surface_path))
     reference_keys = _input_path_keys(Path(reference_tsv)) if reference_tsv else set()
     for config_dir in config_dirs:
-        _check_report_publication(report_paths, config_dir, "a configuration directory")
+        _check_report_publication(report_paths, config_dir, "a configuration directory",
+                                  source_will_be_created=True)
         keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         _check_surface_cleanup(config_dir, keys, surface_keys)

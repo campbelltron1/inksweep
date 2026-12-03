@@ -1725,3 +1725,44 @@ def test_bench_rejects_report_collision_before_replacing_maps(monkeypatch, tmp_p
                 tmp_path, ckpt_dir=tmp_path, device="cpu",
                 report_paths=(tmp_path / "bench.json", tmp_path / "bench.md"))
     assert previous.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("label", ["BENCH.JSON", "BENCH.MD/nested"])
+@pytest.mark.parametrize("rerun", [False, True])
+def test_bench_preflights_future_report_alias(monkeypatch, tmp_path, label, rerun):
+    (tmp_path / "case-probe").mkdir()
+    aliases = (tmp_path / "CASE-PROBE").is_dir()
+    output = tmp_path / "out"
+    previous = output / "exact" / "previous.tiff"
+    if rerun:
+        previous.parent.mkdir(parents=True)
+        previous.write_bytes(b"previous map")
+
+    loads = []
+
+    def open_surface(*args, **kwargs):
+        loads.append(True)
+        return surface()
+
+    monkeypatch.setattr(B.iox, "open_surface", open_surface)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": []}, {}))
+
+    def run():
+        return B.bench("synthetic", ["fake"], [0],
+                       [dict(mode="exact"), dict(mode="exact", label=label)],
+                       output, ckpt_dir=tmp_path, device="cpu",
+                       report_paths=(output / "bench.json", output / "bench.md"))
+
+    if aliases:
+        with pytest.raises(ValueError, match="benchmark report would replace a configuration directory"):
+            run()
+        assert loads == []
+        if rerun:
+            assert previous.read_bytes() == b"previous map"
+        else:
+            assert not output.exists()
+    else:
+        assert [entry["readers"]["fake"]["maps"] for entry in run()["configs"]] == [1, 1]
+        assert (output / label).is_dir()
+        assert not any((output / name).exists() for name in ("bench.json", "bench.md"))
