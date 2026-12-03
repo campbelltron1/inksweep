@@ -1138,3 +1138,33 @@ def test_render_uses_configured_fetch_workers_for_sampling(tmp_path, monkeypatch
     ]) == 0
     assert (out / "layers.zarr").is_dir()
     assert worker_counts == [1, 1]
+
+
+@pytest.mark.parametrize("fill", [-1, 256, 1.5, "7", True, [7], float("nan"), float("inf")])
+def test_ct_rejects_invalid_fill_before_claiming_cache(tmp_path, fill):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], "fill_value": fill,
+    }))
+    cache = tmp_path / "cache"
+    with pytest.raises(ValueError, match="invalid CT fill_value"):
+        R.ChunkStore(str(level.parent), cache)
+    assert not cache.exists()
+
+
+@pytest.mark.parametrize("fill, expected", [(None, 0), (0, 0), (255, 255), (7.0, 7)])
+def test_ct_preserves_sparse_fill_and_export_metadata(tmp_path, fill, expected):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    zarray = level / ".zarray"
+    zarray.write_text(json.dumps({
+        "zarr_format": 2, "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], "fill_value": fill,
+    }))
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(level.parent), cache)
+    store.ensure([(0, 0, 0)])
+    np.testing.assert_array_equal(store.read_box(0, 1, 0, 1, -1, 2), [[[0, expected, 0]]])
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(level.parent), cache, dest)
+    assert (dest / "0" / ".zarray").read_bytes() == zarray.read_bytes()

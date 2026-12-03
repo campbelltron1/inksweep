@@ -230,6 +230,13 @@ class ChunkStore:
         self.fill_value = self.meta.get("fill_value")
         if self.fill_value is None:
             self.fill_value = 0
+        elif (
+            type(self.fill_value) not in (int, float)
+            or not 0 <= self.fill_value <= 255
+            or self.fill_value != int(self.fill_value)
+        ):
+            raise ValueError(f"{volume}: invalid CT fill_value {self.fill_value!r}: "
+                             "expected null or an integer from 0 to 255")
         comp = self.meta.get("compressor")
         if comp:
             import numcodecs
