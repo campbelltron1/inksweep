@@ -15,6 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
+from urllib.error import HTTPError
 
 from .. import __version__
 
@@ -154,11 +155,12 @@ def _download(
 ) -> None:
     """Complete a resumable HTTPS download into the partial file."""
     last: Optional[Exception] = None
+    restart = False
     for attempt in range(1, retries + 1):
         try:
             have = part.stat().st_size if part.exists() else 0
             # A partial at or beyond EOF must be replaced by a full response.
-            if expected_size is not None and have >= expected_size:
+            if restart or (expected_size is not None and have >= expected_size):
                 have = 0
             req = urllib.request.Request(url, headers={"User-Agent": f"inksweep/{__version__}"})
             if have:
@@ -196,6 +198,7 @@ def _download(
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
                 with open(part, mode) as f:
+                    restart = False
                     received = 0
                     while True:
                         read_size = 1 << 22
@@ -217,6 +220,11 @@ def _download(
             return
         except Exception as exc:  # network errors: retry with back-off
             last = exc
+            if isinstance(exc, HTTPError):
+                if have and exc.code == 416:
+                    # Keep the old partial until a replacement response can be written.
+                    restart = True
+                exc.close()
             if attempt < retries:
                 time.sleep(min(60, 5 * attempt))
     raise RuntimeError(f"download failed after {retries} attempts: {url}: {last}")

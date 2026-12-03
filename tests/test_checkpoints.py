@@ -339,3 +339,49 @@ def test_fetch_recovers_complete_partial_with_unknown_size(tmp_path, monkeypatch
     assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
     assert not part.exists()
     network.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["complete", "segmented", "unavailable"])
+def test_fetch_restarts_after_rejected_range(tmp_path, monkeypatch, outcome):
+    content = b"prefixsuffix"
+    filename = "model.ckpt"
+    checkpoint = checkpoints.Checkpoint("test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), filename)
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / f"{filename}.part"
+    stale = b"x" * len(content)
+    part.write_bytes(stale)
+    ranges = []
+
+    def respond(request, *, timeout):
+        ranges.append(request.get_header("Range"))
+        if len(ranges) == 1:
+            raise HTTPError(checkpoint.url, 416, "Range Not Satisfiable", {}, None)
+        if outcome == "unavailable":
+            assert part.read_bytes() == stale
+            raise HTTPError(checkpoint.url, 503, "Unavailable", {}, None)
+        if len(ranges) == 2:
+            response = BytesIO(content[:6] if outcome == "segmented" else content)
+            response.status = 200
+            response.headers = {"Content-Length": str(len(content))}
+        else:
+            response = BytesIO(content[6:])
+            response.status = 206
+            response.headers = {"Content-Range": "bytes 6-11/12"}
+        return response
+
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+    initial_range = f"bytes={len(stale)}-"
+    if outcome == "unavailable":
+        with pytest.raises(RuntimeError, match="failed after 5 attempts.*HTTP Error 503"):
+            checkpoints.fetch(checkpoint.key, tmp_path)
+        assert ranges == [initial_range, None, None, None, None]
+        assert part.read_bytes() == stale
+        assert not (tmp_path / filename).exists()
+    else:
+        path = checkpoints.fetch(checkpoint.key, tmp_path)
+        assert path.read_bytes() == content
+        expected_ranges = [initial_range, None]
+        if outcome == "segmented":
+            expected_ranges.append("bytes=6-")
+        assert ranges == expected_ranges
