@@ -323,3 +323,19 @@ def test_concurrent_checkpoint_fetches_share_download(tmp_path, monkeypatch):
         second = executor.submit(fetch)
         assert first.result(timeout=5) == second.result(timeout=5) == content
     assert network.call_count == 1
+
+
+def test_fetch_recovers_complete_partial_with_unknown_size(tmp_path, monkeypatch):
+    content = b"complete checkpoint"
+    url = "https://example.invalid/model.ckpt"
+    checkpoint = checkpoints.Checkpoint("test", url, sha256(content).hexdigest(), "model.ckpt")
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(content)
+    network = Mock(side_effect=HTTPError(url, 416, "Range Not Satisfiable", {}, None))
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert not part.exists()
+    network.assert_not_called()

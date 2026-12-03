@@ -242,7 +242,7 @@ def fetch(key: str, cache_dir: str | os.PathLike, download: bool = True) -> Path
             return _verify_cached(c, path)
 
         part = path.with_name(path.name + ".part")
-        if c.size is not None and part.is_file() and part.stat().st_size == c.size:
+        if part.is_file() and (c.size is None or part.stat().st_size == c.size):
             if sha256_file(part) == c.sha256:
                 os.replace(part, path)
                 return path
