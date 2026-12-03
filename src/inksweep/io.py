@@ -235,21 +235,22 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
 
 # ----------------------------------------------------------------------------------------------- outputs
 @contextmanager
-def _atomic(path: Path) -> Iterator[Path]:
+def atomic_path(path: Path) -> Iterator[Path]:
+    """Publish a neighboring temporary file on successful exit."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid4().hex}.part{path.suffix}")
     try:
         yield tmp
         os.replace(tmp, path)
-    except BaseException:
+    finally:
+        # Replacing a hard link with another link to the same inode can be a no-op.
         with suppress(OSError):
             tmp.unlink(missing_ok=True)
-        raise
 
 
 def write_bytes(path: Path, data: bytes) -> None:
     """Write bytes and publish them atomically."""
-    with _atomic(path) as tmp:
+    with atomic_path(path) as tmp:
         tmp.write_bytes(data)
 
 
@@ -258,7 +259,7 @@ def write_tif(path: str | os.PathLike, array: np.ndarray, compression: Optional[
     import tifffile
 
     path = Path(path)
-    with _atomic(path) as tmp:
+    with atomic_path(path) as tmp:
         tifffile.imwrite(tmp, np.ascontiguousarray(array), compression=compression)
     return path
 
@@ -274,7 +275,7 @@ def write_png(path: str | os.PathLike, image: np.ndarray, level: int = 3) -> Pat
     import cv2
 
     path = Path(path)
-    with _atomic(path) as tmp:
+    with atomic_path(path) as tmp:
         if not cv2.imwrite(str(tmp), np.ascontiguousarray(image), [cv2.IMWRITE_PNG_COMPRESSION, int(level)]):
             raise OSError(f"could not write {path}")
     return path
@@ -282,7 +283,7 @@ def write_png(path: str | os.PathLike, image: np.ndarray, level: int = 3) -> Pat
 
 def write_json(path: str | os.PathLike, obj: Any) -> Path:
     path = Path(path)
-    with _atomic(path) as tmp:
+    with atomic_path(path) as tmp:
         tmp.write_text(json.dumps(obj, indent=1, sort_keys=False, default=_json_default) + "\n")
     return path
 

@@ -165,3 +165,69 @@ def test_export_refuses_another_volumes_cache(tmp_path):
     bad.write_bytes(b"\0" * 10)
     with pytest.raises(ValueError):
         R.export_level(str(src), tmp_path / "cache", tmp_path / "local.zarr")
+
+
+@pytest.mark.parametrize("mode", ["copy", "fallback", "encoded", "link"])
+def test_export_chunk_publication_preserves_previous_output(tmp_path, monkeypatch, mode):
+    vol = np.arange(8, dtype=np.uint8).reshape(2, 2, 2)
+    if mode == "encoded":
+        src = iox.write_zarr_layers(tmp_path / "compressed.zarr", vol)
+    else:
+        src = raw_volume(tmp_path, vol, chunks=vol.shape)
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    key = (0, 0, 0)
+    store.ensure([key])
+    dest = tmp_path / "export.zarr"
+    target = dest / "0" / store.key(key)
+    manifest = dest / "inksweep_export.json"
+    kwargs = {"copy": mode == "copy"}
+    R.export_level(str(src), store.cache, dest, **kwargs)
+    previous = target.read_bytes()
+    previous_manifest = manifest.read_bytes()
+    previous_files = sorted(dest.rglob("*"))
+
+    replace = os.replace
+    write_bytes = type(target).write_bytes
+
+    def fail_copy(source, path):
+        write_bytes(type(target)(path), b"partial")
+        raise OSError("injected copy error")
+
+    def fail_link(source, path):
+        raise OSError("cross-device link")
+
+    def fail_write(path, data):
+        if path.parent == target.parent and data == previous:
+            write_bytes(path, b"partial")
+            raise OSError("injected write error")
+        return write_bytes(path, data)
+
+    def fail_replace(source, path):
+        if path == target:
+            assert os.path.samefile(source, store.path(key))
+            raise OSError("injected replace error")
+        return replace(source, path)
+
+    with monkeypatch.context() as patch:
+        if mode == "fallback":
+            patch.setattr(R.os, "link", fail_link)
+        if mode in {"copy", "fallback"}:
+            patch.setattr(R.shutil, "copyfile", fail_copy)
+        elif mode == "encoded":
+            patch.setattr(type(target), "write_bytes", fail_write)
+        else:
+            patch.setattr(R.os, "replace", fail_replace)
+        with pytest.raises(OSError, match="injected"):
+            R.export_level(str(src), store.cache, dest, **kwargs)
+
+    assert target.read_bytes() == previous
+    assert manifest.read_bytes() == previous_manifest
+    assert sorted(dest.rglob("*")) == previous_files
+    with monkeypatch.context() as patch:
+        if mode == "fallback":
+            patch.setattr(R.os, "link", fail_link)
+        summary = R.export_level(str(src), store.cache, dest, **kwargs)
+    assert summary[{"copy": "copied", "fallback": "copied", "encoded": "encoded", "link": "linked"}[mode]] == 1
+    assert os.path.samefile(target, store.path(key)) == (mode == "link")
+    assert np.array_equal(iox.open_surface(dest).read(), vol)
+    assert sorted(dest.rglob("*")) == previous_files

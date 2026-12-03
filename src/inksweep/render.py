@@ -320,22 +320,21 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         if p.stat().st_size != size:
             raise ValueError(f"{p}: {p.stat().st_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
         target = arr / store.key(tuple(int(s) for s in parts))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists() or target.is_symlink():
-            target.unlink()
         if store.codec is not None:
-            target.write_bytes(bytes(store.codec.encode(np.fromfile(p, np.uint8))))
+            iox.write_bytes(target, bytes(store.codec.encode(np.fromfile(p, np.uint8))))
             encoded += 1
             continue
-        if not copy:
-            try:
-                os.link(p, target)
-                linked += 1
-                continue
-            except OSError:                                    # another file system: copy instead
-                pass
-        shutil.copyfile(p, target)
-        copied += 1
+        with iox.atomic_path(target) as tmp:
+            if not copy:
+                try:
+                    os.link(p, tmp)
+                except OSError:                            # another file system: copy instead
+                    pass
+                else:
+                    linked += 1
+                    continue
+            shutil.copyfile(p, tmp)
+            copied += 1
     summary = dict(volume=volume, level=str(level), out=str(dest), chunks=linked + copied + encoded, linked=linked,
                    copied=copied, encoded=encoded, absent_listed=len(store.absent), shape=list(store.shape),
                    chunk_shape=list(store.chunks), attrs="kept" if keep_attrs else "this level only")
