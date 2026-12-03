@@ -804,3 +804,22 @@ def test_resume_rejects_different_backend(monkeypatch, tmp_path, initial_device,
     with pytest.raises(RuntimeError, match=rf"made on backend '{initial_device}', requested '{other_device}'"):
         run(other_device)
     assert files == {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+
+def test_worker_skips_out_of_range_depth_without_loading_reader(monkeypatch, tmp_path):
+    from queue import Queue
+
+    def unexpected_load(paths, device):
+        pytest.fail("loaded the reader for a depth outside the stack")
+
+    spec = fake_spec().with_options(load=unexpected_load)
+    monkeypatch.setattr(S.iox, "open_surface", lambda **kwargs: surface())
+    cfg = S.SweepConfig(depths=[100], orientations=("reverse",))
+    jobs, results = Queue(), Queue()
+    jobs.put(S.plan_jobs([spec], cfg)[0])
+    jobs.put(None)
+    S._worker(0, "cpu", {}, str(tmp_path), cfg, lambda: [spec], {"fake": None}, jobs, results, None)
+    kind, record = results.get_nowait()
+    assert kind == "ok"
+    assert record["skipped"] == "window outside the stack"
+    assert results.get_nowait() == ("done", 0)

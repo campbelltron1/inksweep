@@ -829,11 +829,11 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
                 if completed is not None:
                     results.put(("ok", completed | {"resumed": True}))
                     continue
-            if current != spec.name:
-                module = None
-                empty_cache(sweep.device)
-                module = sweep.prepare_module(spec, spec.load(checkpoints[spec.name], sweep.device))
-                current = spec.name
+                if current != spec.name:
+                    module = None
+                    empty_cache(sweep.device)
+                    module = sweep.prepare_module(spec, spec.load(checkpoints[spec.name], sweep.device))
+                    current = spec.name
             recs = sweep.run_reader(spec, checkpoints[spec.name], depths=[job.depth], orientations=[job.orientation],
                                     module=module)
             for r in recs:
