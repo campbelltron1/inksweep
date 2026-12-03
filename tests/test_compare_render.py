@@ -167,6 +167,59 @@ def test_render_rejects_unsupported_chunk_filters(tmp_path, filt):
         store.chunk((0, 0, 0))
 
 
+def test_sparse_ct_fill_and_padding(tmp_path, monkeypatch):
+    vol = np.full((2, 2, 3), 29, dtype=np.uint8)
+    src = raw_volume(tmp_path, vol, chunks=(2, 2, 2))
+    metadata = src / "0" / ".zarray"
+    meta = json.loads(metadata.read_text())
+    meta["fill_value"] = 71
+    metadata.write_text(json.dumps(meta))
+    missing = src / "0" / "0" / "0" / "0"
+    missing.unlink()
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(src), cache)
+    store.ensure([(0, 0, 0), (0, 0, 1)])
+
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    expected = np.pad(iox.open_surface(dest).read(), ((1, 1), (1, 1), (1, 1)))
+    np.testing.assert_array_equal(store.read_box(-1, 3, -1, 3, -1, 4), expected)
+    assert not store.read_box(0, 2, 0, 2, 3, 4).any()
+    assert not store.read_box(1, 1, 0, 2, 0, 3).size
+
+    # Render a scan line via the same store initialization used by the tile workers.
+    monkeypatch.setattr(R, "_STORE", {})
+    pts = np.array([[[-1., 0., 0.], [0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]]])
+    rendered = R.render_layers(pts, np.zeros_like(pts), 1, (str(src), cache), procs=1)
+    np.testing.assert_array_equal(rendered[0, 0], expected[1, 1])
+
+
+def test_coarse_absence_check_uses_only_in_bounds_nonfill_voxels(tmp_path):
+    src = raw_volume(tmp_path, np.zeros((4, 4, 8), dtype=np.uint8), chunks=(4, 4, 4))
+    coarse = src / "1"
+    coarse.mkdir()
+    meta = json.loads((src / "0" / ".zarray").read_text())
+    meta.update(shape=[2, 2, 3], chunks=[2, 2, 2], fill_value=71)
+    (coarse / ".zarray").write_text(json.dumps(meta))
+    cache = tmp_path / "cache"
+    key = (0, 0, 1)
+    (src / "0" / "0" / "0" / "1").unlink()
+    store = R.ChunkStore(str(src), cache)
+    store.ensure([key])
+    assert R.check_absent_against_coarse(store, [key], level=1) == []
+
+    block = coarse / "0" / "0" / "1"
+    block.parent.mkdir(parents=True)
+    data = np.full((2, 2, 2), 71, dtype=np.uint8)
+    data[..., 1] = 29  # Stored padding beyond the coarse array edge.
+    block.write_bytes(data.tobytes())
+    assert R.check_absent_against_coarse(store, [key], level=1) == []
+    data[0, 0, 0] = 0  # Zero is data when the fill value is 71.
+    (cache / "level1" / "0" / "0" / "1").unlink()
+    block.write_bytes(data.tobytes())
+    assert R.check_absent_against_coarse(store, [key], level=1) == [store.key(key)]
+
+
 def expected(vol, keys, chunks):
     want = np.zeros_like(vol)
     for c in keys:

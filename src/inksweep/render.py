@@ -154,6 +154,9 @@ class ChunkStore:
         self.chunks = tuple(int(v) for v in self.meta["chunks"])
         self.sep = self.meta.get("dimension_separator", ".")
         self.order = self.meta.get("order", "C")
+        self.fill_value = self.meta.get("fill_value")
+        if self.fill_value is None:
+            self.fill_value = 0
         comp = self.meta.get("compressor")
         if comp:
             import numcodecs
@@ -240,22 +243,28 @@ class ChunkStore:
         return raw.reshape(self.chunks, order=self.order)
 
     def read_box(self, z0: int, z1: int, y0: int, y1: int, x0: int, x1: int) -> np.ndarray:
-        """``[z0:z1, y0:y1, x0:x1]`` from cached chunks; outside the volume or absent = 0."""
+        """Read a box from cached chunks, using the Zarr fill in bounds and zero padding outside."""
         out = np.zeros((z1 - z0, y1 - y0, x1 - x0), np.uint8)
+        zlo, ylo, xlo = max(0, z0), max(0, y0), max(0, x0)
+        zhi, yhi, xhi = min(self.shape[0], z1), min(self.shape[1], y1), min(self.shape[2], x1)
+        if zlo >= zhi or ylo >= yhi or xlo >= xhi:
+            return out
+        if self.fill_value:
+            out[zlo - z0:zhi - z0, ylo - y0:yhi - y0, xlo - x0:xhi - x0] = self.fill_value
         cz, cy, cx = self.chunks
-        for a in range(max(0, z0) // cz, (min(self.shape[0], z1) - 1) // cz + 1):
-            for b in range(max(0, y0) // cy, (min(self.shape[1], y1) - 1) // cy + 1):
-                for c in range(max(0, x0) // cx, (min(self.shape[2], x1) - 1) // cx + 1):
+        for a in range(zlo // cz, (zhi - 1) // cz + 1):
+            for b in range(ylo // cy, (yhi - 1) // cy + 1):
+                for c in range(xlo // cx, (xhi - 1) // cx + 1):
                     ch = self.chunk((a, b, c))
                     if ch is None:
                         continue
                     za, ya, xa = a * cz, b * cy, c * cx
-                    sz0, sz1 = max(z0, za), min(z1, za + cz)
-                    sy0, sy1 = max(y0, ya), min(y1, ya + cy)
-                    sx0, sx1 = max(x0, xa), min(x1, xa + cx)
-                    if sz0 < sz1 and sy0 < sy1 and sx0 < sx1:
-                        out[sz0 - z0:sz1 - z0, sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = \
-                            ch[sz0 - za:sz1 - za, sy0 - ya:sy1 - ya, sx0 - xa:sx1 - xa]
+                    sz0, sz1 = max(zlo, za), min(zhi, za + cz)
+                    sy0, sy1 = max(ylo, ya), min(yhi, ya + cy)
+                    sx0, sx1 = max(xlo, xa), min(xhi, xa + cx)
+                    out[sz0 - z0:sz1 - z0, sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = ch[
+                        sz0 - za:sz1 - za, sy0 - ya:sy1 - ya, sx0 - xa:sx1 - xa
+                    ]
         return out
 
 
@@ -275,8 +284,11 @@ def check_absent_against_coarse(store: ChunkStore, keys: Sequence[tuple[int, int
     bad = []
     for c in absent:
         lo = [c[i] * store.chunks[i] // f for i in range(3)]
-        box = coarse.read_box(lo[0], lo[0] + per[0], lo[1], lo[1] + per[1], lo[2], lo[2] + per[2])
-        if box.any():
+        hi = [min(lo[i] + per[i], coarse.shape[i]) for i in range(3)]
+        if any(lo[i] >= hi[i] for i in range(3)):
+            continue
+        box = coarse.read_box(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
+        if np.any(box != coarse.fill_value):
             bad.append(store.key(c))
     return bad
 
@@ -301,7 +313,7 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
 
     For programs that read a local volume (``vc_render_tifxyz --volume``): the copy has the source's metadata
     (``.zgroup``, ``.zattrs`` listing only this level unless ``keep_attrs``, ``<level>/.zarray``) and every cached
-    chunk under its zarr key. Chunks that are not cached are absent and read as the fill value (0), as absent chunks of
+    chunk under its zarr key. Chunks that are not cached are absent and read as the Zarr fill value, as absent chunks of
     the bucket do. Uncompressed volumes (the open-data volumes are) get hard links to the cache files (``copy``: copies),
     so the copy holds the same bytes as the bucket; compressed ones are re-encoded with the volume's codec.
     """
