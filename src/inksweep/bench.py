@@ -196,6 +196,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
             raise ValueError(f"duplicate benchmark output directory: {config_dir}")
         config_dirs.append(config_dir)
 
+    ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
     try:
@@ -213,8 +214,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         report["configs"].append(bench_config(surface, specs, paths, conf, config_dir, depths=depths,
                                               orientations=orientations, phases=phases, device=device,
                                               max_gpu_mem_gb=max_gpu_mem_gb, profile=profile))
-    if reference_tsv:
-        ref = reference_seconds(reference_tsv)
+    if ref is not None:
         requested_depths = centre_out(depths)
         expected_maps = len(requested_depths) * len(orientations)
         report["reference"] = {}

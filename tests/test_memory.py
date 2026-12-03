@@ -2,6 +2,7 @@
 
 Everything but the last test runs on the CPU (the CUDA calls are faked or absent there).
 """
+from pathlib import Path
 from types import SimpleNamespace
 
 import json
@@ -332,4 +333,25 @@ def test_bench_cli_reports_unknown_config(tmp_path):
     out = tmp_path / "bench"
     with pytest.raises(SystemExit, match=r"unknown benchmark configuration 'fats'.*exact-fp32"):
         cli.main(["bench", "synthetic", "--out", str(out), "--configs", "exact,fats"])
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("is_directory", [False, True])
+def test_bench_reads_reference_before_preparing_inputs(monkeypatch, tmp_path, is_directory):
+    reference = tmp_path / "timings.tsv"
+    if is_directory:
+        reference.mkdir()
+
+    def unexpected_preparation(*args, **kwargs):
+        pytest.fail("unreadable reference must be rejected before preparing inputs")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_preparation)
+    monkeypatch.setattr(B, "resolve_checkpoints", unexpected_preparation)
+    out = tmp_path / "bench"
+    error = IsADirectoryError if is_directory else FileNotFoundError
+    with pytest.raises(error) as exc:
+        cli.main(["bench", "synthetic", "--device", "cpu", "--out", str(out),
+                  "--configs", "exact", "--reference-tsv", str(reference)])
+
+    assert Path(exc.value.filename) == reference
     assert not out.exists()
