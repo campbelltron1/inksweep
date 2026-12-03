@@ -244,6 +244,43 @@ def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
     assert "stage split per map" in md
 
 
+@pytest.mark.parametrize("rerun", [False, True])
+@pytest.mark.parametrize("failure", ["calibrate", "marker"])
+def test_bench_discards_files_from_unfinished_map(monkeypatch, tmp_path, rerun, failure):
+    out = tmp_path / "exact"
+    if rerun:
+        out.mkdir()
+        (out / "previous.tiff").write_bytes(b"previous map")
+
+    def fail_after_first(original):
+        calls = 0
+
+        def write(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise MemoryError("out of memory finishing the second map")
+            return original(*args, **kwargs)
+
+        return write
+
+    if failure == "calibrate":
+        monkeypatch.setattr(S.Sweep, "calibrate", fail_after_first(S.Sweep.calibrate))
+    else:
+        monkeypatch.setattr(iox, "write_json", fail_after_first(iox.write_json))
+
+    spec = fake_spec()
+    entry = B.bench_config(surface(), [spec], {spec.name: []}, dict(mode="exact"),
+                           out, depths=[0, 1], device="cpu")
+    row = entry["readers"][spec.name]
+    assert row["maps"] == 1 and row["oom"]
+    markers = list(out.rglob("*.json"))
+    assert len(markers) == 1
+    completed = json.loads(markers[0].read_text())
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*.tif")} == set(completed["files"].values())
+    assert not (out / "previous.tiff").exists()
+
+
 def test_bench_restores_previous_maps_if_publication_fails(monkeypatch, tmp_path):
     out = tmp_path / "exact"
     out.mkdir()

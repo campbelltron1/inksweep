@@ -222,6 +222,17 @@ def _measure_bench_config(surface: iox.SurfaceVolume, reader_checkpoints: Sequen
             empty_cache(cache_device)
         row = summarise_reader(recs, load_s)
         if error is not None:
+            # The benchmark writes both TIFFs before the completion marker. An allocation
+            # failure between writes can leave files that are absent from the report.
+            completed = {(rec.side, rec.depth) for rec in recs}
+            depths = centre_out(cfg.depths)
+            for orientation in cfg.orientations:
+                side = cfg.side(orientation)
+                for depth in depths:
+                    if (side, depth) not in completed:
+                        sweep.raw_path(spec, side, depth).unlink(missing_ok=True)
+                        sweep.map_path(spec, side, depth).unlink(missing_ok=True)
+                        sweep.done_path(spec, side, depth).unlink(missing_ok=True)
             row.update(oom=True, error=error)
         entry["readers"][spec.name] = row
     entry["wall_s"] = round(time.time() - t0, 2)
