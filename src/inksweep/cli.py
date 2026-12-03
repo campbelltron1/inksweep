@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--readers", default="dnative,hecate,ink9_s42,ink9_s43")
     b.add_argument("--depths", default="0")
     b.add_argument("--configs", default="exact,fast",
-                   help="comma list of exact | fast | fast-compile | fast-graphs (CUDA only)")
+                   help=f"comma list of {', '.join(BENCH_CONFIGS)} (fast-graphs requires CUDA)")
     b.add_argument("--rows")
     b.add_argument("--cols")
     b.add_argument("--orientations", default="reverse")
@@ -338,8 +338,13 @@ def cmd_bench(a: argparse.Namespace) -> int:
     from .sweep import resolve_device
     from . import io as iox
 
+    names = _csv(a.configs)
+    if not names:
+        raise SystemExit("--configs requires at least one benchmark configuration")
     configs = []
-    for c in _csv(a.configs):
+    for c in names:
+        if c not in BENCH_CONFIGS:
+            raise SystemExit(f"unknown benchmark configuration {c!r}. Choose from {', '.join(BENCH_CONFIGS)}")
         conf = dict(BENCH_CONFIGS[c], label=c)
         if a.batch:
             conf["batch"] = a.batch

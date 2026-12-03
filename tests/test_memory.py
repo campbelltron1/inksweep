@@ -311,7 +311,7 @@ def test_bench_cli_rejects_empty_configs(monkeypatch, tmp_path, configs):
 
     monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
     out = tmp_path / "bench"
-    with pytest.raises(ValueError, match="at least one benchmark configuration"):
+    with pytest.raises(SystemExit, match="at least one benchmark configuration"):
         cli.main(["bench", "synthetic", "--device", "cpu", "--out", str(out),
                   "--configs", configs])
     assert not out.exists()
@@ -321,3 +321,10 @@ def test_bench_api_rejects_empty_configs(tmp_path):
     with pytest.raises(ValueError, match="at least one benchmark configuration"):
         B.bench("unused.tiff", ["fake"], [0], [], tmp_path / "bench",
                 ckpt_dir=tmp_path, download=False, device="cpu")
+
+
+def test_bench_cli_reports_unknown_config(tmp_path):
+    out = tmp_path / "bench"
+    with pytest.raises(SystemExit, match=r"unknown benchmark configuration 'fats'.*exact-fp32"):
+        cli.main(["bench", "synthetic", "--out", str(out), "--configs", "exact,fats"])
+    assert not out.exists()
