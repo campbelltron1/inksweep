@@ -865,3 +865,66 @@ def test_render_rerun_preserves_previous_outputs(tmp_path, monkeypatch, failure)
     assert manifest["layers_tree_sha256"] == render.tree_sha256(out / "layers.zarr")
     assert (out / "mesh.tifxyz" / "new.txt").read_text() == "updated mesh"
     assert (out / "notes.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("output_name", ["mesh.tifxyz", "layers.zarr"])
+@pytest.mark.parametrize("source", ["volume", "cache", "cache-alias"])
+def test_render_preserves_ct_inputs_inside_outputs(tmp_path, output_name, source):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=3, cols=3, step=2)
+    out = tmp_path / "out"
+    output = out / output_name
+    output.mkdir(parents=True)
+    volume = make_volume(output if source == "volume" else tmp_path, shape=(32, 64, 64))
+    cache = tmp_path / "cache" if source == "volume" else output / "cache"
+    if source == "cache-alias":
+        alias = tmp_path / "output-alias"
+        alias.symlink_to(output, target_is_directory=True)
+        cache = alias / "cache"
+    original = {p.relative_to(volume): p.read_bytes() for p in volume.rglob("*") if p.is_file()}
+
+    with pytest.raises(SystemExit, match=rf"--{source.split('-')[0]}.*overlap"):
+        main([
+            "render", str(mesh), "--volume", str(volume), "--cache", str(cache), "--out", str(out),
+            "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+            "--fetch-workers", "1", "--no-coarse-check",
+        ])
+
+    assert {p.relative_to(volume): p.read_bytes() for p in volume.rglob("*") if p.is_file()} == original
+    assert not cache.exists()
+    assert not (out / "surface.json").exists()
+
+
+def test_render_allows_cache_beside_outputs(tmp_path):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=3, cols=3, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    cache = out / "ct-cache"
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(cache), "--out", str(out),
+        "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+        "--fetch-workers", "1", "--no-coarse-check",
+    ]) == 0
+    assert (cache / ".ct-source").is_file()
+    assert (out / "surface.json").is_file()
+
+
+def test_render_preserves_cache_in_new_case_alias(tmp_path):
+    from inksweep.cli import main
+
+    if not tmp_path.with_name(tmp_path.name.upper()).exists():
+        pytest.skip("case-sensitive filesystem")
+    mesh = make_mesh(tmp_path, rows=3, cols=3, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    cache = out / "LAYERS.ZARR" / "cache"
+    with pytest.raises(SystemExit, match=r"--cache.*overlap"):
+        main([
+            "render", str(mesh), "--volume", str(volume), "--cache", str(cache), "--out", str(out),
+            "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+            "--fetch-workers", "1", "--no-coarse-check",
+        ])
+    assert not (out / "surface.json").exists()

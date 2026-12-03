@@ -658,6 +658,18 @@ def _path_contains(parent: Path, child: Path) -> bool:
     )
 
 
+def _check_ct_output_paths(out: Path, volume: str, cache: str) -> None:
+    inputs = {"--cache": Path(cache).resolve()}
+    if not volume.startswith(("http://", "https://")):
+        inputs["--volume"] = Path(volume).resolve()
+    for name in ("mesh.tifxyz", "layers.zarr"):
+        destination = (out / name).resolve()
+        for option, source in inputs.items():
+            if _path_contains(destination, source):
+                raise SystemExit(f"{option} and render output paths overlap at {destination}; "
+                                 "choose a separate --out directory")
+
+
 def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: dict) -> None:
     """Stage the render, then replace its three outputs with rollback on publication failure."""
     names = ("mesh.tifxyz", "layers.zarr", "surface.json")
@@ -733,6 +745,8 @@ def cmd_render(a: argparse.Namespace) -> int:
                 raise SystemExit(f"input and output mesh paths overlap at {destination}; "
                                  "choose a separate --out directory")
 
+        _check_ct_output_paths(out, a.volume, a.cache)
+
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
     scale = meta.get("scale") if isinstance(meta, dict) else None
@@ -777,6 +791,9 @@ def cmd_render(a: argparse.Namespace) -> int:
     else:
         flip = a.normal_sign == "flip"
     store = ChunkStore(a.volume, a.cache, workers=a.fetch_workers)
+    if not a.plan_only:
+        # Creating the cache can expose a case alias of an output that did not exist.
+        _check_ct_output_paths(out, a.volume, a.cache)
     # The chunk bounds only depend on the outermost layers.
     endpoints = (np.array([0, a.layers - 1]) - 0.5 * (a.layers - 1)) * a.step
     keys = plan_chunks(pts, -nrm if flip else nrm, endpoints, store)
