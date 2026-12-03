@@ -112,7 +112,7 @@ def summarise_records(records: Sequence[dict]) -> dict:
     (MiB; ``None`` when not measured, e.g. on the CPU)."""
     per_reader: dict = {}
     for r in records:
-        if r.get("skipped"):
+        if r.get("skipped") or r.get("resumed"):
             continue
         d = per_reader.setdefault(r["reader"], dict(maps=0, tiles=0, seconds=0.0, **{k: None for k in PEAK_KEYS}))
         d["maps"] += 1
@@ -153,7 +153,8 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         load_s = sweep.load_seconds
         records = []
         for s in specs:
-            records += [asdict(r) for r in sweep.run_reader(s, paths[s.name])]
+            computed = sweep.run_reader(s, paths[s.name], on_resume=records.append)
+            records.extend(asdict(r) for r in computed)
         del sweep
     sweep_s = time.time() - t_sweep
     ink = dict(schema="inksweep/ink/1", command=command,

@@ -599,3 +599,59 @@ def test_bench_rejects_negative_batch_before_preparation(monkeypatch, tmp_path, 
                                out, depths=[0], device="cpu")
     finally:
         assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel):
+    from queue import Queue
+
+    from inksweep import runner
+
+    spec = fake_spec()
+    cfg = S.SweepConfig(depths=[0, 1], orientations=("reverse",))
+    monkeypatch.setattr(runner.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(runner, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(runner, "resolve_checkpoints", lambda *args: ({"fake": None}, {"fake": []}))
+    monkeypatch.setattr(runner, "software", lambda: {})
+
+    def run_worker(factory, surface_args, out, cfg, checkpoints, devices, phase_mask):
+        jobs, results = Queue(), Queue()
+        for job in S.plan_jobs([spec], cfg):
+            jobs.put(job)
+        jobs.put(None)
+        S._worker(0, devices[0], surface_args, out, cfg, factory, checkpoints, jobs, results, phase_mask)
+        records = []
+        while not results.empty():
+            kind, payload = results.get()
+            assert kind != "error", payload
+            if kind == "ok":
+                records.append(payload)
+        return records
+
+    devices = ["cpu", "cpu"] if parallel else ["cpu"]
+    if parallel:
+        monkeypatch.setattr(runner, "run_parallel", run_worker)
+
+    def run():
+        return runner.run("synthetic", str(tmp_path), ["fake"], cfg, devices=devices)
+
+    fresh = run()
+    assert fresh["timings"]["per_reader"]["fake"]["maps"] == 2
+    sweep = S.Sweep(surface(), tmp_path, cfg, device="cpu")
+    retained = sweep.map_path(spec, "reading", 0)
+    saved = retained.read_bytes()
+
+    resumed = run()
+    assert sorted(record["depth"] for record in resumed["maps"]) == [0, 1]
+    assert resumed["timings"]["per_reader"] == {}
+    assert all(record["resumed"] for record in resumed["maps"])
+    assert sweep.run_reader(spec, None) == []
+
+    sweep.map_path(spec, "reading", 1).unlink()
+    partial = run()
+    stored = json.loads((tmp_path / "ink.json").read_text())
+    assert sorted(record["depth"] for record in stored["maps"]) == [0, 1]
+    assert [record["depth"] for record in stored["maps"] if record.get("resumed")] == [0]
+    assert partial["timings"]["per_reader"]["fake"]["maps"] == 1
+    assert all((tmp_path / record["files"]["map"]).is_file() for record in stored["maps"])
+    assert retained.read_bytes() == saved

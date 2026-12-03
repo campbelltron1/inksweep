@@ -362,11 +362,14 @@ class Sweep:
         return self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
 
     def is_done(self, spec: ReaderSpec, orientation: str, d: int) -> bool:
+        return self._completed_record(spec, orientation, d) is not None
+
+    def _completed_record(self, spec: ReaderSpec, orientation: str, d: int) -> Optional[dict]:
         cfg = self.cfg
         side = cfg.side(orientation)
         p = self.done_path(spec, side, d)
         if not p.is_file():
-            return False
+            return None
         rec = json.loads(p.read_text())
         if rec.get("digest") != self.cfg.digest(spec):
             raise RuntimeError(f"{p}: made with other settings (digest {rec.get('digest')} != "
@@ -385,7 +388,7 @@ class Sweep:
             expected.append(self.raw_path(spec, side, d))
         if cfg.keep_phases and len(cfg.phases) > 1:
             expected.extend(self.raw_path(spec, side, d, tuple(pad)) for pad in cfg.phases)
-        return all(path.is_file() for path in expected)
+        return rec if all(path.is_file() for path in expected) else None
 
     # ------------------------------------------------------------------ geometry
     def model_shape(self, spec: ReaderSpec, pad: tuple[int, int] = (0, 0)) -> tuple[int, int]:
@@ -711,21 +714,27 @@ class Sweep:
                    depths: Optional[Sequence[int]] = None,
                    orientations: Optional[Sequence[str]] = None,
                    module: Optional[torch.nn.Module] = None, *,
-                   on_map: Optional[Callable[[MapRecord], None]] = None) -> list[MapRecord]:
-        """Run pending maps and notify on_map as each map completes."""
+                   on_map: Optional[Callable[[MapRecord], None]] = None,
+                   on_resume: Optional[Callable[[dict], None]] = None) -> list[MapRecord]:
+        """Run pending maps, with separate callbacks for computed maps and reused markers."""
         depths = centre_out(self.cfg.depths if depths is None else depths)
         if not depths:
             raise ValueError("a sweep requires at least one depth")
         orientations = list(self.cfg.orientations if orientations is None else orientations)
         _validate_orientations(orientations)
-        todo = [(o, d) for o in orientations for d in depths
-                if self.depth_ok(spec, d) and not self.is_done(spec, o, d)]
+        todo = []
         records: list[MapRecord] = []
         for o in orientations:
             for d in depths:
                 if not self.depth_ok(spec, d):
                     records.append(MapRecord(spec.name, o, self.cfg.side(o), d, 0.0, 0, (0, 0),
                                              skipped="window outside the stack"))
+                    continue
+                completed = self._completed_record(spec, o, d)
+                if completed is None:
+                    todo.append((o, d))
+                elif on_resume is not None:
+                    on_resume(completed | {"resumed": True})
         if not todo:
             return records
         if self._last_reader != spec.name:
@@ -775,6 +784,11 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
             if job is None:                                   # one sentinel per worker ends the queue
                 break
             spec = specs[job.reader]
+            if sweep.depth_ok(spec, job.depth):
+                completed = sweep._completed_record(spec, job.orientation, job.depth)
+                if completed is not None:
+                    results.put(("ok", completed | {"resumed": True}))
+                    continue
             if current != spec.name:
                 module = None
                 empty_cache(sweep.device)
