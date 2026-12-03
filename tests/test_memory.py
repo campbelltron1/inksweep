@@ -49,6 +49,11 @@ def test_reader_spec_rejects_dot_components(name):
         fake_spec(name)
 
 
+def test_reader_spec_rejects_embedded_nul():
+    with pytest.raises(ValueError, match="reader name must not contain a NUL character"):
+        fake_spec("invalid\0reader")
+
+
 def test_bench_config_writes_maps_below_reader_directory(tmp_path):
     spec = fake_spec("fake.v1")
     report = B.bench_config(surface(), [spec], {spec.name: []}, {"mode": "exact"},

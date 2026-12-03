@@ -184,6 +184,8 @@ class ReaderSpec:
             raise ValueError(f"reader name must not be '.' or '..': {self.name!r}")
         if not self.name or any(c in self.name for c in "/\\ "):
             raise ValueError(f"reader name must be non-empty without '/', '\\\\' or spaces: {self.name!r}")
+        if "\0" in self.name:
+            raise ValueError(f"reader name must not contain a NUL character: {self.name!r}")
         for key in ("window_layers", "tile", "stride"):
             if int(getattr(self, key)) <= 0:
                 raise ValueError(f"{self.name}: {key} must be positive")
