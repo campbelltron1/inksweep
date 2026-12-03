@@ -354,3 +354,34 @@ def test_render_plan_reports_uncached_decoded_bytes(tmp_path, capsys):
     assert plan["to_fetch_gb"] == round(decoded_bytes / 1e9, 2)
     assert plan["to_fetch_decoded_bytes"] == decoded_bytes
     assert not output.exists()
+
+
+@pytest.mark.parametrize("with_axis", [False, True])
+def test_render_reports_outward_share_as_valid_json(tmp_path, capsys, with_axis):
+    from inksweep.cli import main
+
+    def reject_nonfinite(value):
+        raise ValueError(f"Nonfinite JSON value: {value}")
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4.0)
+    volume = make_volume(tmp_path, shape=(40, 64, 64))
+    output = tmp_path / "surface"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(output), "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+    ]
+    if with_axis:
+        axis = tmp_path / "axis.json"
+        axis.write_text(json.dumps({"control_points": [{"x": 0, "y": 0, "z": z} for z in (0, 40)]}))
+        args.extend(["--umbilicus", str(axis)])
+
+    assert main(args) == 0
+    plan = json.loads(capsys.readouterr().out.splitlines()[0], parse_constant=reject_nonfinite)
+    manifest = json.loads((output / "surface.json").read_text(), parse_constant=reject_nonfinite)
+    attrs = json.loads((output / "layers.zarr" / ".zattrs").read_text(), parse_constant=reject_nonfinite)
+    expected = 0.0 if with_axis else None
+    assert plan["outward_share"] == expected
+    assert manifest["outward_share_mesh_normals"] == expected
+    assert manifest["outward_share_plus_d"] == expected
+    assert (manifest["measured_px"] > 0) == with_axis
+    assert attrs["inksweep_render"]["outward_share_mesh_normals"] == expected

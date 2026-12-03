@@ -627,7 +627,8 @@ def cmd_render(a: argparse.Namespace) -> int:
     keys = plan_chunks(pts, -nrm if flip else nrm, offs, store)
     missing = [k for k in keys if not store.path(k).exists() and store.key(k) not in store.absent]
     decoded_bytes = len(missing) * store.chunk_bytes
-    print(json.dumps(dict(render_hw=[H, W], layers=a.layers, flip_normals=flip, outward_share=fout,
+    outward_share = fout if npx else None
+    print(json.dumps(dict(render_hw=[H, W], layers=a.layers, flip_normals=flip, outward_share=outward_share,
                           chunks=len(keys), to_fetch=len(missing), to_fetch_gb=round(decoded_bytes / 1e9, 2),
                           to_fetch_decoded_bytes=decoded_bytes)))
     if a.plan_only:
@@ -649,16 +650,17 @@ def cmd_render(a: argparse.Namespace) -> int:
     if mesh_out.exists():
         shutil.rmtree(mesh_out)
     shutil.copytree(a.tifxyz, mesh_out)
-    plus_d = (1 - fout if flip else fout) if fout == fout else None
-    if plus_d is None:
+    if outward_share is None:
+        plus_d = None
         positive_d = "unknown (no umbilicus given)"
     else:
+        plus_d = 1 - outward_share if flip else outward_share
         positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
     surface = dict(
         sample=a.sample, volume_id=a.volume_id, volume=a.volume, voxel_size_um=float(a.voxel_um),
         n_layers=a.layers, layer_rule="layer i at (i - (n-1)/2) * step voxels along the normal; d = i - n//2",
         positive_d=positive_d, flip_normals=bool(flip), normal_sign_rule=a.normal_sign,
-        outward_share_mesh_normals=fout, outward_share_plus_d=plus_d, measured_px=npx,
+        outward_share_mesh_normals=outward_share, outward_share_plus_d=plus_d, measured_px=npx,
         render_scale=a.render_scale, step=a.step, mesh=Path(a.tifxyz).name,
         mesh_sha256={f: iox.sha256_file(Path(a.tifxyz) / f) for f in ("x.tif", "y.tif", "z.tif", "meta.json")
                      if (Path(a.tifxyz) / f).exists()},
