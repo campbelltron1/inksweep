@@ -676,6 +676,29 @@ def test_bench_cleanup_protects_checkpoints(monkeypatch, tmp_path, placement):
     assert argument.read_bytes() == b"reader checkpoint"
 
 
+@pytest.mark.parametrize("missing", ["first", "later", None])
+def test_bench_config_checks_reader_mapping_before_cleanup(tmp_path, missing):
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    specs = [fake_spec("first"), fake_spec("later")]
+    paths = {spec.name: [] for spec in specs if spec.name != missing}
+
+    def run():
+        return B.bench_config(surface(), specs, paths, dict(mode="exact"), out,
+                              depths=[0], device="cpu")
+
+    if missing is not None:
+        with pytest.raises(KeyError) as exc:
+            run()
+        assert exc.value.args == (missing,)
+        assert marker.read_bytes() == b"previous map"
+    else:
+        assert [row["maps"] for row in run()["readers"].values()] == [1, 1]
+        assert not marker.exists()
+
+
 @pytest.mark.parametrize("placement", ["inside", "chained", "separate"])
 def test_bench_cleanup_protects_reference(monkeypatch, tmp_path, placement):
     output = tmp_path / "bench"
