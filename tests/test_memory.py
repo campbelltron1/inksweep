@@ -655,3 +655,36 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel):
     assert partial["timings"]["per_reader"]["fake"]["maps"] == 1
     assert all((tmp_path / record["files"]["map"]).is_file() for record in stored["maps"])
     assert retained.read_bytes() == saved
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+@pytest.mark.parametrize("change", ["pixels", "voxel_size", "legacy"])
+def test_resume_verifies_surface_inputs(tmp_path, change, device):
+    spec = fake_spec()
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",))
+    source = surface()
+    initial = S.Sweep(source, tmp_path, cfg, device=device)
+    assert initial.run_reader(spec, None)[0].tiles == 24
+    path = initial.map_path(spec, "reading", 0)
+    marker = initial.done_path(spec, "reading", 0)
+
+    updated = surface()
+    if change == "legacy":
+        record = json.loads(marker.read_text())
+        record.pop("surface_digest", None)
+        marker.write_text(json.dumps(record))
+        assert len(S.Sweep(updated, tmp_path, cfg, device=device).run_reader(spec, None)) == 1
+        assert S.Sweep(updated, tmp_path, cfg, device=device).run_reader(spec, None) == []
+    else:
+        saved_map, saved_marker = path.read_bytes(), marker.read_bytes()
+        if change == "pixels":
+            updated.layers[:] = 0
+        else:
+            updated.voxel_size_um = 10.0
+        with pytest.raises(RuntimeError, match="made with a different surface"):
+            S.Sweep(updated, tmp_path, cfg, device=device).run_reader(spec, None)
+        assert path.read_bytes() == saved_map
+        assert marker.read_bytes() == saved_marker

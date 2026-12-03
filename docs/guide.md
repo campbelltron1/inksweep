@@ -129,7 +129,9 @@ inksweep export-ct --volume VOLUME_URL --cache ct_cache --out ct_level0.zarr
 Write negative depth ranges as `--depths=-15..15` (with `=`), so that the shell argument is not read as an option.
 
 Runs are resumable: each map has a marker (`ink/<reader>/.done/`); re-running skips finished maps and refuses to mix
-maps made with other settings. `--gpus` starts one process per GPU on a shared job queue.
+maps made with other settings or a different surface. Surface compatibility uses the loaded voxels, volume shape,
+and voxel size. Compatible older markers without a surface fingerprint are regenerated once. `--gpus` starts one
+process per GPU on a shared job queue.
 
 ## Exact and fast mode
 

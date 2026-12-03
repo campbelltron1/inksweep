@@ -333,6 +333,9 @@ class Sweep:
         self.load_seconds = time.time() - t0
         self.L, self.H, self.W = (int(v) for v in self.vol.shape)
         self.voxel_um = float(surface.voxel_size_um)
+        surface_hash = hashlib.sha256(json.dumps([self.vol_cpu.shape, self.voxel_um]).encode())
+        surface_hash.update(self.vol_cpu)
+        self._surface_digest = surface_hash.hexdigest()
         if cfg.phase_merge == "select":
             if phase_mask is None or phase_mask.shape != (self.H, self.W):
                 raise ValueError("a select merge needs a phase mask of the render shape")
@@ -383,6 +386,12 @@ class Sweep:
             if rec.get("batch") != batch:
                 raise RuntimeError(f"{p}: made with batch {rec.get('batch')}, requested {batch}; "
                                    "use a new output folder or delete the reader's maps")
+        surface_digest = rec.get("surface_digest")
+        if surface_digest is None:
+            return None  # a legacy marker cannot establish which surface produced the map
+        if surface_digest != self._surface_digest:
+            raise RuntimeError(f"{p}: made with a different surface; "
+                               "use a new output folder or delete the reader's maps")
         expected = [self.map_path(spec, side, d)]
         if cfg.keep_raw:
             expected.append(self.raw_path(spec, side, d))
@@ -692,7 +701,8 @@ class Sweep:
                         gpu_peak_allocated_mb=peak_allocated, gpu_peak_reserved_mb=peak_reserved,
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
         iox.write_json(self.done_path(spec, side, d), asdict(rec) | dict(batch=bs, amp=str(amp),
-                                                                       device=str(self.device)))
+                                                                       device=str(self.device),
+                                                                       surface_digest=self._surface_digest))
         return rec
 
     def prepare_module(self, spec: ReaderSpec, module: torch.nn.Module) -> torch.nn.Module:
