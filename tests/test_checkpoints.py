@@ -46,6 +46,48 @@ def test_fetch_resumes_interrupted_chunked_response(
 
 
 @pytest.mark.parametrize(
+    ("prefix", "interrupted_body", "pinned_size", "requests"),
+    [
+        (b"", b"prefixsuffix", True, [None]),
+        (b"pre", b"fixsuffix", True, ["bytes=3-"]),
+        (b"", b"prefixsuffix", False, [None]),
+        (b"", b"prefixsuffiy", True, [None, None]),
+        (b"", b"prefixsuffix!", True, [None, None]),
+    ],
+)
+def test_fetch_checks_digest_after_complete_interrupted_response(
+    tmp_path, monkeypatch, prefix, interrupted_body, pinned_size, requests,
+):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(),
+        "model.ckpt", len(content) if pinned_size else None,
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    sleep = Mock()
+    monkeypatch.setattr(checkpoints.time, "sleep", sleep)
+    if prefix:
+        (tmp_path / "model.ckpt.part").write_bytes(prefix)
+
+    class InterruptedResponse(BytesIO):
+        def read(self, size):
+            raise IncompleteRead(interrupted_body)
+
+    first = InterruptedResponse()
+    first.status = 206 if prefix else 200
+    first.headers = {"Content-Range": "bytes 3-11/12"} if prefix else {}
+    replacement = BytesIO(content)
+    replacement.status = 200
+    replacement.headers = {"Content-Length": str(len(content))}
+    network = Mock(side_effect=[first, replacement])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == requests
+    assert sleep.call_count == len(requests) - 1
+
+
+@pytest.mark.parametrize(
     ("partial", "status", "ranges"),
     [(b"prefixsuffix", None, []), (b"corrupt data", 200, [None]),
      (b"prefixsuffix extra", 200, [None]), (b"prefix", 206, ["bytes=6-"])],

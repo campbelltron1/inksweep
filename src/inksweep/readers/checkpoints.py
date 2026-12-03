@@ -222,15 +222,18 @@ def _download(
                             raise OSError(f"HTTP response exceeds {limit_description}")
                         if chunk:
                             f.write(chunk)
-                        if read_error is not None:
-                            raise read_error
-                        if not chunk:
+                        if read_error is not None or not chunk:
                             break
                 if response_length is not None and received < response_length:
                     raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes")
                 total = response_start + received
                 if total_size is not None and total < total_size:
                     raise OSError(f"incomplete checkpoint: received {total} of {total_size} bytes")
+                if read_error is not None:
+                    # The payload can be intact even if the final chunk marker is missing.
+                    if expected_sha256 is not None and sha256_file(part) == expected_sha256:
+                        return None
+                    raise read_error
         except Exception as exc:  # network errors: retry with back-off
             last = exc
             if isinstance(exc, HTTPError):
