@@ -263,6 +263,7 @@ def test_sweep_orientation_override_validated_before_writing(tmp_path, device):
     sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device=device)
     spec = fake_spec()
     for orientations, message in [
+        ((), "at least one orientation"),
         (("reverse", "reverse"), "duplicate sweep orientations"),
         (("reverse", "invalid"), "orientation 'invalid'"),
     ]:

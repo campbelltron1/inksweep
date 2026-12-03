@@ -358,6 +358,22 @@ def test_bench_reads_reference_before_preparing_inputs(monkeypatch, tmp_path, is
     assert not out.exists()
 
 
+@pytest.mark.parametrize("orientations", ["", ","])
+def test_run_empty_orientations_preserve_previous_manifest(monkeypatch, tmp_path, orientations):
+    from inksweep import cli, runner
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("opened the surface with no orientations")
+
+    monkeypatch.setattr(runner.iox, "open_surface", unexpected_open)
+    manifest = tmp_path / "ink.json"
+    manifest.write_text('{"previous": true}')
+    with pytest.raises(ValueError, match="at least one orientation"):
+        cli.main(["run", "unused", "--out", str(tmp_path), "--readers", "fake",
+                  "--no-ensemble", "--device", "cpu", "--orientations=" + orientations])
+    assert manifest.read_text() == '{"previous": true}'
+
+
 @pytest.mark.parametrize(("orientations", "message"), [
     ("down", "orientation 'down'"),
     ("", "at least one orientation"),

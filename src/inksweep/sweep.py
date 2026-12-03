@@ -60,6 +60,8 @@ ORIENTATIONS = ("forward", "reverse")
 
 
 def _validate_orientations(orientations: Sequence[str]) -> None:
+    if not orientations:
+        raise ValueError("a sweep requires at least one orientation")
     for orientation in orientations:
         if orientation not in ORIENTATIONS:
             raise ValueError(f"orientation {orientation!r} not in {ORIENTATIONS}")
@@ -703,7 +705,7 @@ class Sweep:
                    on_map: Optional[Callable[[MapRecord], None]] = None) -> list[MapRecord]:
         """Run pending maps and notify on_map as each map completes."""
         depths = centre_out(depths if depths is not None else self.cfg.depths)
-        orientations = list(orientations or self.cfg.orientations)
+        orientations = list(self.cfg.orientations if orientations is None else orientations)
         _validate_orientations(orientations)
         todo = [(o, d) for o in orientations for d in depths
                 if self.depth_ok(spec, d) and not self.is_done(spec, o, d)]

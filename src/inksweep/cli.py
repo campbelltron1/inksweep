@@ -241,9 +241,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     a.depths = a.depths or d.get("depths") or "0"
     phases = tuple(tuple(int(v) for v in p.split(",")) for p in a.phase) or ((0, 0),)
     merge = a.phase_merge or ("none" if len(phases) == 1 else ("select" if a.phase_mask else "mean"))
-    cfg = SweepConfig(depths=parse_depths(a.depths), orientations=_orientations(a.orientations or
-                                                                                d.get("orientations", "reading"),
-                                                                                a.reading),
+    orientation_arg = d.get("orientations", "reading") if a.orientations is None else a.orientations
+    cfg = SweepConfig(depths=parse_depths(a.depths), orientations=_orientations(orientation_arg, a.reading),
                       reading=a.reading, phases=phases, phase_merge=merge, mode=a.mode, precision=a.precision,
                       batch=a.batch, compile=a.compile, cuda_graphs=a.cuda_graphs,
                       channels_last=not a.no_channels_last, reference_storage=not a.no_reference_storage,
