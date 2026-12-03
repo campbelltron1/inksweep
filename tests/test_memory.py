@@ -876,3 +876,44 @@ def test_worker_skips_out_of_range_depth_without_loading_reader(monkeypatch, tmp
     assert kind == "ok"
     assert record["skipped"] == "window outside the stack"
     assert results.get_nowait() == ("done", 0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+@pytest.mark.parametrize("entry_point", ["bench", "bench_config"])
+@pytest.mark.parametrize("option", ["cuda_graphs", "max_gpu_mem_gb"])
+def test_benchmark_rejects_cuda_options_before_preparation(monkeypatch, tmp_path, device, entry_point, option):
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("requires MPS")
+
+    spec = fake_spec()
+    open_calls = []
+
+    def open_surface(*args, **kwargs):
+        open_calls.append(args)
+        return surface()
+
+    monkeypatch.setattr(B.iox, "open_surface", open_surface)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({spec.name: None}, {}))
+    out = tmp_path / "fast"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    config = {"mode": "fast"}
+    options = {}
+    if option == "cuda_graphs":
+        config[option] = True
+    else:
+        options[option] = 1
+
+    with pytest.raises(ValueError, match=f"{option} requires a CUDA device"):
+        if entry_point == "bench":
+            B.bench("synthetic", [spec.name], [0], [{"mode": "exact"}, config],
+                    str(tmp_path), ckpt_dir=str(tmp_path), device=device, **options)
+        else:
+            B.bench_config(surface(), [spec], {spec.name: None}, config, out,
+                           depths=[0], device=device, **options)
+
+    assert not open_calls
+    assert not (tmp_path / "exact").exists()
+    assert marker.read_bytes() == b"previous map"

@@ -118,6 +118,14 @@ class SweepConfig:
         if self.max_gpu_mem_gb is not None and self.max_gpu_mem_gb <= 0:
             raise ValueError("max_gpu_mem_gb must be positive")
 
+    def validate_backend(self, backend: str) -> None:
+        if backend == "cuda":
+            return
+        if self.max_gpu_mem_gb is not None:
+            raise ValueError("max_gpu_mem_gb requires a CUDA device")
+        if self.cuda_graphs:
+            raise ValueError("cuda_graphs requires a CUDA device")
+
     def side(self, orientation: str) -> str:
         return "reading" if orientation == self.reading else "blind"
 

@@ -143,7 +143,9 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
                  max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
     """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
     cfg = _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb)
-    return _run_bench_config(surface, specs, paths, conf, Path(out), cfg, torch.device(device), profile)
+    sweep_device = torch.device(device)
+    cfg.validate_backend(sweep_device.type)
+    return _run_bench_config(surface, specs, paths, conf, Path(out), cfg, sweep_device, profile)
 
 
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
@@ -220,6 +222,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb) for conf in configs
     ]
     sweep_device = torch.device(device)
+    for cfg in sweep_configs:
+        cfg.validate_backend(sweep_device.type)
     ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
