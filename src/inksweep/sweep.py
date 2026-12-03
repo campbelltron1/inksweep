@@ -40,6 +40,7 @@ import os
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
+from numbers import Integral
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
@@ -93,6 +94,11 @@ class SweepConfig:
             raise ValueError("precision must be reference, fp32, bf16 or fp16")
         if self.batch is not None and self.batch < 0:
             raise ValueError("batch must be nonnegative")
+        if len(self.phases) == 0:
+            raise ValueError("a sweep requires at least one phase")
+        for phase in self.phases:
+            if len(phase) != 2 or any(not isinstance(pad, Integral) or pad < 0 for pad in phase):
+                raise ValueError(f"phase {phase!r} must contain two nonnegative integers")
         if self.phase_merge not in ("none", "select", "mean"):
             raise ValueError("phase_merge must be none, select or mean")
         if self.phase_merge == "select" and len(self.phases) != 2:

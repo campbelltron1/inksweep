@@ -22,7 +22,6 @@ import csv
 import math
 import shutil
 import time
-from numbers import Integral
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -124,19 +123,10 @@ def summarise_profile(recs: Sequence[MapRecord]) -> Optional[dict]:
                 tiles_per_s=sum(r.tiles for r in steady) / max(sum(r.seconds for r in steady), 1e-9))
 
 
-def _validate_phases(phases: Sequence[tuple[int, int]]) -> None:
-    if not phases:
-        raise ValueError("a benchmark requires at least one phase")
-    for phase in phases:
-        if len(phase) != 2 or any(not isinstance(pad, Integral) or pad < 0 for pad in phase):
-            raise ValueError(f"benchmark phase {phase!r} must contain two nonnegative integers")
-
-
 def _benchmark_sweep_config(conf: dict, depths: Sequence[int], orientations: Sequence[str],
                             phases: Sequence[tuple[int, int]], max_gpu_mem_gb: Optional[float]) -> SweepConfig:
     if len(depths) == 0:
         raise ValueError("a benchmark requires at least one depth")
-    _validate_phases(phases)
     merge = "none" if len(phases) == 1 else "mean"
     cfg = SweepConfig(depths=list(depths), orientations=tuple(orientations), reading="reverse",
                       phases=tuple(tuple(p) for p in phases), phase_merge=merge, mode=conf["mode"],

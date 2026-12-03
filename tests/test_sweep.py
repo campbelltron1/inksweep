@@ -328,3 +328,18 @@ def test_fast_resume_checks_effective_batch(tmp_path, device):
         Sweep(surf, first.out, changed, device=device).run_reader(spec, None)
     assert old_map.read_bytes() == saved_map
     assert old_marker.read_bytes() == saved_marker
+
+
+@pytest.mark.parametrize("phases", [(), ((1,),), ((1, -1),), ((1, 0.5),)])
+def test_run_rejects_invalid_phases_before_preparation(tmp_path, monkeypatch, phases):
+    from inksweep.runner import run
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("opened surface before validating phases")
+
+    monkeypatch.setattr(iox, "open_surface", unexpected_open)
+    out = tmp_path / "sweep"
+    cfg = SweepConfig(depths=[0], phases=phases)
+    with pytest.raises(ValueError, match="at least one phase|two nonnegative integers"):
+        run("unused", str(out), ["fake"], cfg, devices=("cpu",))
+    assert not out.exists()

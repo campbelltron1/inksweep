@@ -132,6 +132,7 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         overrides: Optional[dict] = None, ensemble_cfg: Optional[dict] = None, command: str = "",
         name: Optional[str] = None) -> dict:
     """The whole run; returns the ``ink.json`` dict (also written to ``out_dir/ink.json``)."""
+    cfg.validate()
     t_start = time.time()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
