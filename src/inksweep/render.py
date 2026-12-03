@@ -305,26 +305,28 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
             raise ValueError(f"{p}: {actual_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
         cached_chunks.append((p, tuple(int(s) for s in parts)))
 
-    dest = Path(dest)
-    arr = dest / str(level)
-    arr.mkdir(parents=True, exist_ok=True)
-    for key in (".zgroup", ".zattrs"):
+    optional_metadata = {}
+    for key in (".zgroup", ".zattrs", f"{level}/.zattrs"):
         try:
             data = store._get_bytes(key)
-        except (urllib.error.URLError, OSError):            # absent (HTTP 404 or no such file)
+        except FileNotFoundError:
+            continue
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
             continue
         if key == ".zattrs" and not keep_attrs:
             data = _single_level_attrs(data, level)
+        optional_metadata[key] = data
+
+    dest = Path(dest)
+    arr = dest / str(level)
+    arr.mkdir(parents=True, exist_ok=True)
+    for key, data in optional_metadata.items():
         iox.write_bytes(dest / key, data)
     if not (dest / ".zgroup").exists():
         iox.write_bytes(dest / ".zgroup", b'{"zarr_format": 2}\n')
     iox.write_bytes(arr / ".zarray", store._zarray_bytes)
-    try:
-        attrs = store._get_bytes(f"{level}/.zattrs")
-    except (urllib.error.URLError, OSError):
-        pass
-    else:
-        iox.write_bytes(arr / ".zattrs", attrs)
     linked = copied = encoded = 0
     for p, key in cached_chunks:
         target = arr / store.key(key)

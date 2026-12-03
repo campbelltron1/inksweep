@@ -2,6 +2,7 @@
 copy of the CT chunks a render cached), on synthetic volumes."""
 import json
 import os
+from urllib.error import HTTPError
 
 import numpy as np
 import pytest
@@ -321,3 +322,53 @@ def test_export_writes_the_zarray_used_to_validate_cache(tmp_path, monkeypatch):
     assert zarray_reads == 1
     assert result["linked"] == 1
     assert np.array_equal(iox.open_surface(dest).read(), vol)
+
+
+@pytest.mark.parametrize("key", [".zgroup", ".zattrs", "0/.zattrs"])
+def test_export_propagates_source_http_error_before_publication(tmp_path, monkeypatch, key):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    previous = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    (src / ".zgroup").write_text('{"zarr_format": 2, "updated": true}')
+    get_bytes = R.ChunkStore._get_bytes
+    error = HTTPError(key, 503, "injected source failure", None, None)
+
+    def fail_read(store, name):
+        if name == key:
+            raise error
+        return get_bytes(store, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(R.ChunkStore, "_get_bytes", fail_read)
+        with pytest.raises(HTTPError) as caught:
+            R.export_level(str(src), cache, dest)
+        assert caught.value is error
+
+    assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
+    R.export_level(str(src), cache, dest)
+    assert json.loads((dest / ".zgroup").read_bytes())["updated"] is True
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_export_allows_missing_optional_source_metadata(tmp_path, monkeypatch, remote):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    (src / ".zgroup").unlink()
+    (src / ".zattrs").unlink()
+    get_bytes = R.ChunkStore._get_bytes
+
+    if remote:
+        def read_remote(store, key):
+            try:
+                return get_bytes(store, key)
+            except FileNotFoundError:
+                raise HTTPError(key, 404, "not found", None, None) from None
+
+        monkeypatch.setattr(R.ChunkStore, "_get_bytes", read_remote)
+
+    dest = tmp_path / "export.zarr"
+    assert R.export_level(str(src), tmp_path / "cache", dest)["chunks"] == 0
+    assert json.loads((dest / ".zgroup").read_bytes()) == {"zarr_format": 2}
+    assert not (dest / ".zattrs").exists()
+    assert not (dest / "0" / ".zattrs").exists()
