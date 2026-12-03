@@ -469,6 +469,52 @@ def test_bench_cleanup_protects_surface(monkeypatch, tmp_path, placement, single
     assert argument.read_bytes() == original
 
 
+@pytest.mark.parametrize("placement", ["inside", "chained", "later", "separate", "single"])
+def test_bench_cleanup_protects_checkpoints(monkeypatch, tmp_path, placement):
+    output = tmp_path / "bench"
+    first, later = output / "first", output / "later"
+    first.mkdir(parents=True)
+    later.mkdir()
+    marker = first / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    weights = first if placement in {"inside", "single"} else later if placement == "later" else tmp_path
+    checkpoint = weights / "reader.pt"
+    checkpoint.write_bytes(b"reader checkpoint")
+    argument = checkpoint
+    if placement == "chained":
+        (first / "linked.pt").symlink_to(checkpoint)
+        argument = tmp_path / "alias.pt"
+        argument.symlink_to("bench/first/linked.pt")
+
+    reader = fake_spec()
+
+    def load(paths, device):
+        assert Path(paths[0]).read_bytes() == b"reader checkpoint"
+        return reader.load(paths, device)
+
+    spec = reader.with_options(load=load)
+    paths = {spec.name: [str(argument)]}
+    monkeypatch.setattr(B, "make_specs", lambda *args: [spec])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: (paths, {}))
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+
+    def run():
+        if placement == "single":
+            return B.bench_config(surface(), [spec], paths, dict(mode="exact"), first, depths=[0], device="cpu")
+        return B.bench("unused.tiff", [spec.name], [0],
+                       [dict(mode="exact", label="first"), dict(mode="exact", label="later")],
+                       output, ckpt_dir=weights, download=False, device="cpu")
+
+    if placement == "separate":
+        result = run()
+        assert [row["readers"][spec.name]["maps"] for row in result["configs"]] == [1, 1]
+    else:
+        with pytest.raises(ValueError, match="benchmark output directory would remove a reader checkpoint"):
+            run()
+        assert marker.read_bytes() == b"previous map"
+    assert argument.read_bytes() == b"reader checkpoint"
+
+
 @pytest.mark.parametrize("labels, error", [
     (("first", "FIRST"), "duplicate"),
     (("first", "FIRST/child"), "nested"),

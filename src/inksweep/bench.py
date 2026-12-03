@@ -146,9 +146,10 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
     sweep_device = torch.device(device)
     cfg.validate_backend(sweep_device.type)
     out = Path(out)
+    keys, _ = _benchmark_path_keys(out)
     if surface.path is not None:
-        keys, _ = _benchmark_path_keys(out)
-        _check_surface_cleanup(out, keys, _surface_path_keys(surface.path))
+        _check_surface_cleanup(out, keys, _input_path_keys(surface.path))
+    _check_checkpoint_cleanup(out, keys, _checkpoint_path_keys(paths))
     return _run_bench_config(surface, specs, paths, conf, out, cfg, sweep_device, profile)
 
 
@@ -242,7 +243,7 @@ def _benchmark_path_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
     return _path_keys(resolved), ancestors
 
 
-def _surface_path_keys(path: Path) -> set[_OutputKey]:
+def _input_path_keys(path: Path) -> set[_OutputKey]:
     keys, parents = _benchmark_path_keys(path)
     return keys | parents
 
@@ -250,6 +251,16 @@ def _surface_path_keys(path: Path) -> set[_OutputKey]:
 def _check_surface_cleanup(path: Path, output_keys: set[_OutputKey], surface_keys: set[_OutputKey]) -> None:
     if output_keys & surface_keys:
         raise ValueError(f"benchmark output directory would remove the input surface: {path}")
+
+
+def _checkpoint_path_keys(paths: dict) -> set[_OutputKey]:
+    return {key for files in paths.values() for filename in files or ()
+            for key in _input_path_keys(Path(filename))}
+
+
+def _check_checkpoint_cleanup(path: Path, output_keys: set[_OutputKey], checkpoint_keys: set[_OutputKey]) -> None:
+    if output_keys & checkpoint_keys:
+        raise ValueError(f"benchmark output directory would remove a reader checkpoint: {path}")
 
 
 def _check_benchmark_output(path: Path, keys: set[_OutputKey], parents: set[_OutputKey],
@@ -278,7 +289,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     config_dirs = [Path(out_dir) / (conf.get("label") or conf["mode"]) for conf in configs]
     output_keys: set[_OutputKey] = set()
     ancestor_keys: set[_OutputKey] = set()
-    surface_keys = _surface_path_keys(Path(surface_path))
+    surface_keys = _input_path_keys(Path(surface_path))
     for config_dir in config_dirs:
         keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
@@ -306,6 +317,10 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         return report
     report.update(surface=surface.name, shape=list(surface.shape))
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
+    checkpoint_keys = _checkpoint_path_keys(paths)
+    for config_dir in config_dirs:
+        keys, _ = _benchmark_path_keys(config_dir)
+        _check_checkpoint_cleanup(config_dir, keys, checkpoint_keys)
     output_keys.clear()
     ancestor_keys.clear()
     for conf, config_dir, cfg in zip(configs, config_dirs, sweep_configs):
@@ -313,6 +328,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         keys, parents = _benchmark_path_keys(config_dir)
         _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         _check_surface_cleanup(config_dir, keys, surface_keys)
+        _check_checkpoint_cleanup(config_dir, keys, checkpoint_keys)
         report["configs"].append(
             _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile)
         )
