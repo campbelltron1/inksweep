@@ -190,6 +190,30 @@ def test_bench_preserves_maps_if_no_reader_loads(tmp_path, load_error):
     assert marker.read_bytes() == b"previous map"
 
 
+@pytest.mark.parametrize("depths", [[0], [100]])
+def test_bench_preserves_previous_maps_when_no_new_maps_complete(monkeypatch, tmp_path, depths):
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+
+    def fail_first(self, spec, module, depth, orientation):
+        self.raw_path(spec, "reverse", depth).parent.mkdir(parents=True)
+        self.raw_path(spec, "reverse", depth).write_bytes(b"incomplete map")
+        raise MemoryError("first map allocation failed")
+
+    monkeypatch.setattr(S.Sweep, "run_map", fail_first)
+    spec = fake_spec()
+    entry = B.bench_config(surface(), [spec], {spec.name: []}, dict(mode="exact"),
+                           out, depths=depths, device="cpu")
+    row = entry["readers"][spec.name]
+    assert row["maps"] == 0
+    assert row.get("oom", False) == (depths == [0])
+    assert marker.read_bytes() == b"previous map"
+    assert list(out.iterdir()) == [marker]
+    assert list(tmp_path.iterdir()) == [out]
+
+
 def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
     run_map = S.Sweep.run_map
 
@@ -200,9 +224,16 @@ def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
 
     monkeypatch.setattr(S.Sweep, "run_map", fail_later)
     spec = fake_spec()
+    out = tmp_path / "b"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
     entry = B.bench_config(surface(), [spec], {spec.name: None}, dict(mode="exact"),
-                           tmp_path / "b", depths=[0, 1, 100], device="cpu", profile=True)
+                           out, depths=[0, 1, 100], device="cpu", profile=True)
     row = entry["readers"][spec.name]
+    assert not marker.exists()
+    assert list(out.rglob("*.tif"))
+    assert list(tmp_path.iterdir()) == [out]
     assert row["maps"] == 1
     assert row["oom"] is True and row["error"] == "out of memory (test)"
     assert row["first_map_s"] == row["seconds_per_map"] > 0
@@ -211,6 +242,28 @@ def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
     md = B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0, 1, 100], configs=[entry]))
     assert "| exact | fake (out of memory after 1 map) |" in md
     assert "stage split per map" in md
+
+
+def test_bench_restores_previous_maps_if_publication_fails(monkeypatch, tmp_path):
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    rename = Path.rename
+
+    def fail_publish(self, target):
+        if self.name == "fresh":
+            raise OSError("publication failed")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_publish)
+    spec = fake_spec()
+    with pytest.raises(OSError, match="publication failed"):
+        B.bench_config(surface(), [spec], {spec.name: []}, dict(mode="exact"),
+                       out, depths=[0], device="cpu")
+
+    assert marker.read_bytes() == b"previous map"
+    assert list(tmp_path.iterdir()) == [out]
 
 
 @pytest.mark.parametrize("failure", ["surface", "reader", "mixed", "skipped"])

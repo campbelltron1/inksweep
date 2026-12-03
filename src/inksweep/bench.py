@@ -24,6 +24,7 @@ import shutil
 import stat
 import time
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Optional, Sequence
 
 import numpy as np
@@ -157,9 +158,35 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
 
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
                       out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
-    label = conf.get("label") or conf["mode"]
     reader_checkpoints = [(spec, paths[spec.name]) for spec in specs]
-    replace_output = _existing_output_directory(out)
+    if not _existing_output_directory(out):
+        return _measure_bench_config(surface, reader_checkpoints, conf, out, cfg, device, profile)
+
+    # Stage on the same filesystem and keep the prior output until a map completes.
+    staging = Path(mkdtemp(prefix=".bench-", dir=out.parent))
+    fresh = staging / "fresh"
+    previous = staging / "previous"
+    published = False
+    try:
+        entry = _measure_bench_config(surface, reader_checkpoints, conf, fresh, cfg, device, profile)
+        if any(row["maps"] for row in entry["readers"].values()):
+            out.rename(previous)
+            try:
+                fresh.rename(out)
+            except BaseException:
+                previous.rename(out)
+                raise
+            published = True
+        return entry
+    finally:
+        # Keep the backup available if even the rollback failed.
+        if published or not previous.exists():
+            shutil.rmtree(staging)
+
+
+def _measure_bench_config(surface: iox.SurfaceVolume, reader_checkpoints: Sequence[tuple[ReaderSpec, object]],
+                          conf: dict, out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
+    label = conf.get("label") or conf["mode"]
     t0 = time.time()
     entry: dict = dict(label=label, config=conf, readers={})
     try:
@@ -182,10 +209,6 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
         try:
             module = sweep.prepare_module(spec, spec.load(checkpoint_files, sweep.device))
             load_s = time.time() - tl
-            if replace_output:
-                # Start with fresh maps once a reader is ready to run.
-                shutil.rmtree(out)
-                replace_output = False
             sweep.run_reader(spec, checkpoint_files, module=module, on_map=recs.append)
         except Exception as exc:
             if not is_out_of_memory(exc):
