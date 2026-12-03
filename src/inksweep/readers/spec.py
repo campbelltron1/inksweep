@@ -180,6 +180,8 @@ class ReaderSpec:
 
     def validate(self) -> None:
         """Raise ``ValueError`` on an inconsistent spec (called on construction)."""
+        if self.name in (".", ".."):
+            raise ValueError(f"reader name must not be '.' or '..': {self.name!r}")
         if not self.name or any(c in self.name for c in "/\\ "):
             raise ValueError(f"reader name must be non-empty without '/', '\\\\' or spaces: {self.name!r}")
         for key in ("window_layers", "tile", "stride"):

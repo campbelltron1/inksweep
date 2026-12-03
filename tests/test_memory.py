@@ -43,6 +43,23 @@ def surface():
     return iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
 
 
+@pytest.mark.parametrize("name", [".", ".."])
+def test_reader_spec_rejects_dot_components(name):
+    with pytest.raises(ValueError, match="reader name must not be"):
+        fake_spec(name)
+
+
+def test_bench_config_writes_maps_below_reader_directory(tmp_path):
+    spec = fake_spec("fake.v1")
+    report = B.bench_config(surface(), [spec], {spec.name: []}, {"mode": "exact"},
+                            tmp_path, depths=[0], device="cpu")
+
+    assert report["readers"][spec.name]["maps"] == 1
+    ink_dir = tmp_path / "ink"
+    assert list(ink_dir.iterdir()) == [ink_dir / spec.name]
+    assert list((ink_dir / spec.name).rglob("*.tif"))
+
+
 def test_cap_gpu_memory(monkeypatch):
     calls = []
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda dev: SimpleNamespace(total_memory=80 * 2**30))
