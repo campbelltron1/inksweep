@@ -172,3 +172,37 @@ def test_fetch_resumes_using_content_range_without_content_length(tmp_path, monk
 
     assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
     assert [request.args[0].get_header("Range") for request in network.call_args_list] == ["bytes=6-", "bytes=9-"]
+
+
+@pytest.mark.parametrize("suffix_size", [6, (1 << 22) + 6])
+def test_fetch_rolls_back_overlong_range(tmp_path, monkeypatch, suffix_size):
+    prefix = b"prefix"
+    suffix = b"s" * suffix_size
+    content = prefix + suffix
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", len(content)
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    part = tmp_path / "model.ckpt.part"
+    part.write_bytes(prefix)
+
+    def response(body):
+        result = BytesIO(body)
+        result.status = 206
+        result.headers = {"Content-Range": f"bytes {len(prefix)}-{len(content) - 1}/{len(content)}"}
+        return result
+
+    network = Mock(side_effect=[response(suffix + b"extra"), response(suffix)])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+
+    def check_prefix(_):
+        assert part.read_bytes() == prefix
+
+    backoff = Mock(side_effect=check_prefix)
+    monkeypatch.setattr(checkpoints.time, "sleep", backoff)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == ["bytes=6-", "bytes=6-"]
+    backoff.assert_called_once_with(5)
+    assert not part.exists()
+    assert not (tmp_path / "model.ckpt.bad").exists()

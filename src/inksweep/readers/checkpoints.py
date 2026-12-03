@@ -168,6 +168,7 @@ def _download(
                 total_size = expected_size
                 content_length = resp.headers.get("Content-Length", "")
                 response_length = int(content_length) if content_length.isdecimal() else None
+                range_length = None
                 if resp.status == 206:
                     content_range = resp.headers.get("Content-Range", "")
                     byte_range = re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)", content_range, re.IGNORECASE)
@@ -187,12 +188,19 @@ def _download(
                 mode = "ab" if have and resp.status == 206 else "wb"
                 response_start = have if mode == "ab" else 0
                 with open(part, mode) as f:
+                    received = 0
                     while True:
-                        chunk = resp.read(1 << 22)
+                        read_size = 1 << 22
+                        if range_length is not None:
+                            read_size = min(read_size, range_length - received + 1)
+                        chunk = resp.read(read_size)
                         if not chunk:
                             break
+                        received += len(chunk)
+                        if range_length is not None and received > range_length:
+                            f.truncate(response_start)
+                            raise OSError(f"HTTP response exceeds Content-Range: {content_range!r}")
                         f.write(chunk)
-                    received = f.tell() - response_start
                 if response_length is not None and received < response_length:
                     raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes")
                 total = response_start + received
