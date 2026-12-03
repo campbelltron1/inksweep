@@ -859,3 +859,25 @@ def test_ct_fetch_retries_temporary_http_error(tmp_path, monkeypatch, status):
     assert not store.absent
     assert fetch.call_count == 2
     sleep.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize("status", [429, 503, None])
+def test_ct_fetch_skips_backoff_after_last_attempt(tmp_path, monkeypatch, status):
+    from unittest.mock import Mock, call
+    from urllib.error import URLError
+
+    src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    key = (0, 0, 0)
+    error = (URLError("injected connection failure") if status is None else
+             HTTPError("https://example.invalid/chunk", status, "injected response", {}, None))
+    fetch = Mock(side_effect=error)
+    sleep = Mock()
+    monkeypatch.setattr(store, "_get_bytes", fetch)
+    monkeypatch.setattr(R.time, "sleep", sleep)
+
+    with pytest.raises(RuntimeError, match="fetch failed"):
+        store.ensure([key])
+    assert fetch.call_count == 6
+    assert sleep.call_args_list == [call(delay) for delay in (2, 4, 6, 8, 10)]
+    assert not store.absent and not store.path(key).exists()

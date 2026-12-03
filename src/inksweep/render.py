@@ -204,7 +204,7 @@ def _check_export_marker(marker: Path, identity: bytes) -> None:
 class ChunkStore:
     """Level-0 chunks of an OME-Zarr v2 uint8 volume (local folder or HTTPS URL), cached on disk.
 
-    404 = absent (listed in ``.absent``, never written as zeros); other errors are retried, then raised.
+    404 = absent (listed in ``.absent``, never written as zeros). Retry transient fetch errors.
     """
 
     def __init__(self, volume: str, cache: str | os.PathLike, workers: int = 32, level: str = "0") -> None:
@@ -340,6 +340,8 @@ class ChunkStore:
             return
         data = None
         for attempt in range(6):
+            if attempt:
+                time.sleep(2 * attempt)
             try:
                 data = self._get_bytes(f"{self.level}/{k}")
                 break
@@ -352,13 +354,12 @@ class ChunkStore:
                     return
                 if 400 <= exc.code < 500 and exc.code not in (408, 429):
                     raise
-                time.sleep(2 * (attempt + 1))
             except FileNotFoundError:
                 with self.lock:
                     self.absent.add(k)
                 return
             except Exception:
-                time.sleep(2 * (attempt + 1))
+                pass  # Retry the fetch on the next attempt.
         if data is None:
             raise RuntimeError(f"fetch failed: {self.volume}/{self.level}/{k}")
         raw = self.codec.decode(data) if self.codec is not None else data
