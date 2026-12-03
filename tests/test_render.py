@@ -703,8 +703,9 @@ def test_render_rejects_empty_raster(tmp_path, rows, cols, scale, shape):
     assert not output.exists()
 
 
-@pytest.mark.parametrize("scale", ["1e308", "1e18", "1e9"])
-def test_render_rejects_unrepresentable_raster(tmp_path, monkeypatch, scale):
+@pytest.mark.parametrize("plan_args", [[], ["--plan-only"]], ids=["render", "plan"])
+@pytest.mark.parametrize("scale", ["1e308", "1e18", "1e9", "1e8"])
+def test_render_rejects_unrepresentable_raster(tmp_path, monkeypatch, scale, plan_args):
     from inksweep.cli import main
 
     mesh = make_mesh(tmp_path, rows=5, cols=5, step=4)
@@ -719,7 +720,7 @@ def test_render_rejects_unrepresentable_raster(tmp_path, monkeypatch, scale):
         main([
             "render", str(mesh), "--volume", str(tmp_path / "volume"),
             "--cache", str(cache), "--out", str(output), "--voxel-um", "8",
-            "--render-scale", scale, "--normal-sign", "keep", "--plan-only",
+            "--render-scale", scale, "--normal-sign", "keep", *plan_args,
         ])
     assert not cache.exists()
     assert not output.exists()

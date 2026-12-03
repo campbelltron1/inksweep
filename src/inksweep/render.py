@@ -94,8 +94,10 @@ def render_shape(p: np.ndarray, grid_scale: float, render_scale: float = 1.0) ->
         return math.floor(scaled)
 
     height, width = dimension(p.shape[0]), dimension(p.shape[1])
-    if height * width > max_index:
-        raise ValueError("raster pixel count exceeds the NumPy index range")
+    # Bilinear interpolation creates a float64 XYZ array before casting to float32.
+    bytes_per_pixel = 3 * np.dtype(np.float64).itemsize
+    if height * width > max_index // bytes_per_pixel:
+        raise ValueError("raster interpolation exceeds the NumPy index range")
     return height, width
 
 
