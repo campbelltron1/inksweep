@@ -379,6 +379,21 @@ def test_bench_accepts_distinct_existing_output_directories(monkeypatch, tmp_pat
                 ckpt_dir=tmp_path, download=False, device="cpu")
 
 
+@pytest.mark.parametrize("labels", [("parent", "parent/child"), ("parent/child", "parent")])
+def test_bench_rejects_nested_outputs_before_opening_surface(monkeypatch, tmp_path, labels):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("nested outputs must be rejected before opening the surface")
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    output = tmp_path / "bench"
+    configs = [dict(mode="exact", label=label) for label in labels]
+    with pytest.raises(ValueError, match="nested benchmark output directory"):
+        B.bench("unused.tiff", ["fake"], [0], configs, output,
+                ckpt_dir=tmp_path, download=False, device="cpu")
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("configs", ["", ",,"])
 def test_bench_cli_rejects_empty_configs(monkeypatch, tmp_path, configs):
     def unexpected_surface(*args, **kwargs):

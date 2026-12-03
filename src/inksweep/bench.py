@@ -213,13 +213,17 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         raise ValueError("at least one benchmark configuration is required")
     config_dirs = []
     resolved_config_dirs: set[Path] = set()
+    output_ancestors: set[Path] = set()
     existing_config_dirs: set[tuple[int, int]] = set()
     for conf in configs:
         config_dir = Path(out_dir) / (conf.get("label") or conf["mode"])
         resolved_dir = config_dir.resolve()
         if resolved_dir in resolved_config_dirs:
             raise ValueError(f"duplicate benchmark output directory: {config_dir}")
+        if resolved_dir in output_ancestors or not resolved_config_dirs.isdisjoint(resolved_dir.parents):
+            raise ValueError(f"nested benchmark output directory: {config_dir}")
         resolved_config_dirs.add(resolved_dir)
+        output_ancestors.update(resolved_dir.parents)
         try:
             info = resolved_dir.stat()
         except FileNotFoundError:
