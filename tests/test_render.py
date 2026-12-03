@@ -325,3 +325,32 @@ def test_plan_chunks_skips_tile_outside_partial_edge(tmp_path):
     assert R.plan_chunks(pts, normals, offsets, store) == []
     pts[0, 0, 0] = 7.0
     assert R.plan_chunks(pts, normals, offsets, store) == [(0, 0, 1)]
+
+
+def test_render_plan_reports_uncached_decoded_bytes(tmp_path, capsys):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path)
+    volume = iox.write_zarr_layers(
+        tmp_path / "volume.zarr", np.ones((64, 192, 256), dtype=np.uint8), chunks=(64, 64)
+    )
+    store = R.ChunkStore(str(volume), tmp_path / "cache")
+    cached = (0, 1, 1)
+    absent = (0, 1, 2)
+    store.ensure([cached])
+    store.absent_file.write_text(store.key(absent) + "\n")
+    output = tmp_path / "surface"
+
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(store.cache),
+        "--out", str(output), "--normal-sign", "keep", "--voxel-um", "8",
+        "--layers", "1", "--plan-only",
+    ]) == 0
+
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["to_fetch"] == plan["chunks"] - 2
+    assert plan["to_fetch"] > 0
+    decoded_bytes = plan["to_fetch"] * store.path(cached).stat().st_size
+    assert plan["to_fetch_gb"] == round(decoded_bytes / 1e9, 2)
+    assert plan["to_fetch_decoded_bytes"] == decoded_bytes
+    assert not output.exists()

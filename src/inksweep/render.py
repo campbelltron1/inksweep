@@ -42,6 +42,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import product
+from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Sequence
@@ -187,6 +188,7 @@ class ChunkStore:
             raise ValueError(f"{volume}: dtype {self.meta.get('dtype')} is not uint8")
         self.shape = tuple(int(v) for v in self.meta["shape"])
         self.chunks = tuple(int(v) for v in self.meta["chunks"])
+        self.chunk_bytes = prod(self.chunks)  # uint8, including padding in edge chunks
         self.sep = self.meta.get("dimension_separator", ".")
         self.order = self.meta.get("order", "C")
         self.fill_value = self.meta.get("fill_value")
@@ -287,8 +289,8 @@ class ChunkStore:
         if data is None:
             raise RuntimeError(f"fetch failed: {self.volume}/{self.level}/{k}")
         raw = self.codec.decode(data) if self.codec is not None else data
-        if len(raw) != int(np.prod(self.chunks)):
-            raise RuntimeError(f"chunk {k}: {len(raw)} bytes, expected {int(np.prod(self.chunks))}")
+        if len(raw) != self.chunk_bytes:
+            raise RuntimeError(f"chunk {k}: {len(raw)} bytes, expected {self.chunk_bytes}")
         iox.write_bytes(self.path(c), bytes(raw))
         with self.lock:
             self.fetched_bytes += len(raw)
@@ -624,8 +626,10 @@ def cmd_render(a: argparse.Namespace) -> int:
     offs = (np.arange(a.layers) - 0.5 * (a.layers - 1)) * a.step
     keys = plan_chunks(pts, -nrm if flip else nrm, offs, store)
     missing = [k for k in keys if not store.path(k).exists() and store.key(k) not in store.absent]
+    decoded_bytes = len(missing) * store.chunk_bytes
     print(json.dumps(dict(render_hw=[H, W], layers=a.layers, flip_normals=flip, outward_share=fout,
-                          chunks=len(keys), to_fetch=len(missing), to_fetch_gb=round(len(missing) * 128 ** 3 / 1e9, 2))))
+                          chunks=len(keys), to_fetch=len(missing), to_fetch_gb=round(decoded_bytes / 1e9, 2),
+                          to_fetch_decoded_bytes=decoded_bytes)))
     if a.plan_only:
         return 0
     t_fetch = time.time()

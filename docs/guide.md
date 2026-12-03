@@ -67,7 +67,9 @@ status is 1 when a check failed; `--json` prints the checks for a bug report.
    `metadata.json` (never from a file name), and the scroll axis as JSON (`{"control_points": [{"x": …, "y": …,
    "z": …}, …]}` in level-0 voxels).
 2. **Plan the render.** This prints the render size, the share of mesh normals pointing away from the axis and the
-   amount of CT to fetch, then stops:
+   number of uncached CT chunks to fetch, then stops. `to_fetch_decoded_bytes` estimates how many bytes those
+   chunks will occupy in the decoded cache. `to_fetch_gb` reports the same estimate in decimal GB, rounded to
+   two places. Compressed transfer size depends on the source data.
 
    ```bash
    inksweep render MESH.tifxyz --volume VOLUME_URL --cache ct_cache --out sv --layers 66 \
