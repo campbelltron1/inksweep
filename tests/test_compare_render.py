@@ -567,3 +567,34 @@ def test_export_retries_partial_output_and_preserves_other_level(tmp_path, monke
     R.export_level(str(src), store.cache, dest, keep_attrs=True)
     assert iox.open_surface(dest).read().ravel().tolist() == [29, 71]
     assert (dest / "1" / "0" / "0" / "0").read_bytes() == bytes([29])
+
+
+def test_render_checks_filters_before_fetch_and_preserves_plan_and_export(tmp_path, capsys):
+    from inksweep.cli import main
+    from test_render import make_mesh
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4)
+    src = raw_volume(tmp_path, np.full((32, 64, 64), 42, np.uint8), chunks=(16, 32, 32))
+    metadata = src / "0" / ".zarray"
+    meta = json.loads(metadata.read_bytes())
+    meta["filters"] = [{"id": "unsupported"}]
+    metadata.write_text(json.dumps(meta))
+    cache = tmp_path / "cache"
+    out = tmp_path / "out"
+    args = ["render", str(mesh), "--volume", str(src), "--cache", str(cache), "--out", str(out),
+            "--voxel-um", "8", "--normal-sign", "keep", "--layers", "1", "--procs", "1"]
+
+    assert main([*args, "--plan-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["to_fetch_decoded_bytes"] == 16384
+    with pytest.raises(ValueError, match="unsupported CT render filter"):
+        main(args)
+    assert not list(cache.glob("*/*/*"))
+    assert not out.exists()
+
+    key = (1, 0, 0)
+    store = R.ChunkStore(str(src), cache)
+    assert store.ensure([key]) == 1
+    dest = tmp_path / "export.zarr"
+    assert R.export_level(str(src), cache, dest)["chunks"] == 1
+    assert (dest / "0" / ".zarray").read_bytes() == metadata.read_bytes()
+    assert (dest / "0" / "1" / "0" / "0").read_bytes() == store.path(key).read_bytes()

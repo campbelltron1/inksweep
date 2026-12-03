@@ -345,13 +345,10 @@ class ChunkStore:
                 list(pool.map(self._fetch, todo))
         return len(todo)
 
-    def chunk(self, c: tuple[int, int, int]) -> Optional[np.ndarray]:
-        p = self.path(c)
-        if not p.exists():
-            return None
-        raw = np.fromfile(p, np.uint8)
-        # Cache files retain the filtered bytes so export can reproduce the source Zarr.
-        for filt in reversed(self.meta.get("filters") or []):
+    def render_filters(self) -> list[dict]:
+        """Return the filters that this renderer can decode."""
+        filters = self.meta.get("filters") or []
+        for filt in filters:
             if (
                 not isinstance(filt, dict)
                 or filt.get("id") != "delta"
@@ -359,6 +356,16 @@ class ChunkStore:
                 or filt.get("astype") not in (None, "|u1", "uint8", "u1", "|i1", "int8", "i1")
             ):
                 raise ValueError(f"{self.volume}: unsupported CT render filter {filt!r}")
+        return filters
+
+    def chunk(self, c: tuple[int, int, int]) -> Optional[np.ndarray]:
+        p = self.path(c)
+        if not p.exists():
+            return None
+        filters = self.render_filters()
+        raw = np.fromfile(p, np.uint8)
+        # Cache files retain the filtered bytes so export can reproduce the source Zarr.
+        for _ in reversed(filters):
             # Signed and unsigned one-byte deltas agree modulo 256.
             np.cumsum(raw, dtype=np.uint8, out=raw)
         return raw.reshape(self.chunks, order=self.order)
@@ -844,6 +851,7 @@ def cmd_render(a: argparse.Namespace) -> int:
         flip = a.normal_sign == "flip"
     store = ChunkStore(a.volume, a.cache, workers=a.fetch_workers)
     if not a.plan_only:
+        store.render_filters()
         # Creating the cache can expose a case alias of an output that did not exist.
         _check_ct_output_paths(out, a.volume, a.cache)
     # The chunk bounds only depend on the outermost layers.
