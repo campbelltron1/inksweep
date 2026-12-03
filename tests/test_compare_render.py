@@ -537,6 +537,25 @@ def test_export_rejects_invalid_attributes_before_publication(tmp_path, key, kee
     assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_export_rejects_nonstandard_group_json(tmp_path, constant):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    group = src / ".zgroup"
+    original = (dest / ".zgroup").read_bytes()
+    group.write_text(f'{{"zarr_format": 2, "extra": {constant}}}')
+
+    with pytest.raises(ValueError, match="invalid CT .*zgroup metadata"):
+        R.export_level(str(src), cache, dest)
+
+    assert (dest / ".zgroup").read_bytes() == original
+    group.write_bytes(b'{ "zarr_format": 2, "extra": "NaN" }\n')
+    R.export_level(str(src), cache, dest)
+    assert (dest / ".zgroup").read_bytes() == group.read_bytes()
+
+
 @pytest.mark.parametrize("keep_attrs", [False, True])
 def test_export_preserves_valid_attributes(tmp_path, keep_attrs):
     src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))

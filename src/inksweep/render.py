@@ -504,20 +504,18 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
             if exc.code != 404:
                 raise
             continue
-        if key == ".zgroup":
-            group = json.loads(data)
-            version = group.get("zarr_format") if isinstance(group, dict) else None
-            if type(version) is not int or version != 2:
-                raise ValueError(f"{volume}: invalid CT .zgroup metadata: expected integer zarr_format 2")
-        else:
-            try:
-                attrs = json.loads(data, parse_constant=_reject_json_constant)
-                if not isinstance(attrs, dict):
-                    raise ValueError("expected a JSON object")
-                if key == ".zattrs" and not keep_attrs and isinstance(attrs.get("multiscales"), list):
-                    data = _single_level_attrs(attrs, level)
-            except ValueError as exc:
-                raise ValueError(f"{volume}: invalid CT {key} metadata: {exc}") from exc
+        try:
+            metadata = json.loads(data, parse_constant=_reject_json_constant)
+            if key == ".zgroup":
+                version = metadata.get("zarr_format") if isinstance(metadata, dict) else None
+                if type(version) is not int or version != 2:
+                    raise ValueError("expected integer zarr_format 2")
+            elif not isinstance(metadata, dict):
+                raise ValueError("expected a JSON object")
+            elif key == ".zattrs" and not keep_attrs and isinstance(metadata.get("multiscales"), list):
+                data = _single_level_attrs(metadata, level)
+        except ValueError as exc:
+            raise ValueError(f"{volume}: invalid CT {key} metadata: {exc}") from exc
         optional_metadata[key] = data
 
     dest = Path(dest)
