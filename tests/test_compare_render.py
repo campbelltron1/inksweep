@@ -818,3 +818,44 @@ def test_export_reports_retained_chunks_for_selected_level(tmp_path, separator):
     assert manifest["total_chunks"] == 3
     assert (dest / "0" / store.key(keys[0])).read_bytes() == b"a"
     assert (dest / "1" / other.key(keys[0])).read_bytes() == b"a"
+
+
+@pytest.mark.parametrize("status", [401, 403, 410])
+def test_ct_fetch_reports_permanent_http_error_immediately(tmp_path, monkeypatch, status):
+    from unittest.mock import Mock
+
+    src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    key = (0, 0, 0)
+    error = HTTPError("https://example.invalid/0/0/0/0", status, "injected response", {}, None)
+    fetch = Mock(side_effect=error)
+    sleep = Mock()
+    monkeypatch.setattr(store, "_get_bytes", fetch)
+    monkeypatch.setattr(R.time, "sleep", sleep)
+
+    with pytest.raises(HTTPError) as caught:
+        store.ensure([key])
+    assert caught.value is error
+    fetch.assert_called_once()
+    sleep.assert_not_called()
+    assert not store.absent and not store.path(key).exists()
+
+
+@pytest.mark.parametrize("status", [408, 429, 503])
+def test_ct_fetch_retries_temporary_http_error(tmp_path, monkeypatch, status):
+    from unittest.mock import Mock
+
+    src = raw_volume(tmp_path, np.array([[[29]]], dtype=np.uint8), chunks=(1, 1, 1))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    key = (0, 0, 0)
+    error = HTTPError("https://example.invalid/0/0/0/0", status, "injected response", {}, None)
+    fetch = Mock(side_effect=[error, bytes([29])])
+    sleep = Mock()
+    monkeypatch.setattr(store, "_get_bytes", fetch)
+    monkeypatch.setattr(R.time, "sleep", sleep)
+
+    assert store.ensure([key]) == 1
+    assert store.path(key).read_bytes() == bytes([29])
+    assert not store.absent
+    assert fetch.call_count == 2
+    sleep.assert_called_once_with(2)

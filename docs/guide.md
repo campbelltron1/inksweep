@@ -135,7 +135,8 @@ Repeat exports retain chunks previously exported from that level, even after cac
 and `inksweep_export.json`, `chunks` counts chunks processed from the current cache, and `total_chunks` includes
 retained chunks in the selected level.
 Use an empty destination for an older export without provenance or for a different source.
-Remote CT fetches record HTTP 404 as missing. An HTTP 403 is reported so you can retry after restoring access.
+Remote CT fetches record HTTP 404 as missing. Other HTTP client errors stop the fetch immediately, except timeouts
+(408) and rate limits (429), which are retried.
 Use a fresh cache if an older InkSweep version ran while access to the volume was denied.
 
 Write negative depth ranges as `--depths=-15..15` (with `=`), so that the shell argument is not read as an option.

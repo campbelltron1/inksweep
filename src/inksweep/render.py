@@ -350,7 +350,7 @@ class ChunkStore:
                         with open(self.absent_file, "a") as f:
                             f.write(k + "\n")
                     return
-                if exc.code == 403:
+                if 400 <= exc.code < 500 and exc.code not in (408, 429):
                     raise
                 time.sleep(2 * (attempt + 1))
             except FileNotFoundError:
