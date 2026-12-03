@@ -479,6 +479,7 @@ def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: Chunk
     valid = np.isfinite(pts).all(-1) & np.isfinite(nrm).all(-1)
     keys = set()
     cz, cy, cx = store.chunks
+    shape_xyz = store.shape[::-1]
     H, W = valid.shape
     for i0 in range(0, H, tile):
         for j0 in range(0, W, tile):
@@ -491,9 +492,13 @@ def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: Chunk
             lo, hi = box
             if np.any(hi - lo > max_span):
                 continue
-            for a in range(max(0, lo[2]) // cz, (min(store.shape[0], hi[2]) - 1) // cz + 1):
-                for b in range(max(0, lo[1]) // cy, (min(store.shape[1], hi[1]) - 1) // cy + 1):
-                    for c in range(max(0, lo[0]) // cx, (min(store.shape[2], hi[0]) - 1) // cx + 1):
+            lo = np.maximum(lo, 0)
+            hi = np.minimum(hi, shape_xyz)
+            if np.any(lo >= hi):
+                continue
+            for a in range(lo[2] // cz, (hi[2] - 1) // cz + 1):
+                for b in range(lo[1] // cy, (hi[1] - 1) // cy + 1):
+                    for c in range(lo[0] // cx, (hi[0] - 1) // cx + 1):
                         keys.add((a, b, c))
     return sorted(keys)
 

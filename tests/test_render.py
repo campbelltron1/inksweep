@@ -310,3 +310,18 @@ def test_remote_ct_cache_distinguishes_forbidden_and_missing_chunks(tmp_path, mo
     reopened.ensure([key])
     expected = 71 if status == 403 else 0
     assert reopened.read_box(0, 1, 0, 1, 0, 1).item() == expected
+
+
+def test_plan_chunks_skips_tile_outside_partial_edge(tmp_path):
+    volume = iox.write_zarr_layers(
+        tmp_path / "volume.zarr", np.zeros((3, 3, 7), dtype=np.uint8), chunks=(4, 4)
+    )
+    store = R.ChunkStore(str(volume), tmp_path / "cache")
+    assert store.shape[2] % store.chunks[2] != 0
+    pts = np.array([[[8.0, 1.0, 1.0]]])
+    normals = np.array([[[0.0, 0.0, 1.0]]])
+    offsets = np.array([0.0])
+
+    assert R.plan_chunks(pts, normals, offsets, store) == []
+    pts[0, 0, 0] = 7.0
+    assert R.plan_chunks(pts, normals, offsets, store) == [(0, 0, 1)]
