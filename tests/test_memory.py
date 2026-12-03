@@ -916,7 +916,7 @@ def test_bench_cleanup_protects_reference(monkeypatch, tmp_path, placement):
     (("first", "second"), None),
 ])
 @pytest.mark.parametrize("symlinked_root", [False, True, "chain"])
-def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels, error, symlinked_root):
+def test_bench_preflights_future_outputs_with_symlinked_roots(monkeypatch, tmp_path, labels, error, symlinked_root):
     probe = tmp_path / "probe"
     probe.mkdir()
     case_insensitive = probe.with_name("PROBE").exists()
@@ -951,11 +951,11 @@ def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels
     if error:
         with pytest.raises(ValueError, match=f"{error} benchmark output directory"):
             run()
-        assert len(list(output.rglob("map.tiff"))) == 1
+        assert not list(output.rglob("map.tiff"))
     else:
         assert len(run()["configs"]) == 2
-        assert (output / labels[1] / "map.tiff").read_text() == str(output / labels[1])
-    assert (output / labels[0] / "map.tiff").read_text() == str(output / labels[0])
+        for label in labels:
+            assert (output / label / "map.tiff").read_text() == str(output / label)
 
 
 @pytest.mark.parametrize("configs", ["", ",,"])
@@ -1766,3 +1766,46 @@ def test_bench_preflights_future_report_alias(monkeypatch, tmp_path, label, reru
         assert [entry["readers"]["fake"]["maps"] for entry in run()["configs"]] == [1, 1]
         assert (output / label).is_dir()
         assert not any((output / name).exists() for name in ("bench.json", "bench.md"))
+
+
+@pytest.mark.parametrize(("labels", "error"), [
+    (("future", "FUTURE"), "duplicate"),
+    (("group/future", "GROUP/FUTURE"), "duplicate"),
+    (("future", "FUTURE/child"), "nested"),
+    (("FUTURE/child", "future"), "nested"),
+])
+@pytest.mark.parametrize("rerun", [False, True])
+def test_bench_preflights_future_output_alias(monkeypatch, tmp_path, labels, error, rerun):
+    (tmp_path / "case-probe").mkdir()
+    aliases = (tmp_path / "CASE-PROBE").is_dir()
+    output = tmp_path / "out"
+    previous = output / "exact" / "previous.tiff"
+    if rerun:
+        previous.parent.mkdir(parents=True)
+        previous.write_bytes(b"previous map")
+
+    loads = []
+
+    def open_surface(*args, **kwargs):
+        loads.append(True)
+        return surface()
+
+    monkeypatch.setattr(B.iox, "open_surface", open_surface)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": []}, {}))
+
+    def run():
+        configs = [dict(mode="exact", label=label) for label in ("exact", *labels)]
+        return B.bench("synthetic", ["fake"], [0], configs, output, ckpt_dir=tmp_path, device="cpu")
+
+    if aliases:
+        with pytest.raises(ValueError, match=f"{error} benchmark output directory"):
+            run()
+        assert loads == []
+        if rerun:
+            assert previous.read_bytes() == b"previous map"
+        else:
+            assert not output.exists()
+    else:
+        assert [entry["readers"]["fake"]["maps"] for entry in run()["configs"]] == [1, 1, 1]
+        assert all(list((output / label).rglob("*.tif")) for label in labels)

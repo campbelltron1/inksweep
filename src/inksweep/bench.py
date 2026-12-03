@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Optional, Sequence
+from unicodedata import normalize
 
 import numpy as np
 import torch
@@ -392,11 +393,28 @@ def _existing_output_directory(path: Path) -> bool:
     return True
 
 
+def _future_output_overlap(first: set[_OutputKey], second: set[_OutputKey]) -> bool:
+    for entry in first:
+        if not isinstance(entry, Path):
+            continue
+        name = normalize("NFD", entry.name).casefold()
+        for other in second:
+            if not isinstance(other, Path) or normalize("NFD", other.name).casefold() != name:
+                continue
+            # Existing aliases already share an inode; probe only planned entries.
+            if not entry.exists() and not other.exists() and _future_entries_alias(entry, other):
+                return True
+    return False
+
+
 def _check_benchmark_output(path: Path, keys: set[_OutputKey], parents: set[_OutputKey],
-                            outputs: set[_OutputKey], ancestors: set[_OutputKey]) -> None:
-    if keys & outputs:
+                            outputs: set[_OutputKey], ancestors: set[_OutputKey], *,
+                            check_future: bool = False) -> None:
+    if keys & outputs or (check_future and _future_output_overlap(keys, outputs)):
         raise ValueError(f"duplicate benchmark output directory: {path}")
-    if keys & ancestors or parents & outputs:
+    if keys & ancestors or parents & outputs or (
+        check_future and (_future_output_overlap(keys, ancestors) or _future_output_overlap(parents, outputs))
+    ):
         raise ValueError(f"nested benchmark output directory: {path}")
 
 
@@ -433,7 +451,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         _check_report_publication(report_paths, config_dir, "a configuration directory",
                                   source_will_be_created=True)
         keys, parents = _benchmark_path_keys(config_dir)
-        _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
+        _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys, check_future=True)
         _check_surface_cleanup(config_dir, keys, surface_keys)
         _check_reference_cleanup(config_dir, keys, reference_keys)
         _existing_output_directory(config_dir)
