@@ -648,6 +648,15 @@ def add_render_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--volume-id", default="", help="volume id for surface.json")
 
 
+def _path_contains(parent: Path, child: Path) -> bool:
+    if child.is_relative_to(parent):
+        return True
+    # Resolved paths can retain different spellings on case-insensitive filesystems.
+    return parent.exists() and any(
+        path.exists() and path.samefile(parent) for path in (child, *child.parents)
+    )
+
+
 def cmd_render(a: argparse.Namespace) -> int:
     try:
         _validate_layer_geometry(a.layers, a.step)
@@ -656,6 +665,14 @@ def cmd_render(a: argparse.Namespace) -> int:
     for option, value in (("--render-scale", a.render_scale), ("--voxel-um", a.voxel_um)):
         if not math.isfinite(value) or value <= 0:
             raise SystemExit(f"{option} must be finite and positive")
+
+    out = Path(a.out)
+    mesh_out = out / "mesh.tifxyz"
+    if not a.plan_only:
+        source_mesh = Path(a.tifxyz).resolve()
+        destination_mesh = mesh_out.resolve()
+        if _path_contains(source_mesh, destination_mesh) or _path_contains(destination_mesh, source_mesh):
+            raise SystemExit("input and output mesh paths overlap; choose a separate --out directory")
 
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
@@ -723,9 +740,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     t_r = time.time()
     layers = render_layers(pts, nrm, a.layers, store_args, a.step, flip, procs=a.procs)
     render_s = time.time() - t_r
-    out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    mesh_out = out / "mesh.tifxyz"
     if mesh_out.exists():
         shutil.rmtree(mesh_out)
     shutil.copytree(a.tifxyz, mesh_out)

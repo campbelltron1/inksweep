@@ -768,3 +768,38 @@ def test_render_plan_uses_only_outer_offsets(tmp_path, monkeypatch, capsys, laye
         "--layers", str(layers), "--step", str(step), "--plan-only",
     ]) == 0
     assert json.loads(capsys.readouterr().out)["layers"] == layers
+
+
+@pytest.mark.parametrize("overlap", ["same", "alias", "case-alias", "source-inside", "output-inside"])
+def test_render_rejects_overlapping_mesh_paths(tmp_path, overlap):
+    from inksweep.cli import main
+
+    out = tmp_path / "out"
+    out.mkdir()
+    mesh_copy = out / "mesh.tifxyz"
+    if overlap == "source-inside":
+        mesh_copy.mkdir()
+        mesh = make_mesh(mesh_copy)
+    else:
+        mesh = make_mesh(tmp_path)
+        if overlap in {"same", "alias", "case-alias"}:
+            mesh = mesh.rename(mesh_copy)
+            if overlap == "alias":
+                alias = tmp_path / "alias.tifxyz"
+                alias.symlink_to(mesh, target_is_directory=True)
+                mesh = alias
+            if overlap == "case-alias":
+                mesh = mesh.with_name("MESH.TIFXYZ")
+                if not mesh.exists():
+                    pytest.skip("case-sensitive filesystem")
+        else:
+            out = mesh / "output"
+    original = (mesh / "meta.json").read_bytes()
+    cache = tmp_path / "cache"
+    with pytest.raises(SystemExit, match="mesh paths overlap"):
+        main([
+            "render", str(mesh), "--volume", str(tmp_path / "unused-volume"), "--cache", str(cache),
+            "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1",
+        ])
+    assert (mesh / "meta.json").read_bytes() == original
+    assert not cache.exists()
