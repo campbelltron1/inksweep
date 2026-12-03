@@ -516,6 +516,8 @@ def _tile_box(p: np.ndarray, n: np.ndarray, v: np.ndarray, offs: np.ndarray,
 def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: ChunkStore,
                 tile: int = 64, max_span: int = 1500) -> list[tuple[int, int, int]]:
     """Level-0 chunks a render reads (the same read boxes as :func:`render_layers`)."""
+    if tile < 1:
+        raise ValueError("tile size must be positive")
     valid = np.isfinite(pts).all(-1) & np.isfinite(nrm).all(-1)
     keys = set()
     cz, cy, cx = store.chunks
@@ -591,6 +593,8 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
     import multiprocessing as mp
 
     _validate_layer_geometry(n_layers, step)
+    if tile < 1:
+        raise ValueError("tile size must be positive")
     offs = (np.arange(n_layers) - 0.5 * (n_layers - 1)) * step
     d = -nrm if flip else nrm
     h, w = pts.shape[:2]

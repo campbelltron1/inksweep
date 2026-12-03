@@ -169,6 +169,21 @@ def test_render_uses_current_volume(tmp_path, second_procs):
         np.testing.assert_array_equal(layers, np.full((1, 3, 3), value, dtype=np.uint8))
 
 
+@pytest.mark.parametrize("tile", [0, -1])
+@pytest.mark.parametrize("operation", ["plan", "render"])
+def test_render_rejects_nonpositive_tile_sizes(tmp_path, tile, operation):
+    points = np.zeros((1, 1, 3))
+    volume = make_volume(tmp_path, shape=(2, 2, 2))
+    store_args = (str(volume), tmp_path / "cache", 1)
+
+    with pytest.raises(ValueError, match="tile size must be positive"):
+        if operation == "plan":
+            store = R.ChunkStore(*store_args)
+            R.plan_chunks(points, points, np.array([0.]), store, tile=tile)
+        else:
+            R.render_layers(points, points, 1, store_args, tile=tile, procs=1)
+
+
 def test_parallel_render_preserves_layer_samples(tmp_path):
     volume = make_volume(tmp_path, shape=(32, 64, 64))
     points = np.array([[[40., 40., 22.], [41., 40., 23.], [42., 40., 24.]],
