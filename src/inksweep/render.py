@@ -673,7 +673,10 @@ def cmd_render(a: argparse.Namespace) -> int:
         positive_d = "unknown (no radial normal samples)" if a.umbilicus else "unknown (no umbilicus given)"
     else:
         plus_d = 1 - outward_share if flip else outward_share
-        positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
+        if plus_d == 0.5:
+            positive_d = "mixed (equal inward and outward shares)"
+        else:
+            positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
     surface = dict(
         sample=a.sample, volume_id=a.volume_id, volume=a.volume, voxel_size_um=float(a.voxel_um),
         n_layers=a.layers, layer_rule="layer i at (i - (n-1)/2) * step voxels along the normal; d = i - n//2",

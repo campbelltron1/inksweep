@@ -474,3 +474,46 @@ def test_render_tangent_normals_have_no_radial_sign(tmp_path, capsys, options, f
         assert manifest["outward_share_plus_d"] is None
         assert manifest["positive_d"] == "unknown (no radial normal samples)"
         assert manifest["measured_px"] == 0
+
+
+@pytest.mark.parametrize(("options", "flip"), [
+    ([], None),
+    (["--force"], False),
+    (["--normal-sign", "flip"], True),
+])
+def test_render_reports_tied_normal_directions(tmp_path, capsys, options, flip):
+    import tifffile
+
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=3, cols=3, step=2.0)
+    x, z = (tifffile.imread(mesh / f"{coord}.tif") for coord in ("x", "z"))
+    tifffile.imwrite(mesh / "x.tif", z)
+    tifffile.imwrite(mesh / "z.tif", x)
+    volume = make_volume(tmp_path, shape=(64, 64, 64))
+    axis = tmp_path / "axis.json"
+    # The axis crosses x=30 at z=42, midway between the two sampled columns.
+    axis.write_text(json.dumps({"control_points": [
+        {"x": 28, "y": 0, "z": 40},
+        {"x": 32, "y": 0, "z": 44},
+    ]}))
+    output = tmp_path / "surface"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(output), "--umbilicus", str(axis), "--voxel-um", "8",
+        "--layers", "1", "--procs", "1", *options,
+    ]
+    if flip is None:
+        with pytest.raises(SystemExit, match="outward share 0.500"):
+            main(args)
+        assert not output.exists()
+        return
+
+    assert main(args) == 0
+
+    plan = json.loads(capsys.readouterr().out.splitlines()[0])
+    manifest = json.loads((output / "surface.json").read_text())
+    assert plan["flip_normals"] is flip
+    assert manifest["measured_px"] == 4
+    assert manifest["outward_share_plus_d"] == 0.5
+    assert manifest["positive_d"] == "mixed (equal inward and outward shares)"
