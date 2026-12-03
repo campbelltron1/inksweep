@@ -518,3 +518,26 @@ def test_bench_validates_all_configs_before_opening_surface(monkeypatch, tmp_pat
                 str(tmp_path), ckpt_dir=str(tmp_path), device="cpu", download=False)
 
     assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("entry_point", ["bench", "bench_config"])
+def test_bench_rejects_invalid_device_before_preparation(monkeypatch, tmp_path, entry_point):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("opened the surface before checking the device")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+
+    try:
+        with pytest.raises(RuntimeError, match="device type"):
+            if entry_point == "bench":
+                B.bench("synthetic", ["hecate"], [0], [{"mode": "exact"}], str(tmp_path),
+                        ckpt_dir=str(tmp_path), device="mpz", download=False)
+            else:
+                B.bench_config(surface(), [fake_spec()], {"fake": None}, {"mode": "exact"},
+                               out, depths=[0], device="mpz")
+    finally:
+        assert marker.read_bytes() == b"previous map"

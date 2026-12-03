@@ -157,23 +157,22 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
                  max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
     """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
     cfg = _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb)
-    return _run_bench_config(surface, specs, paths, conf, Path(out), cfg, device, profile)
+    return _run_bench_config(surface, specs, paths, conf, Path(out), cfg, torch.device(device), profile)
 
 
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
-                      out: Path, cfg: SweepConfig, device: str, profile: bool) -> dict:
+                      out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
     label = conf.get("label") or conf["mode"]
     if out.exists():                       # a benchmark always computes: no resume markers from earlier runs
         shutil.rmtree(out)
     t0 = time.time()
     entry: dict = dict(label=label, config=conf, readers={})
-    cache_device = torch.device(device)
     try:
-        sweep = Sweep(surface, out, cfg, device=cache_device, profile=profile)
+        sweep = Sweep(surface, out, cfg, device=device, profile=profile)
     except Exception as exc:
         if not is_out_of_memory(exc):
             raise
-        empty_cache(cache_device)
+        empty_cache(device)
         entry.update(error=f"out of memory loading the surface volume: {_first_line(exc)}",
                      wall_s=round(time.time() - t0, 2))
         return entry
@@ -234,6 +233,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     sweep_configs = [
         _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb) for conf in configs
     ]
+    sweep_device = torch.device(device)
     ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
@@ -249,7 +249,9 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     report.update(surface=surface.name, shape=list(surface.shape))
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
     for conf, config_dir, cfg in zip(configs, config_dirs, sweep_configs):
-        report["configs"].append(_run_bench_config(surface, specs, paths, conf, config_dir, cfg, device, profile))
+        report["configs"].append(
+            _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile)
+        )
     if ref is not None:
         requested_depths = centre_out(depths)
         expected_maps = len(requested_depths) * len(orientations)
