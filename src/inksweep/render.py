@@ -628,7 +628,13 @@ def cmd_render(a: argparse.Namespace) -> int:
 
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
-    gs = float(meta["scale"][0])
+    scale = meta.get("scale") if isinstance(meta, dict) else None
+    try:
+        gs = float(scale[0]) if isinstance(scale, list) and scale else math.nan
+    except (TypeError, ValueError, OverflowError):
+        gs = math.nan
+    if not math.isfinite(gs) or gs <= 0:
+        raise SystemExit("tifxyz meta.json scale must start with a finite positive grid scale")
     H, W = render_shape(p, gs, a.render_scale)
     if H < 1 or W < 1:
         raise SystemExit(f"--render-scale produces an empty raster ({H} × {W}); increase --render-scale")

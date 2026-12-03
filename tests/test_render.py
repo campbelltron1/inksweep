@@ -604,3 +604,27 @@ def test_render_accepts_single_pixel_raster(tmp_path, capsys):
         "--normal-sign", "keep", "--plan-only",
     ]) == 0
     assert json.loads(capsys.readouterr().out)["render_hw"] == [1, 1]
+
+
+@pytest.mark.parametrize("metadata", [
+    {},
+    {"scale": []},
+    {"scale": None},
+    {"scale": [None, 0.25]},
+    {"scale": [0, 0.25]},
+    {"scale": [-0.25, 0.25]},
+    {"scale": [float("nan"), 0.25]},
+    {"scale": [float("inf"), 0.25]},
+])
+def test_render_rejects_invalid_mesh_scale(tmp_path, metadata):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4)
+    (mesh / "meta.json").write_text(json.dumps(metadata))
+    cache = tmp_path / "cache"
+    with pytest.raises(SystemExit, match="tifxyz meta.json scale"):
+        main([
+            "render", str(mesh), "--volume", str(tmp_path / "volume"), "--cache", str(cache),
+            "--out", str(tmp_path / "out"), "--voxel-um", "8", "--normal-sign", "keep", "--plan-only",
+        ])
+    assert not cache.exists()
