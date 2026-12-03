@@ -341,7 +341,12 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         seen_readers.add(reader)
     if not configs:
         raise ValueError("at least one benchmark configuration is required")
-    config_dirs = [Path(out_dir) / (conf.get("label") or conf["mode"]) for conf in configs]
+    config_dirs = []
+    for conf in configs:
+        label = Path(conf.get("label") or conf["mode"])
+        if label.anchor or not label.parts or ".." in label.parts:
+            raise ValueError(f"benchmark label must be a relative subdirectory: {label}")
+        config_dirs.append(Path(out_dir) / label)
     output_keys: set[_OutputKey] = set()
     ancestor_keys: set[_OutputKey] = set()
     _check_report_publication(report_paths, Path(surface_path), "the input surface")

@@ -447,7 +447,26 @@ def test_bench_duplicate_implicit_label(tmp_path):
     assert not out.exists()
 
 
-@pytest.mark.parametrize("alias", ["symlink", "parent", "case"])
+@pytest.mark.parametrize("kind", ["root", "parent", "absolute"])
+def test_bench_rejects_escaping_labels_before_replacing_maps(monkeypatch, tmp_path, kind):
+    output = tmp_path / "bench"
+    target = output if kind == "root" else tmp_path / "other"
+    target.mkdir(parents=True)
+    marker = target / "previous.tiff"
+    marker.write_bytes(b"previous map")
+    label = {"root": ".", "parent": "../other", "absolute": str(target)}[kind]
+
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({"fake": []}, None))
+    with pytest.raises(ValueError, match="benchmark label must be a relative subdirectory"):
+        B.bench("fixture.tiff", ["fake"], [0], [dict(mode="exact", label=label)], output,
+                ckpt_dir=tmp_path, download=False, device="cpu")
+
+    assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize("alias", ["symlink", "case"])
 def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_path, alias):
     output = tmp_path / "bench"
     primary = output / "primary"
@@ -457,8 +476,6 @@ def test_bench_rejects_aliased_output_before_opening_surface(monkeypatch, tmp_pa
     if alias == "symlink":
         label = "second"
         (output / label).symlink_to(primary, target_is_directory=True)
-    elif alias == "parent":
-        label = "primary/../primary"
     else:
         label = "PRIMARY"
         if not (output / label).exists():
