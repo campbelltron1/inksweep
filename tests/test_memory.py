@@ -60,6 +60,22 @@ def test_reader_spec_rejects_nonfinite_voxel_size(voxel_size_um):
         fake_spec().with_options(voxel_size_um=voxel_size_um)
 
 
+@pytest.mark.parametrize("tolerance", [float("nan"), float("inf"), float("-inf"), -0.01])
+def test_reader_spec_rejects_invalid_resample_tolerance(tolerance):
+    with pytest.raises(ValueError, match="resample_tolerance must be finite and non-negative"):
+        fake_spec().with_options(resample_tolerance=tolerance)
+
+
+def test_reader_spec_resamples_outside_tolerance():
+    spec = fake_spec()
+    assert spec.needs_resampling(18.0)
+    assert not spec.needs_resampling(9.45)
+
+    exact = spec.with_options(resample_tolerance=0.0)
+    assert exact.needs_resampling(9.45)
+    assert not exact.needs_resampling(9.0)
+
+
 def test_bench_config_writes_maps_below_reader_directory(tmp_path):
     spec = fake_spec("fake.v1")
     report = B.bench_config(surface(), [spec], {spec.name: []}, {"mode": "exact"},

@@ -115,8 +115,8 @@ class ReaderSpec:
         Multiply each tile's probabilities by the per-pixel support (any non-zero voxel in the window column) before
         blending, as Hecate does; pixels without CT data then come out 0.
     resample_tolerance:
-        Relative voxel-size mismatch tolerated without resampling (Hecate 0.02: it refuses renders more than 2 % off
-        9.6 µm; the villa readers run unresampled on 8.64 and 9.36 µm renders).
+        Finite, non-negative relative voxel-size mismatch tolerated without resampling (Hecate 0.02: it refuses
+        renders more than 2 % off 9.6 µm; the villa readers run unresampled on 8.64 and 9.36 µm renders).
     calibration:
         Map-level conversion after stitching: ``"identity"`` or ``"label_smoothing_0.5"`` (``(p - 0.25) / 0.5``
         clipped to [0, 1], the model-card rescale of the label-smoothed villa readers).
@@ -194,6 +194,9 @@ class ReaderSpec:
             raise ValueError(f"{self.name}: stride {self.stride} > tile {self.tile} leaves gaps")
         if not math.isfinite(self.voxel_size_um) or self.voxel_size_um <= 0:
             raise ValueError(f"{self.name}: voxel_size_um must be finite and positive")
+        tolerance = float(self.resample_tolerance)
+        if not math.isfinite(tolerance) or tolerance < 0:
+            raise ValueError(f"{self.name}: resample_tolerance must be finite and non-negative")
         if self.blend not in BLEND_MODES:
             raise ValueError(f"{self.name}: blend must be one of {BLEND_MODES}, got {self.blend!r}")
         if self.stitch not in STITCHES:
