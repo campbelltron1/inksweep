@@ -778,3 +778,43 @@ def test_ct_rejects_invalid_chunk_order_before_claiming_cache(tmp_path, order):
     store = R.ChunkStore(str(src), cache)
     store.ensure([(0, 0, 0)])
     np.testing.assert_array_equal(store.chunk((0, 0, 0)), np.arange(8).reshape(2, 2, 2))
+
+
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_export_reports_retained_chunks_for_selected_level(tmp_path, separator):
+    from inksweep.cli import main
+
+    src = tmp_path / "source.zarr"
+    meta = dict(zarr_format=2, dtype="|u1", shape=[1, 1, 3], chunks=[1, 1, 1],
+                dimension_separator=separator)
+    for name in ("0", "1"):
+        level = src / name
+        level.mkdir(parents=True)
+        (level / ".zarray").write_text(json.dumps(meta))
+        for index, value in enumerate(b"abc"):
+            path = level / separator.join(("0", "0", str(index)))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes([value]))
+
+    dest = tmp_path / "export.zarr"
+    other = R.ChunkStore(str(src), tmp_path / "other", level="1")
+    other.ensure([(0, 0, 0)])
+    R.export_level(str(src), other.cache, dest, level="1")
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    keys = [(0, 0, i) for i in range(3)]
+    store.ensure(keys[:2])
+    R.export_level(str(src), store.cache, dest)
+    store.path(keys[0]).unlink()
+    store.ensure(keys[2:])
+
+    for alias in [("0", "0", "01"), ("0", "0", "3")]:
+        junk = dest / "0" / separator.join(alias)
+        junk.parent.mkdir(parents=True, exist_ok=True)
+        junk.write_bytes(b"x")
+    assert main(["export-ct", "--volume", str(src), "--cache", str(store.cache),
+                 "--out", str(dest)]) == 0
+    manifest = json.loads((dest / "inksweep_export.json").read_text())
+    assert manifest["chunks"] == manifest["linked"] == 2
+    assert manifest["total_chunks"] == 3
+    assert (dest / "0" / store.key(keys[0])).read_bytes() == b"a"
+    assert (dest / "1" / other.key(keys[0])).read_bytes() == b"a"

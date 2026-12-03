@@ -36,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import threading
@@ -472,9 +473,9 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
 
     For programs that read a local volume (``vc_render_tifxyz --volume``): the copy has the source's metadata
     (``.zgroup``, ``.zattrs`` listing only this level unless ``keep_attrs``, ``<level>/.zarray``) and every cached
-    chunk under its zarr key. Chunks that are not cached are absent and read as the Zarr fill value, as absent chunks of
-    the bucket do. Uncompressed volumes (the open-data volumes are) get hard links to the cache files (``copy``: copies),
-    so the copy holds the same bytes as the bucket; compressed ones are re-encoded with the volume's codec.
+    chunk under its Zarr key. Repeat exports retain previously exported chunks. Chunks missing from the export read as
+    the Zarr fill value. Uncompressed volumes (the open-data volumes are) get hard links to the cache files
+    (``copy``: copies), and compressed chunks are re-encoded with the volume's codec.
     """
     store = ChunkStore(volume, cache, level=level)
     size = store.chunk_bytes
@@ -536,6 +537,22 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         os.close(out_fd)
 
 
+def _count_retained_chunks(level_dir: Path, store: ChunkStore, cached_keys: set[str]) -> int:
+    index = r"(0|[1-9][0-9]{0,18})"  # Array dimensions fit in a signed platform index.
+    key_pattern = re.compile(re.escape(store.sep).join([index] * 3))
+    paths = level_dir.glob("*/*/*" if store.sep == "/" else "*")
+    retained = 0
+    for path in paths:
+        key = path.relative_to(level_dir).as_posix()
+        if key in cached_keys:
+            continue
+        match = key_pattern.fullmatch(key)
+        if match and all(int(i) * chunk < size for i, chunk, size in zip(match.groups(), store.chunks, store.shape)):
+            if path.is_file():
+                retained += 1
+    return retained
+
+
 def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
                      cached_chunks: list[tuple[Path, tuple[int, int, int]]],
                      optional_metadata: dict[str, bytes | None], copy: bool, keep_attrs: bool) -> dict:
@@ -551,8 +568,11 @@ def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
         iox.write_bytes(new / array_path, store._zarray_bytes)
         paths = [*map(Path, optional_metadata), array_path]
         linked = copied = encoded = 0
+        cached_keys = set()
         for p, key in cached_chunks:
-            path = Path(level) / store.key(key)
+            zarr_key = store.key(key)
+            cached_keys.add(zarr_key)
+            path = Path(level) / zarr_key
             target = new / path
             if store.codec is not None:
                 iox.write_bytes(target, bytes(store.codec.encode(np.fromfile(p, np.uint8))))
@@ -580,7 +600,9 @@ def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
                 shutil.copyfile(p, target)
                 copied += 1
             paths.append(path)
-        summary = dict(volume=volume, level=level, out=str(dest), chunks=linked + copied + encoded, linked=linked,
+        retained = _count_retained_chunks(dest / level, store, cached_keys)
+        summary = dict(volume=volume, level=level, out=str(dest), chunks=len(cached_keys),
+                       total_chunks=len(cached_keys) + retained, linked=linked,
                        copied=copied, encoded=encoded, absent_listed=len(store.absent), shape=list(store.shape),
                        chunk_shape=list(store.chunks), attrs="kept" if keep_attrs else "this level only")
         manifest = Path("inksweep_export.json")

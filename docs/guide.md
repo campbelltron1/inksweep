@@ -131,6 +131,9 @@ inksweep export-ct --volume VOLUME_URL --cache ct_cache --out ct_level0.zarr
 Use a separate CT cache for each volume and pyramid level. Render and export can share a cache for the same source.
 If an older cache already contains chunks or a missing-chunk list, use a fresh cache directory so the source can be
 recorded before fetching. CT exports can be retried at the same destination for the same volume and layout.
+Repeat exports retain chunks previously exported from that level, even after cache eviction. In the command output
+and `inksweep_export.json`, `chunks` counts chunks processed from the current cache, and `total_chunks` includes
+retained chunks in the selected level.
 Use an empty destination for an older export without provenance or for a different source.
 Remote CT fetches record HTTP 404 as missing. An HTTP 403 is reported so you can retry after restoring access.
 Use a fresh cache if an older InkSweep version ran while access to the volume was denied.
