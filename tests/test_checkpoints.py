@@ -1,4 +1,5 @@
 from hashlib import sha256
+from http.client import IncompleteRead
 from io import BytesIO
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -6,6 +7,42 @@ from urllib.error import HTTPError
 import pytest
 
 from inksweep.readers import checkpoints
+
+
+@pytest.mark.parametrize(
+    ("prefix", "interrupted_body", "next_offset"),
+    [(b"", b"prefix", 6), (b"pre", b"fix", 6), (b"pre", b"fixsuffix!", 3)],
+)
+def test_fetch_resumes_interrupted_chunked_response(
+    tmp_path, monkeypatch, prefix, interrupted_body, next_offset,
+):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt", len(content),
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+    part = tmp_path / "model.ckpt.part"
+    if prefix:
+        part.write_bytes(prefix)
+
+    class InterruptedResponse(BytesIO):
+        def read(self, size):
+            raise IncompleteRead(interrupted_body)
+
+    first = InterruptedResponse()
+    first.status = 206 if prefix else 200
+    first.headers = {"Content-Range": "bytes 3-11/12"} if prefix else {}
+    second = BytesIO(content[next_offset:])
+    second.status = 206
+    second.headers = {"Content-Range": f"bytes {next_offset}-11/12"}
+    network = Mock(side_effect=[first, second])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == [
+        "bytes=3-" if prefix else None, f"bytes={next_offset}-",
+    ]
 
 
 @pytest.mark.parametrize(

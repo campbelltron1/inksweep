@@ -13,6 +13,7 @@ import re
 import time
 import urllib.request
 from dataclasses import dataclass
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Iterable, Optional
 from urllib.error import HTTPError
@@ -208,14 +209,23 @@ def _download(
                         read_size = 1 << 22
                         if response_limit is not None:
                             read_size = min(read_size, response_limit - received + 1)
-                        chunk = resp.read(read_size)
-                        if not chunk:
-                            break
+                        read_error = None
+                        try:
+                            chunk = resp.read(read_size)
+                        except IncompleteRead as exc:
+                            # The chunk decoder can return bytes already read with the error.
+                            chunk = exc.partial
+                            read_error = exc
                         received += len(chunk)
                         if response_limit is not None and received > response_limit:
                             f.truncate(response_start)
                             raise OSError(f"HTTP response exceeds {limit_description}")
-                        f.write(chunk)
+                        if chunk:
+                            f.write(chunk)
+                        if read_error is not None:
+                            raise read_error
+                        if not chunk:
+                            break
                 if response_length is not None and received < response_length:
                     raise OSError(f"incomplete HTTP response: received {received} of {response_length} bytes")
                 total = response_start + received
