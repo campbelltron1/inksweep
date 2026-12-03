@@ -171,8 +171,6 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
         entry.update(error=f"out of memory loading the surface volume: {_first_line(exc)}",
                      wall_s=round(time.time() - t0, 2))
         return entry
-    if replace_output:    # a benchmark always computes: no resume markers from earlier runs
-        shutil.rmtree(out)
     cache_device = sweep.device
     entry["volume_to_gpu_s"] = round(sweep.load_seconds, 3)
     for spec, checkpoint_files in reader_checkpoints:
@@ -184,6 +182,10 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
         try:
             module = sweep.prepare_module(spec, spec.load(checkpoint_files, sweep.device))
             load_s = time.time() - tl
+            if replace_output:
+                # Start with fresh maps once a reader is ready to run.
+                shutil.rmtree(out)
+                replace_output = False
             sweep.run_reader(spec, checkpoint_files, module=module, on_map=recs.append)
         except Exception as exc:
             if not is_out_of_memory(exc):

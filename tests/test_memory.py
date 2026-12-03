@@ -165,6 +165,31 @@ def test_bench_checks_surface_before_replacing_maps(monkeypatch, tmp_path, load_
     assert marker.read_bytes() == b"previous map"
 
 
+@pytest.mark.parametrize("load_error", [FileNotFoundError("checkpoint is missing"), MemoryError("reader allocation")])
+def test_bench_preserves_maps_if_no_reader_loads(tmp_path, load_error):
+    out = tmp_path / "exact"
+    out.mkdir()
+    marker = out / "previous.tiff"
+    marker.write_bytes(b"previous map")
+
+    def fail_load(paths, device):
+        raise load_error
+
+    spec = fake_spec().with_options(load=fail_load)
+
+    def run():
+        return B.bench_config(surface(), [spec], {spec.name: []}, dict(mode="exact"),
+                              out, depths=[0], device="cpu")
+
+    if isinstance(load_error, MemoryError):
+        reader = run()["readers"][spec.name]
+        assert reader["oom"] and reader["maps"] == 0
+    else:
+        with pytest.raises(FileNotFoundError, match="checkpoint is missing"):
+            run()
+    assert marker.read_bytes() == b"previous map"
+
+
 def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
     run_map = S.Sweep.run_map
 
