@@ -115,8 +115,7 @@ class SweepConfig:
             raise ValueError("a select merge needs exactly two phases")
         if self.phase_merge == "none" and len(self.phases) != 1:
             raise ValueError("several phases need a merge (select or mean)")
-        if self.max_gpu_mem_gb is not None and self.max_gpu_mem_gb <= 0:
-            raise ValueError("max_gpu_mem_gb must be positive")
+        _validate_gpu_memory_cap(self.max_gpu_mem_gb)
 
     def validate_backend(self, backend: str) -> None:
         if backend == "cuda":
@@ -205,6 +204,11 @@ MIB = float(1 << 20)
 _CAPPED: set[int] = set()                             # CUDA devices on which this process has set a cap
 
 
+def _validate_gpu_memory_cap(gb: Optional[float]) -> None:
+    if gb is not None and (not math.isfinite(gb) or gb <= 0):
+        raise ValueError("max_gpu_mem_gb must be finite and positive")
+
+
 def cap_gpu_memory(device: torch.device, gb: Optional[float]) -> Optional[float]:
     """Cap this process's CUDA caching allocator on ``device`` at ``gb`` GiB, to emulate a smaller card.
 
@@ -215,14 +219,13 @@ def cap_gpu_memory(device: torch.device, gb: Optional[float]) -> Optional[float]
     """
     if device.type != "cuda":
         return None
+    _validate_gpu_memory_cap(gb)
     index = device.index if device.index is not None else torch.cuda.current_device()
     if gb is None:
         if index in _CAPPED:
             torch.cuda.set_per_process_memory_fraction(1.0, device)
             _CAPPED.discard(index)
         return None
-    if gb <= 0:
-        raise ValueError("max_gpu_mem_gb must be positive")
     total = float(torch.cuda.get_device_properties(device).total_memory)
     fraction = min(1.0, float(gb) * (1 << 30) / total)
     torch.cuda.set_per_process_memory_fraction(fraction, device)

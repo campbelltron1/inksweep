@@ -61,6 +61,23 @@ def test_cap_gpu_memory(monkeypatch):
         S.SweepConfig(depths=[0], max_gpu_mem_gb=-1).validate()
 
 
+@pytest.mark.parametrize("cap", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_cuda_allocator_cap_config_is_rejected(cap):
+    with pytest.raises(ValueError, match="finite and positive"):
+        S.SweepConfig(depths=[0], max_gpu_mem_gb=cap).validate()
+
+@pytest.mark.parametrize("cap", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_cuda_allocator_cap_does_not_call_cuda(cap, monkeypatch):
+    def unexpected_cuda_call(*args, **kwargs):
+        pytest.fail("invalid cap reached the CUDA allocator")
+
+    monkeypatch.setattr(torch.cuda, "current_device", unexpected_cuda_call)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", unexpected_cuda_call)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", unexpected_cuda_call)
+    with pytest.raises(ValueError, match="finite and positive"):
+        S.cap_gpu_memory(torch.device("cuda"), cap)
+
+
 def test_map_records_carry_peaks(tmp_path):
     cfg = S.SweepConfig(depths=[0], orientations=("reverse",), mode="exact")
     sweep = S.Sweep(surface(), tmp_path / "m", cfg, device="cpu")
