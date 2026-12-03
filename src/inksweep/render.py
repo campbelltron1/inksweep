@@ -303,7 +303,10 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         actual_size = p.stat().st_size
         if actual_size != size:
             raise ValueError(f"{p}: {actual_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
-        cached_chunks.append((p, tuple(int(s) for s in parts)))
+        key = tuple(int(s) for s in parts)
+        if any(index * chunk >= axis for index, chunk, axis in zip(key, store.chunks, store.shape)):
+            raise ValueError(f"{p}: chunk {key} is outside the array shape {store.shape}: another volume's cache?")
+        cached_chunks.append((p, key))
 
     optional_metadata = {}
     for key in (".zgroup", ".zattrs", f"{level}/.zattrs"):

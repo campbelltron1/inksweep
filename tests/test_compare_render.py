@@ -372,3 +372,21 @@ def test_export_allows_missing_optional_source_metadata(tmp_path, monkeypatch, r
     assert json.loads((dest / ".zgroup").read_bytes()) == {"zarr_format": 2}
     assert not (dest / ".zattrs").exists()
     assert not (dest / "0" / ".zattrs").exists()
+
+
+def test_export_rejects_chunks_outside_array_before_publication(tmp_path):
+    vol = np.arange(3, dtype=np.uint8).reshape(1, 1, 3)
+    src = raw_volume(tmp_path, vol, chunks=(1, 1, 2))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    store.ensure([(0, 0, 0), (0, 0, 1)])
+    outside = store.path((0, 0, 2))
+    outside.write_bytes(b"xy")
+    dest = tmp_path / "export.zarr"
+
+    with pytest.raises(ValueError, match="outside the array"):
+        R.export_level(str(src), store.cache, dest)
+
+    assert not dest.exists()
+    outside.unlink()
+    assert R.export_level(str(src), store.cache, dest)["linked"] == 2
+    assert np.array_equal(iox.open_surface(dest).read(), vol)
