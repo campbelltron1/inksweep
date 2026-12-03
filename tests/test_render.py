@@ -169,6 +169,22 @@ def test_render_uses_current_volume(tmp_path, second_procs):
         np.testing.assert_array_equal(layers, np.full((1, 3, 3), value, dtype=np.uint8))
 
 
+def test_parallel_render_preserves_layer_samples(tmp_path):
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    points = np.array([[[40., 40., 22.], [41., 40., 23.], [42., 40., 24.]],
+                       [[40., 41., 25.], [41., 41., 26.], [42., 41., np.nan]]])
+    normals = np.broadcast_to([0., 0., 1.], points.shape)
+    store_args = (str(volume), tmp_path / "cache", 1)
+    store = R.ChunkStore(*store_args)
+    store.ensure(R.plan_chunks(points, normals, np.array([-1., 1.]), store, tile=1))
+
+    serial = R.render_layers(points, normals, 3, store_args, tile=1, procs=1)
+    parallel = R.render_layers(points, normals, 3, store_args, tile=1, procs=2)
+
+    np.testing.assert_array_equal(serial[1], [[22, 23, 24], [25, 26, 0]])
+    np.testing.assert_array_equal(parallel, serial)
+
+
 @pytest.mark.parametrize("operation", ["serial", "fork", "export"])
 def test_ct_cache_rejects_a_different_volume(tmp_path, operation):
     first = iox.write_zarr_layers(tmp_path / "first.zarr", np.full((2, 2, 2), 29, dtype=np.uint8))

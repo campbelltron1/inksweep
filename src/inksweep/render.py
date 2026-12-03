@@ -42,9 +42,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from functools import partial
-from itertools import product
+from itertools import islice, product
 from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
@@ -607,10 +607,18 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
         return out
     if procs > 1 and len(jobs) > 1:
         render_tile = partial(_render_worker_tile, store_args)
-        with mp.get_context("fork").Pool(procs, initializer=_reset_worker_store) as pool:
-            for i0, j0, blk in pool.imap_unordered(render_tile, jobs, chunksize=4):
-                if blk is not None:
-                    out[:, i0:i0 + blk.shape[1], j0:j0 + blk.shape[2]] = blk
+        # A lost worker breaks the executor and fails its pending futures.
+        with ProcessPoolExecutor(max_workers=procs, mp_context=mp.get_context("fork"),
+                                 initializer=_reset_worker_store) as pool:
+            remaining = iter(jobs)
+            pending = {pool.submit(render_tile, job) for job in islice(remaining, procs)}
+            while pending:
+                completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    i0, j0, blk = future.result()
+                    if blk is not None:
+                        out[:, i0:i0 + blk.shape[1], j0:j0 + blk.shape[2]] = blk
+                pending.update(pool.submit(render_tile, job) for job in islice(remaining, len(completed)))
     else:
         store = ChunkStore(*store_args)
         for job in jobs:
