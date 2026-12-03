@@ -208,11 +208,7 @@ class ChunkStore:
         raw = self.codec.decode(data) if self.codec is not None else data
         if len(raw) != int(np.prod(self.chunks)):
             raise RuntimeError(f"chunk {k}: {len(raw)} bytes, expected {int(np.prod(self.chunks))}")
-        dest = self.path(c)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}")
-        tmp.write_bytes(bytes(raw))
-        os.replace(tmp, dest)
+        iox.write_bytes(self.path(c), bytes(raw))
         with self.lock:
             self.fetched_bytes += len(raw)
 

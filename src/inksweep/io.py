@@ -247,6 +247,12 @@ def _atomic(path: Path) -> Iterator[Path]:
         raise
 
 
+def write_bytes(path: Path, data: bytes) -> None:
+    """Write bytes and publish them atomically."""
+    with _atomic(path) as tmp:
+        tmp.write_bytes(data)
+
+
 def write_tif(path: str | os.PathLike, array: np.ndarray, compression: Optional[str] = "zlib") -> Path:
     """Atomic TIFF write (float32 maps: zlib-compressed)."""
     import tifffile

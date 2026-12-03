@@ -76,3 +76,40 @@ def test_absent_chunks_are_not_cached_as_zero(tmp_path):
     store.ensure([(5, 5, 5)])                # outside the volume: absent
     assert store.key((5, 5, 5)) in store.absent
     assert not store.path((5, 5, 5)).exists()
+
+
+@pytest.mark.parametrize("failure", ["write", "replace"])
+def test_chunk_cache_cleans_up_failed_publication(tmp_path, monkeypatch, failure):
+    level = tmp_path / "volume" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps(dict(dtype="|u1", shape=[1, 1, 2], chunks=[1, 1, 2])))
+    (level / "0.0.0").write_bytes(b"ab")
+    store = R.ChunkStore(str(level.parent), tmp_path / "cache", workers=1)
+    key = (0, 0, 0)
+    dest = store.path(key)
+    write_bytes = type(dest).write_bytes
+
+    def fail_write(path, data):
+        write_bytes(path, data[:1])
+        raise OSError("injected cache write error")
+
+    def fail_replace(source, target):
+        assert source.read_bytes() == b"ab"
+        assert target == dest
+        raise OSError("injected cache replace error")
+
+    with monkeypatch.context() as patch:
+        if failure == "write":
+            patch.setattr(type(dest), "write_bytes", fail_write)
+        else:
+            patch.setattr(iox.os, "replace", fail_replace)
+        with pytest.raises(OSError, match=f"injected cache {failure} error"):
+            store.ensure([key])
+
+    assert list(dest.parent.iterdir()) == []
+    assert store.fetched_bytes == 0
+    assert store.ensure([key]) == 1
+    assert dest.read_bytes() == b"ab"
+    assert store.ensure([key]) == 0
+    assert list(dest.parent.iterdir()) == [dest]
+    assert store.fetched_bytes == 2
