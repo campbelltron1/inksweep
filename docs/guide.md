@@ -245,8 +245,9 @@ it, trilinear sampling, truncation. Against VC3D's current release build every v
 Layer order and `--flip-normals`: without flipping, layer index increases along the mesh normal (as
 `vc_render_tifxyz` without `--flip-normals`, the PHerc. 343 render); `--normal-sign flip` stacks along −N (as
 `--flip-normals`). The surface-volume contract wants +d away from the scroll axis, so `--normal-sign auto` measures the
-share of outward normals against the scroll's umbilicus and flips when it is below one half, and refuses meshes whose
-normals point both ways. The decision and the measured share are written to `surface.json`. CT chunks are fetched
+share of outward normals among samples with a radial component and flips when it is below one half. Auto requires
+`--force` or an explicit sign when the share is ambiguous or there are no radial measurements. The decision and the
+measured share are written to `surface.json`. CT chunks are fetched
 once into a disk cache; a missing chunk is never cached as zeros, and a chunk missing where the volume's coarse level
 shows data stops the render.
 

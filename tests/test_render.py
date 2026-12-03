@@ -73,6 +73,16 @@ def test_outward_fraction(tmp_path):
     assert f2 == 0.0
 
 
+def test_outward_fraction_uses_only_radial_votes():
+    pts = np.zeros((1, 5, 3), np.float32)
+    pts[0, :4, 0] = 10
+    nrm = np.array([[[1, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [1, 0, 0]]], np.float32)
+    axis = (np.array([0.0, 100.0]), np.zeros(2), np.zeros(2))
+
+    assert R.outward_fraction(pts, nrm, axis, every=1) == (2 / 3, 3)
+    assert R.outward_fraction(pts, -nrm, axis, every=1) == (1 / 3, 3)
+
+
 def test_absent_chunks_are_not_cached_as_zero(tmp_path):
     vol = make_volume(tmp_path)
     store = R.ChunkStore(str(vol), tmp_path / "c2")
@@ -358,13 +368,19 @@ def test_render_plan_reports_uncached_decoded_bytes(tmp_path, capsys):
 
 @pytest.mark.parametrize("with_axis", [False, True])
 def test_render_reports_outward_share_as_valid_json(tmp_path, capsys, with_axis):
+    import tifffile
+
     from inksweep.cli import main
 
     def reject_nonfinite(value):
         raise ValueError(f"Nonfinite JSON value: {value}")
 
     mesh = make_mesh(tmp_path, rows=5, cols=5, step=4.0)
-    volume = make_volume(tmp_path, shape=(40, 64, 64))
+    # Put the plane at x=30, with normals facing the axis at x=0.
+    x, z = (tifffile.imread(mesh / f"{coord}.tif") for coord in ("x", "z"))
+    tifffile.imwrite(mesh / "x.tif", z)
+    tifffile.imwrite(mesh / "z.tif", x)
+    volume = make_volume(tmp_path, shape=(64, 64, 64))
     output = tmp_path / "surface"
     args = [
         "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
@@ -423,3 +439,38 @@ def test_render_auto_normal_sign_on_sparse_mesh(tmp_path, capsys, rows, axis_x, 
         plan = json.loads(capsys.readouterr().out)
         assert plan["flip_normals"] is flip
         assert plan["outward_share"] == share
+
+
+@pytest.mark.parametrize(("options", "flip"), [
+    ([], None),
+    (["--force"], False),
+    (["--normal-sign", "keep"], False),
+    (["--normal-sign", "flip"], True),
+])
+def test_render_tangent_normals_have_no_radial_sign(tmp_path, capsys, options, flip):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4.0)
+    volume = make_volume(tmp_path, shape=(40, 64, 64))
+    axis = tmp_path / "axis.json"
+    axis.write_text(json.dumps({"control_points": [{"x": 0, "y": 0, "z": z} for z in (0, 40)]}))
+    output = tmp_path / "surface"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(output), "--umbilicus", str(axis), "--voxel-um", "8",
+        "--layers", "1", "--procs", "1", *options,
+    ]
+
+    if flip is None:
+        with pytest.raises(SystemExit, match="no valid normal samples"):
+            main(args)
+        assert not output.exists()
+    else:
+        assert main(args) == 0
+        plan = json.loads(capsys.readouterr().out.splitlines()[0])
+        manifest = json.loads((output / "surface.json").read_text())
+        assert plan["flip_normals"] is flip
+        assert plan["outward_share"] is None
+        assert manifest["outward_share_plus_d"] is None
+        assert manifest["positive_d"] == "unknown (no radial normal samples)"
+        assert manifest["measured_px"] == 0

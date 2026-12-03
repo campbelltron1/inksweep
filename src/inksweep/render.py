@@ -17,8 +17,8 @@ Conventions (those of ``vc_render_tifxyz``):
 
 So without flipping, layer ``i`` lies at depth ``d = i - n // 2`` (+ 0.5 voxel) along ``N``. The surface-volume
 contract needs +d away from the scroll axis: ``--normal-sign auto`` measures, against the scroll's umbilicus, the share
-of pixels whose ``N`` points outward and flips the normals when it is below one half; it refuses meshes whose normals
-point both ways (share between 0.2 and 0.8) or have no valid normal samples unless ``--force``. A forced render
+of directional normals that point outward and flips the normals when it is below one half. It ignores tangent
+normals and refuses meshes with a share between 0.2 and 0.8 or no radial measurements unless ``--force``. A forced render
 with no measurement keeps the original sign. ``keep`` renders like ``vc_render_tifxyz`` without
 ``--flip-normals`` (the PHerc. 343 render), ``flip`` like ``--flip-normals``. The decision and the measured share are
 written to ``surface.json``. (For model-order renders others use ``flip-normals = not left_handed_coordinates``; with the
@@ -123,19 +123,21 @@ def load_umbilicus(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, np.
 
 def outward_fraction(pts: np.ndarray, nrm: np.ndarray, umb: tuple[np.ndarray, np.ndarray, np.ndarray],
                      every: int = 4) -> tuple[float, int]:
-    """Share of valid pixels whose normal points away from the scroll axis (horizontal ``n . r_hat > 0``)."""
+    """Outward share and count among samples with a nonzero radial normal component."""
     zu, xu, yu = umb
     q = pts[::every, ::every].reshape(-1, 3)
     m = nrm[::every, ::every].reshape(-1, 3)
     ok = np.isfinite(q).all(1) & np.isfinite(m).all(1)
     q, m = q[ok], m[ok]
-    if not len(q):
-        return float("nan"), 0
     ux = np.interp(q[:, 2], zu, xu)
     uy = np.interp(q[:, 2], zu, yu)
     r = np.stack([q[:, 0] - ux, q[:, 1] - uy], 1)
     r /= np.linalg.norm(r, axis=1, keepdims=True) + 1e-9
-    return float(((m[:, 0] * r[:, 0] + m[:, 1] * r[:, 1]) > 0).mean()), int(len(q))
+    radial_dot = m[:, 0] * r[:, 0] + m[:, 1] * r[:, 1]
+    directional = radial_dot[np.isfinite(radial_dot) & (radial_dot != 0)]
+    if not directional.size:
+        return float("nan"), 0
+    return float((directional > 0).mean()), directional.size
 
 
 # ----------------------------------------------------------------------------------------------- CT chunks
@@ -617,7 +619,7 @@ def cmd_render(a: argparse.Namespace) -> int:
         axis = load_umbilicus(a.umbilicus)
         fout, npx = outward_fraction(pts, nrm, axis)
         if not npx:
-            # The coarse grid can miss small valid regions. Scan in row batches
+            # The coarse grid can miss regions with directional normals. Scan in row batches
             # to bound the memory used by the dense fallback.
             outward_count = 0
             for start in range(0, H, 64):
@@ -668,7 +670,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     shutil.copytree(a.tifxyz, mesh_out)
     if outward_share is None:
         plus_d = None
-        positive_d = "unknown (no umbilicus given)"
+        positive_d = "unknown (no radial normal samples)" if a.umbilicus else "unknown (no umbilicus given)"
     else:
         plus_d = 1 - outward_share if flip else outward_share
         positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
