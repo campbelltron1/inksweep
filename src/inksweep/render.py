@@ -292,6 +292,18 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     so the copy holds the same bytes as the bucket; compressed ones are re-encoded with the volume's codec.
     """
     store = ChunkStore(volume, cache, level=level)
+    size = int(np.prod(store.chunks))
+    root = Path(cache)
+    cached_chunks = []
+    for p in sorted(root.glob("*/*/*")):
+        parts = p.relative_to(root).parts
+        if not p.is_file() or not all(s.isdigit() for s in parts):     # .absent, level5/, temporary files
+            continue
+        actual_size = p.stat().st_size
+        if actual_size != size:
+            raise ValueError(f"{p}: {actual_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
+        cached_chunks.append((p, tuple(int(s) for s in parts)))
+
     dest = Path(dest)
     arr = dest / str(level)
     arr.mkdir(parents=True, exist_ok=True)
@@ -312,16 +324,9 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         pass
     else:
         iox.write_bytes(arr / ".zattrs", attrs)
-    size = int(np.prod(store.chunks))
-    root = Path(cache)
     linked = copied = encoded = 0
-    for p in sorted(root.glob("*/*/*")):
-        parts = p.relative_to(root).parts
-        if not p.is_file() or not all(s.isdigit() for s in parts):     # .absent, level5/, temporary files
-            continue
-        if p.stat().st_size != size:
-            raise ValueError(f"{p}: {p.stat().st_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
-        target = arr / store.key(tuple(int(s) for s in parts))
+    for p, key in cached_chunks:
+        target = arr / store.key(key)
         if store.codec is not None:
             iox.write_bytes(target, bytes(store.codec.encode(np.fromfile(p, np.uint8))))
             encoded += 1

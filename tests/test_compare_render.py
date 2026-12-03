@@ -265,3 +265,33 @@ def test_export_metadata_write_failure_preserves_previous_file(tmp_path, monkeyp
     assert not list(dest.rglob("*.part*"))
     R.export_level(str(src), cache, dest)
     assert json.loads(target.read_bytes()) == updated
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_export_validates_all_chunk_sizes_before_publication(tmp_path, existing):
+    vol = np.arange(4, dtype=np.uint8).reshape(1, 1, 4)
+    src = raw_volume(tmp_path, vol, chunks=(1, 1, 2))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    first, second = (0, 0, 0), (0, 0, 1)
+    store.ensure([first, second])
+    dest = tmp_path / "export.zarr"
+    if existing:
+        R.export_level(str(src), store.cache, dest, copy=True)
+
+    def snapshot():
+        return {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+    previous = snapshot()
+    (src / "0" / ".zattrs").write_text('{"updated": true}')
+    store.path(first).write_bytes(b"xy")
+    store.path(second).write_bytes(b"z")
+    with pytest.raises(ValueError, match="another volume's cache"):
+        R.export_level(str(src), store.cache, dest, copy=True)
+
+    assert snapshot() == previous
+    assert dest.exists() == existing
+
+    store.path(second).write_bytes(b"zz")
+    out = R.export_level(str(src), store.cache, dest, copy=True)
+    assert out["chunks"] == out["copied"] == 2
+    assert iox.open_surface(dest).read().tobytes() == b"xyzz"
