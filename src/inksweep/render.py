@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import sys
@@ -617,6 +618,14 @@ def add_render_args(p: argparse.ArgumentParser) -> None:
 
 
 def cmd_render(a: argparse.Namespace) -> int:
+    if a.layers < 1:
+        raise SystemExit("--layers must be at least 1")
+    if not math.isfinite(a.step):
+        raise SystemExit("--step must be finite")
+    for option, value in (("--render-scale", a.render_scale), ("--voxel-um", a.voxel_um)):
+        if not math.isfinite(value) or value <= 0:
+            raise SystemExit(f"{option} must be finite and positive")
+
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
     n = vertex_normals(p)

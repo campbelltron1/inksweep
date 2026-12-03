@@ -545,3 +545,27 @@ def test_render_reports_tied_normal_directions(tmp_path, capsys, options, flip):
     assert manifest["measured_px"] == 4
     assert manifest["outward_share_plus_d"] == 0.5
     assert manifest["positive_d"] == "mixed (equal inward and outward shares)"
+
+
+@pytest.mark.parametrize("option, value", [
+    ("--layers", "0"),
+    ("--layers", "-1"),
+    ("--step", "nan"),
+    ("--step", "inf"),
+    ("--render-scale", "0"),
+    ("--render-scale", "nan"),
+    ("--voxel-um", "0"),
+    ("--voxel-um", "inf"),
+])
+def test_render_rejects_invalid_geometry_options_before_io(tmp_path, option, value):
+    from inksweep.cli import main
+
+    cache = tmp_path / "cache"
+    output = tmp_path / "out"
+    with pytest.raises(SystemExit, match=option):
+        main([
+            "render", str(tmp_path / "missing-mesh"), "--volume", str(tmp_path / "missing-volume"),
+            "--cache", str(cache), "--out", str(output), "--voxel-um", "8", option, value,
+        ])
+    assert not cache.exists()
+    assert not output.exists()
