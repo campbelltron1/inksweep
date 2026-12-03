@@ -302,6 +302,12 @@ def _existing_output_directory(path: Path) -> bool:
     try:
         mode = path.lstat().st_mode
     except FileNotFoundError:
+        # mkdir can create missing ancestors, but cannot replace a dangling symlink.
+        for parent in path.absolute().parents:
+            if parent.is_dir():
+                break
+            if parent.is_symlink():
+                raise ValueError(f"benchmark output parent must resolve to a directory: {parent}")
         return False
     if not stat.S_ISDIR(mode):
         raise ValueError(f"benchmark output must be a directory or absent: {path}")

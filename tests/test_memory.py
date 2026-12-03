@@ -469,6 +469,55 @@ def test_bench_rejects_invalid_output_before_replacing_maps(monkeypatch, tmp_pat
     assert old_map.read_bytes() == b"previous map"
 
 
+@pytest.mark.parametrize("parent_kind", ["dangling", "relative dangling", "directory link", "missing"])
+def test_bench_checks_output_parent_before_replacing_maps(monkeypatch, tmp_path, parent_kind):
+    first = tmp_path / "first"
+    first.mkdir()
+    old_map = first / "previous.tiff"
+    old_map.write_bytes(b"previous map")
+    parent = tmp_path / "parent"
+    target = tmp_path / "target"
+    if parent_kind == "directory link":
+        target.mkdir()
+        parent.symlink_to(target, target_is_directory=True)
+    elif parent_kind == "dangling":
+        parent.symlink_to(target, target_is_directory=True)
+    elif parent_kind == "relative dangling":
+        parent.symlink_to("target/missing", target_is_directory=True)
+
+    opened = []
+
+    def open_surface(*args, **kwargs):
+        opened.append(True)
+        return SimpleNamespace(name="fixture", shape=(1, 1, 1))
+
+    def sweep(surface, out, cfg, *, device, profile):
+        out.mkdir(parents=True)
+        (out / "map.tiff").write_bytes(b"map")
+        return SimpleNamespace(device=device, load_seconds=0.0)
+
+    monkeypatch.setattr(B.iox, "open_surface", open_surface)
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({}, None))
+    monkeypatch.setattr(B, "Sweep", sweep)
+    configs = [dict(mode="exact", label="first"), dict(mode="fast", label="parent/nested/child")]
+
+    def run():
+        return B.bench("fixture.tiff", ["fake"], [0], configs, tmp_path,
+                       ckpt_dir=tmp_path, download=False, device="cpu")
+
+    if "dangling" in parent_kind:
+        with pytest.raises(ValueError, match="benchmark output parent must resolve to a directory"):
+            run()
+        assert not opened
+        assert old_map.read_bytes() == b"previous map"
+        assert parent.is_symlink()
+    else:
+        assert len(run()["configs"]) == 2
+        assert (first / "map.tiff").read_bytes() == b"map"
+        assert (parent / "nested/child/map.tiff").read_bytes() == b"map"
+
+
 def test_bench_accepts_distinct_existing_output_directories(monkeypatch, tmp_path):
     first = tmp_path / "first"
     first.mkdir()
