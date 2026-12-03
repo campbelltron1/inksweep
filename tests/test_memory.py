@@ -426,3 +426,24 @@ def test_bench_rejects_duplicate_readers_before_opening_surface(monkeypatch, tmp
                       "--configs", "exact", "--device", "cpu", "--depths", "0"])
     assert marker.read_bytes() == b"previous map"
     assert not (tmp_path / "bench.json").exists()
+
+
+def test_bench_rejects_unknown_reader_before_opening_surface(monkeypatch, tmp_path):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("opened surface with an unknown reader")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    with pytest.raises(KeyError, match="unknown reader 'misspelled'"):
+        B.bench("synthetic", ["misspelled"], [0], [{"mode": "exact"}],
+                str(tmp_path / "bench"), ckpt_dir=str(tmp_path), download=False)
+    assert not (tmp_path / "bench").exists()
+
+
+def test_bench_resolves_plugin_reader(monkeypatch, tmp_path):
+    plugin = tmp_path / "reader.py"
+    plugin.write_text("from test_memory import fake_spec\nREADER = fake_spec('local')\n")
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs: surface())
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda specs, *_: ({s.name: None for s in specs}, {}))
+    report = B.bench("synthetic", ["local"], [0], [{"mode": "exact"}], str(tmp_path / "bench"),
+                     ckpt_dir=str(tmp_path), download=False, device="cpu", plugins=[str(plugin)])
+    assert report["configs"][0]["readers"]["local"]["maps"] == 1

@@ -212,6 +212,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
+    specs = make_specs(readers, plugins)
     try:
         surface = crop_surface(iox.open_surface(surface_path, voxel_size_um=voxel_um), rows, cols)
     except (MemoryError, RuntimeError) as exc:
@@ -221,7 +222,6 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
                       error=f"out of memory preparing the surface volume: {_first_line(exc)}")
         return report
     report.update(surface=surface.name, shape=list(surface.shape))
-    specs = make_specs(readers, plugins)
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
     for conf, config_dir in zip(configs, config_dirs):
         report["configs"].append(bench_config(surface, specs, paths, conf, config_dir, depths=depths,
