@@ -131,7 +131,7 @@ class MapRecord:
 
 # ----------------------------------------------------------------------------------------------- profiling
 class StageTimer:
-    """Wall time per stage of a map, with a CUDA synchronisation at every stage boundary.
+    """Wall time per stage of a map, with CUDA or MPS synchronisation at stage boundaries on those devices.
 
     Stages: ``read`` (the depth window: gather or resampling, and the tiles taken from it), ``schedule`` (tile grid,
     empty and needed tiles), ``normalise`` (the reader's preprocess), ``forward`` (network and postprocess), ``blend``

@@ -176,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "recorded per reader)")
     b.add_argument("--profile", action="store_true",
                    help="split each map's time into read, schedule, normalise, forward, blend and storage "
-                        "(CUDA-synchronised timers; slower, so off by default)")
+                        "(synchronises CUDA and MPS work; off by default)")
     f = sub.add_parser("fetch", help="download and verify checkpoints")
     f.add_argument("--readers", default="dnative,hecate,ink9_s42,ink9_s43")
     f.add_argument("--ckpt-dir", default="checkpoints")

@@ -91,6 +91,7 @@ def test_bench_profile_table(tmp_path):
     assert p["maps"] == 2 and p["calls_per_map"]["forward"] > 0
     md = B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0, 1, 2], configs=[entry]))
     assert "stage split per map" in md and "ms/forward" in md and md.count("| exact | fake |") == 2
+    assert "run without --profile to measure throughput" in md
     plain = B.bench_config(surface(), [spec_for(Counting())], {"fake": None}, dict(mode="exact"), tmp_path / "c",
                            depths=[0], device="cpu")
     assert "profile" not in plain["readers"]["fake"]

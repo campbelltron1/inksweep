@@ -78,7 +78,11 @@ def test_per_reader_summary_takes_the_largest_peak():
     assert s["c"]["maps"] == 1 and s["c"]["gpu_peak_allocated_mb"] is None
 
 
-def test_bench_records_out_of_memory_and_goes_on(tmp_path):
+def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path):
+    cache_clears = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: cache_clears.append("cuda"))
+
     def boom(paths, device):
         raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB (test)")
 
@@ -86,6 +90,7 @@ def test_bench_records_out_of_memory_and_goes_on(tmp_path):
     entry = B.bench_config(surface(), [bad, good], {"good": None, "bad": None}, dict(mode="exact", label="exact"),
                            tmp_path / "b", depths=[0, 1], device="cpu")
     assert entry["readers"]["bad"]["oom"] is True and "out of memory" in entry["readers"]["bad"]["error"]
+    assert cache_clears == []
     g = entry["readers"]["good"]
     assert g["maps"] == 2 and g["tiles_per_s"] > 0 and g["gpu_peak_reserved_mb"] is None
     md = B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0, 1], configs=[entry], max_gpu_mem_gb=22))

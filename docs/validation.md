@@ -56,8 +56,8 @@ with `--gpus` added and its own `--out`.
 **Where the time goes.** `inksweep bench --profile` splits every map's time into `read` (the depth window: gather or
 resampling, and the tiles cut from it), `schedule` (tile grid, empty and needed tiles), `normalise` (the reader's
 preprocessing), `forward` (network and postprocessing), `blend` (tile weighting and accumulation, the division, the
-phase merge) and `storage` (copy to the host, calibration, writing), with a CUDA synchronisation at every stage
-boundary. Profiling is off by default; without it the timers are no-ops and the sweep runs the same kernels in the same
+phase merge) and `storage` (copy to the host, calibration, writing), with CUDA or MPS synchronisation at every stage
+boundary on those devices. Profiling is off by default; without it the timers are no-ops and the sweep runs the same kernels in the same
 order. In fast mode Hecate takes 1141 s of the 1828 s sweep (512 tiles/s, against about 1210 for the two `ink_9um`
 checkpoints and 540 for dnative). Shares of each map's time on the 2048 × 2048 crop (`node/run_inksweep_bench.sh`,
 steps 3 and 4):

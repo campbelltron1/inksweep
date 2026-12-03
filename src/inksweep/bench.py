@@ -11,8 +11,8 @@ from the driver; ``gpu_peak_allocated_mb``, what tensors used), the surface volu
 such and the benchmark goes on.
 
 With ``profile`` each map's time is split into the stages of :class:`inksweep.sweep.StageTimer` (read, schedule,
-normalise, forward, blend, storage), timed with a CUDA synchronisation at every stage boundary. Off by default: the
-synchronisations cost throughput, so profiled runs give the split, and unprofiled runs the speed.
+normalise, forward, blend, storage), with CUDA or MPS synchronisation at every stage boundary on those devices.
+Profiling is off by default. Run without profiling to measure throughput.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from . import io as iox
 from .compare import REFERENCE_KEYS
 from .readers.spec import ReaderSpec
 from .runner import PEAK_KEYS, make_specs, resolve_checkpoints
-from .sweep import MapRecord, StageTimer, Sweep, SweepConfig
+from .sweep import MapRecord, StageTimer, Sweep, SweepConfig, empty_cache
 
 
 def crop_surface(surface: iox.SurfaceVolume, rows: Optional[tuple[int, int]],
@@ -62,13 +62,6 @@ def is_out_of_memory(exc: BaseException) -> bool:
 def _first_line(exc: BaseException, limit: int = 200) -> str:
     text = str(exc).strip().splitlines()
     return (text[0] if text else type(exc).__name__)[:limit]
-
-
-def _free_cuda() -> None:
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-        torch.mps.empty_cache()
 
 
 def summarise_reader(recs: Sequence[MapRecord], load_s: float) -> dict:
@@ -126,15 +119,17 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
         shutil.rmtree(out)
     t0 = time.time()
     entry: dict = dict(label=label, config=conf, readers={})
+    cache_device = torch.device(device)
     try:
-        sweep = Sweep(surface, out, cfg, device=device, profile=profile)
+        sweep = Sweep(surface, out, cfg, device=cache_device, profile=profile)
     except Exception as exc:
         if not is_out_of_memory(exc):
             raise
-        _free_cuda()
+        empty_cache(cache_device)
         entry.update(error=f"out of memory loading the surface volume: {_first_line(exc)}",
                      wall_s=round(time.time() - t0, 2))
         return entry
+    cache_device = sweep.device
     entry["volume_to_gpu_s"] = round(sweep.load_seconds, 3)
     for spec in specs:
         tl = time.time()
@@ -152,10 +147,10 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
         finally:
             module = None
             sweep._graphs.clear()
-            _free_cuda()
+            empty_cache(cache_device)
     entry["wall_s"] = round(time.time() - t0, 2)
     del sweep
-    _free_cuda()
+    empty_cache(cache_device)
     return entry
 
 
@@ -236,8 +231,7 @@ def profile_markdown(report: dict) -> str:
     if not rows:
         return ""
     stages = StageTimer.STAGES
-    lines = ["stage split per map, steady maps (CUDA-synchronised timers: compare shares, not throughput, with an "
-             "unprofiled run)", "",
+    lines = ["stage split per map, steady maps (run without --profile to measure throughput)", "",
              "| config | reader | s/map | " + " | ".join(stages) + " | other | forward calls/map | ms/forward | "
              "tiles/s (profiled) |",
              "|" + "---|" * (len(stages) + 7)]
