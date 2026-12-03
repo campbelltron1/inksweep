@@ -105,6 +105,29 @@ def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path):
         assert ("capped at 22 GiB" in md) == bool(metadata.get("max_gpu_mem_gb"))
 
 
+def test_bench_keeps_completed_maps_after_later_oom(monkeypatch, tmp_path):
+    run_map = S.Sweep.run_map
+
+    def fail_later(self, spec, module, depth, orientation):
+        if depth == 1:
+            raise RuntimeError("out of memory (test)")
+        return run_map(self, spec, module, depth, orientation)
+
+    monkeypatch.setattr(S.Sweep, "run_map", fail_later)
+    spec = fake_spec()
+    entry = B.bench_config(surface(), [spec], {spec.name: None}, dict(mode="exact"),
+                           tmp_path / "b", depths=[0, 1, 100], device="cpu", profile=True)
+    row = entry["readers"][spec.name]
+    assert row["maps"] == 1
+    assert row["oom"] is True and row["error"] == "out of memory (test)"
+    assert row["first_map_s"] == row["seconds_per_map"] > 0
+    assert row["tiles_per_map"] == 24
+    assert row["profile"]["maps"] == 1
+    md = B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0, 1, 100], configs=[entry]))
+    assert "| exact | fake (out of memory after 1 map) |" in md
+    assert "stage split per map" in md
+
+
 @pytest.mark.parametrize("failure", ["surface", "reader", "mixed", "skipped"])
 def test_bench_cli_requires_a_recorded_map(monkeypatch, tmp_path, failure):
     def oom(*args, **kwargs):

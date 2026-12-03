@@ -134,20 +134,27 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
     for spec in specs:
         tl = time.time()
         module = None
+        recs: list[MapRecord] = []
+        load_s = None
+        error = None
         try:
             module = sweep.prepare_module(spec, spec.load(paths[spec.name], sweep.device))
             load_s = time.time() - tl
-            recs = [r for r in sweep.run_reader(spec, paths[spec.name], module=module) if not r.skipped]
-            entry["readers"][spec.name] = summarise_reader(recs, load_s)
+            sweep.run_reader(spec, paths[spec.name], module=module, on_map=recs.append)
         except Exception as exc:
             if not is_out_of_memory(exc):
                 raise
-            entry["readers"][spec.name] = dict(oom=True, error=_first_line(exc), load_s=round(time.time() - tl, 2),
-                                               maps=0)
+            error = _first_line(exc)
+            if load_s is None:
+                load_s = time.time() - tl
         finally:
             module = None
             sweep._graphs.clear()
             empty_cache(cache_device)
+        row = summarise_reader(recs, load_s)
+        if error is not None:
+            row.update(oom=True, error=error)
+        entry["readers"][spec.name] = row
     entry["wall_s"] = round(time.time() - t0, 2)
     del sweep
     empty_cache(cache_device)
@@ -184,7 +191,7 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
                     report["reference"][spec.name] = dict(seconds_per_map=per_map, jobs=len(vals))
                     for entry in report["configs"]:
                         r = entry["readers"].get(spec.name)
-                        if r and r.get("seconds_per_map"):
+                        if r and not r.get("oom") and r.get("seconds_per_map"):
                             r["speedup_vs_reference"] = round(per_map / r["seconds_per_map"], 2)
     return report
 
@@ -210,10 +217,13 @@ def markdown(report: dict) -> str:
         for name, r in entry["readers"].items():
             spm = r.get("seconds_per_map")
             tps = r.get("tiles_per_s")
-            if r.get("oom"):
+            if r.get("oom") and not r.get("maps"):
                 lines.append(f"| {entry['label']} | {name} | out of memory | - | - | - | {r['load_s']:.1f} | "
                              "- | - |")
             elif spm is not None and tps is not None:
+                if r.get("oom"):
+                    count = r["maps"]
+                    name += f" (out of memory after {count} {'map' if count == 1 else 'maps'})"
                 lines.append(f"| {entry['label']} | {name} | {spm:.2f} | {r.get('tiles_per_map') or 0:.0f} | "
                              f"{tps:.0f} | {r.get('first_map_s') or 0:.2f} | {r['load_s']:.1f} | "
                              f"{_gib(r.get('gpu_peak_reserved_mb'))} | {r.get('speedup_vs_reference', '-')} |")

@@ -673,8 +673,9 @@ class Sweep:
     def run_reader(self, spec: ReaderSpec, checkpoint_paths: Any,
                    depths: Optional[Sequence[int]] = None,
                    orientations: Optional[Sequence[str]] = None,
-                   module: Optional[torch.nn.Module] = None) -> list[MapRecord]:
-        """Every (orientation, depth) map of one reader that is not done yet."""
+                   module: Optional[torch.nn.Module] = None, *,
+                   on_map: Optional[Callable[[MapRecord], None]] = None) -> list[MapRecord]:
+        """Run pending maps and notify on_map as each map completes."""
         depths = centre_out(depths if depths is not None else self.cfg.depths)
         orientations = list(orientations or self.cfg.orientations)
         todo = [(o, d) for o in orientations for d in depths
@@ -700,6 +701,8 @@ class Sweep:
                 LOG.info("%s %s %s: %d tiles in %.1fs (%.0f tiles/s)", spec.name, rec.side, depth_tag(d),
                          rec.tiles, rec.seconds, rec.tiles / max(rec.seconds, 1e-9))
                 records.append(rec)
+                if on_map is not None:
+                    on_map(rec)
         self._graphs.clear()
         return records
 
