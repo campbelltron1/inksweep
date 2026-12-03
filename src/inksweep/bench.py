@@ -132,15 +132,11 @@ def _validate_phases(phases: Sequence[tuple[int, int]]) -> None:
             raise ValueError(f"benchmark phase {phase!r} must contain two nonnegative integers")
 
 
-def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
-                 out: str | Path, *, depths: Sequence[int], orientations: Sequence[str] = ("reverse",),
-                 phases: Sequence[tuple[int, int]] = ((0, 0),), device: str = "cuda",
-                 max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
-    """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
+def _benchmark_sweep_config(conf: dict, depths: Sequence[int], orientations: Sequence[str],
+                            phases: Sequence[tuple[int, int]], max_gpu_mem_gb: Optional[float]) -> SweepConfig:
     if len(depths) == 0:
         raise ValueError("a benchmark requires at least one depth")
     _validate_phases(phases)
-    label = conf.get("label") or conf["mode"]
     merge = "none" if len(phases) == 1 else "mean"
     cfg = SweepConfig(depths=list(depths), orientations=tuple(orientations), reading="reverse",
                       phases=tuple(tuple(p) for p in phases), phase_merge=merge, mode=conf["mode"],
@@ -152,7 +148,21 @@ def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths:
         raise ValueError("a benchmark requires at least one orientation")
     if len(set(cfg.orientations)) != len(cfg.orientations):
         raise ValueError("duplicate benchmark orientations would overwrite maps")
-    out = Path(out)
+    return cfg
+
+
+def bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
+                 out: str | Path, *, depths: Sequence[int], orientations: Sequence[str] = ("reverse",),
+                 phases: Sequence[tuple[int, int]] = ((0, 0),), device: str = "cuda",
+                 max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
+    """One configuration (``conf``: mode, precision, batch, compile, cuda_graphs, label) over every reader."""
+    cfg = _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb)
+    return _run_bench_config(surface, specs, paths, conf, Path(out), cfg, device, profile)
+
+
+def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
+                      out: Path, cfg: SweepConfig, device: str, profile: bool) -> dict:
+    label = conf.get("label") or conf["mode"]
     if out.exists():                       # a benchmark always computes: no resume markers from earlier runs
         shutil.rmtree(out)
     t0 = time.time()
@@ -221,9 +231,9 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
             raise ValueError(f"duplicate benchmark output directory: {config_dir}")
         config_dirs.append(config_dir)
 
-    if len(depths) == 0:
-        raise ValueError("a benchmark requires at least one depth")
-    _validate_phases(phases)
+    sweep_configs = [
+        _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb) for conf in configs
+    ]
     ref = reference_seconds(reference_tsv) if reference_tsv else None
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
@@ -238,10 +248,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         return report
     report.update(surface=surface.name, shape=list(surface.shape))
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
-    for conf, config_dir in zip(configs, config_dirs):
-        report["configs"].append(bench_config(surface, specs, paths, conf, config_dir, depths=depths,
-                                              orientations=orientations, phases=phases, device=device,
-                                              max_gpu_mem_gb=max_gpu_mem_gb, profile=profile))
+    for conf, config_dir, cfg in zip(configs, config_dirs, sweep_configs):
+        report["configs"].append(_run_bench_config(surface, specs, paths, conf, config_dir, cfg, device, profile))
     if ref is not None:
         requested_depths = centre_out(depths)
         expected_maps = len(requested_depths) * len(orientations)

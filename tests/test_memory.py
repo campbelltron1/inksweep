@@ -498,3 +498,23 @@ def test_bench_rejects_empty_depths_before_preparation(monkeypatch, tmp_path, en
                                marker.parent, depths=[], device="cpu")
     finally:
         assert marker.read_bytes() == b"previous map"
+
+
+@pytest.mark.parametrize(("config", "message"), [
+    ({"mode": "invalid"}, "mode must be exact or fast"),
+    ({"mode": "fast", "precision": "invalid"}, "precision must be"),
+])
+def test_bench_validates_all_configs_before_opening_surface(monkeypatch, tmp_path, config, message):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("opened the surface before validating every configuration")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    marker = tmp_path / "exact" / "previous.tiff"
+    marker.parent.mkdir()
+    marker.write_bytes(b"previous map")
+
+    with pytest.raises(ValueError, match=message):
+        B.bench("synthetic", ["hecate"], [0], [{"mode": "exact"}, config],
+                str(tmp_path), ckpt_dir=str(tmp_path), device="cpu", download=False)
+
+    assert marker.read_bytes() == b"previous map"
