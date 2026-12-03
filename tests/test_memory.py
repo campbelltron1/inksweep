@@ -602,7 +602,11 @@ def test_bench_rejects_negative_batch_before_preparation(monkeypatch, tmp_path, 
 
 
 @pytest.mark.parametrize("parallel", [False, True])
-def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel):
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")),
+])
+def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel, device):
     from queue import Queue
 
     from inksweep import runner
@@ -611,29 +615,32 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel):
     cfg = S.SweepConfig(depths=[0, 1], orientations=("reverse",))
     monkeypatch.setattr(runner.iox, "open_surface", lambda *args, **kwargs: surface())
     monkeypatch.setattr(runner, "make_specs", lambda *args: [spec])
-    monkeypatch.setattr(runner, "resolve_checkpoints", lambda *args: ({"fake": None}, {"fake": []}))
+    checkpoint = tmp_path / "weights.txt"
+    checkpoint.write_text("weights A")
     monkeypatch.setattr(runner, "software", lambda: {})
 
-    def run_worker(factory, surface_args, out, cfg, checkpoints, devices, phase_mask):
+    def run_worker(factory, surface_args, out, cfg, checkpoints, devices, phase_mask, **kwargs):
         jobs, results = Queue(), Queue()
         for job in S.plan_jobs([spec], cfg):
             jobs.put(job)
         jobs.put(None)
-        S._worker(0, devices[0], surface_args, out, cfg, factory, checkpoints, jobs, results, phase_mask)
+        S._worker(0, devices[0], surface_args, out, cfg, factory, checkpoints, jobs, results, phase_mask, **kwargs)
         records = []
         while not results.empty():
             kind, payload = results.get()
-            assert kind != "error", payload
+            if kind == "error":
+                raise RuntimeError(payload)
             if kind == "ok":
                 records.append(payload)
         return records
 
-    devices = ["cpu", "cpu"] if parallel else ["cpu"]
+    devices = [device, device] if parallel else [device]
     if parallel:
         monkeypatch.setattr(runner, "run_parallel", run_worker)
 
     def run():
-        return runner.run("synthetic", str(tmp_path), ["fake"], cfg, devices=devices)
+        return runner.run("synthetic", str(tmp_path), ["fake"], cfg, devices=devices,
+                          explicit_checkpoints={"fake": [str(checkpoint)]})
 
     fresh = run()
     assert fresh["timings"]["per_reader"]["fake"]["maps"] == 2
@@ -654,6 +661,28 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel):
     assert [record["depth"] for record in stored["maps"] if record.get("resumed")] == [0]
     assert partial["timings"]["per_reader"]["fake"]["maps"] == 1
     assert all((tmp_path / record["files"]["map"]).is_file() for record in stored["maps"])
+    assert retained.read_bytes() == saved
+
+    moved = checkpoint.with_name("same-weights.txt")
+    checkpoint.rename(moved)
+    checkpoint = moved
+    assert all(record["resumed"] for record in run()["maps"])
+
+    marker = sweep.done_path(spec, "reading", 0)
+    marker_data = json.loads(marker.read_text())
+    marker_data.pop("checkpoint_hashes", None)
+    marker.write_text(json.dumps(marker_data))
+    upgraded = run()
+    assert upgraded["timings"]["per_reader"]["fake"]["maps"] == 1
+    saved_marker = marker.read_bytes()
+
+    manifest = tmp_path / "ink.json"
+    manifest.unlink()
+    checkpoint.write_text("weights B")
+    with pytest.raises(RuntimeError, match="made with different checkpoints"):
+        run()
+    assert not manifest.exists()
+    assert marker.read_bytes() == saved_marker
     assert retained.read_bytes() == saved
 
 

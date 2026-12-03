@@ -312,11 +312,13 @@ class Sweep:
 
     def __init__(self, surface: iox.SurfaceVolume, out_dir: str | os.PathLike, cfg: SweepConfig,
                  device: str | torch.device = "cuda", phase_mask: Optional[np.ndarray] = None,
-                 profile: bool = False) -> None:
+                 profile: bool = False, *,
+                 checkpoint_hashes: Optional[dict[str, list[str]]] = None) -> None:
         cfg.validate()
         if surface.voxel_size_um is None:
             raise ValueError("the surface volume's voxel size is unknown: pass --voxel-um or a surface.json")
         self.cfg = cfg
+        self._checkpoint_hashes = checkpoint_hashes or {}
         self.out = Path(out_dir)
         self.surface = surface
         self.device = torch.device(device)
@@ -401,6 +403,14 @@ class Sweep:
                 return None  # a legacy select marker cannot verify the mask
             if phase_mask_digest != self._phase_mask_digest:
                 raise RuntimeError(f"{p}: made with a different phase selection mask; "
+                                   "use a new output folder or delete the reader's maps")
+        checkpoint_hashes = self._checkpoint_hashes.get(spec.name)
+        if checkpoint_hashes is not None:
+            recorded_hashes = rec.get("checkpoint_hashes")
+            if recorded_hashes is None:
+                return None  # a legacy marker cannot verify the checkpoint files
+            if recorded_hashes != checkpoint_hashes:
+                raise RuntimeError(f"{p}: made with different checkpoints; "
                                    "use a new output folder or delete the reader's maps")
         expected = [self.map_path(spec, side, d)]
         if cfg.keep_raw:
@@ -710,10 +720,10 @@ class Sweep:
                         files=files, phases=phase_recs, digest=cfg.digest(spec),
                         gpu_peak_allocated_mb=peak_allocated, gpu_peak_reserved_mb=peak_reserved,
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
-        iox.write_json(self.done_path(spec, side, d), asdict(rec) | dict(batch=bs, amp=str(amp),
-                                                                       device=str(self.device),
-                                                                       surface_digest=self._surface_digest,
-                                                                       phase_mask_digest=self._phase_mask_digest))
+        marker = asdict(rec) | dict(batch=bs, amp=str(amp), device=str(self.device),
+                                    surface_digest=self._surface_digest, phase_mask_digest=self._phase_mask_digest,
+                                    checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
+        iox.write_json(self.done_path(spec, side, d), marker)
         return rec
 
     def prepare_module(self, spec: ReaderSpec, module: torch.nn.Module) -> torch.nn.Module:
@@ -792,13 +802,15 @@ def plan_jobs(specs: Sequence[ReaderSpec], cfg: SweepConfig) -> list[Job]:
 
 
 def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: SweepConfig, specs_factory: Callable,
-            checkpoints: dict, jobs: "Any", results: "Any", phase_mask: Optional[np.ndarray]) -> None:
+            checkpoints: dict, jobs: "Any", results: "Any", phase_mask: Optional[np.ndarray],
+            checkpoint_hashes: Optional[dict[str, list[str]]] = None) -> None:
     """One GPU: pull jobs, keep the current reader loaded, push records (or errors)."""
     logging.basicConfig(level=logging.INFO, format=f"[gpu{rank}] %(asctime)s %(message)s")
     try:
         specs = {s.name: s for s in specs_factory()}
         surface = iox.open_surface(**surface_args)
-        sweep = Sweep(surface, out_dir, cfg, device=device, phase_mask=phase_mask)
+        sweep = Sweep(surface, out_dir, cfg, device=device, phase_mask=phase_mask,
+                      checkpoint_hashes=checkpoint_hashes)
         current, module = None, None
         while True:
             job = jobs.get()
@@ -826,7 +838,8 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
 
 def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args: dict, out_dir: str,
                  cfg: SweepConfig, checkpoints: dict, devices: Sequence[str],
-                 phase_mask: Optional[np.ndarray] = None) -> list[dict]:
+                 phase_mask: Optional[np.ndarray] = None, *,
+                 checkpoint_hashes: Optional[dict[str, list[str]]] = None) -> list[dict]:
     """Run the sweep over several GPUs (one process each, a shared job queue). Returns the map records."""
     import multiprocessing as mp
 
@@ -837,7 +850,7 @@ def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args
     for _ in devices:
         jobs.put(None)
     procs = [ctx.Process(target=_worker, args=(i, dev, surface_args, out_dir, cfg, specs_factory, checkpoints, jobs,
-                                               results, phase_mask)) for i, dev in enumerate(devices)]
+                                               results, phase_mask, checkpoint_hashes)) for i, dev in enumerate(devices)]
     for p in procs:
         p.start()
     records, finished, errors = [], 0, []
