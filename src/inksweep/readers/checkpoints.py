@@ -211,7 +211,8 @@ def _download(
                             read_size = min(read_size, response_limit - received + 1)
                         read_error = None
                         try:
-                            chunk = resp.read(read_size)
+                            # Save available bytes before the next socket read can time out.
+                            chunk = resp.read1(read_size)
                         except IncompleteRead as exc:
                             # The chunk decoder can return bytes already read with the error.
                             chunk = exc.partial

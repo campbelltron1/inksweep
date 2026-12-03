@@ -1,12 +1,60 @@
 from hashlib import sha256
 from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from threading import Event, Thread
 from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
 
 from inksweep.readers import checkpoints
+
+
+@pytest.mark.parametrize("prefix", [b"", b"pre"])
+def test_fetch_resumes_after_socket_timeout(tmp_path, monkeypatch, prefix):
+    content = b"prefixsuffix"
+    requests = []
+    release = Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requested = self.headers.get("Range")
+            requests.append(requested)
+            offset = int(requested[6:-1]) if requested else 0
+            body = content[offset:]
+            self.send_response(206 if requested else 200)
+            self.send_header("Content-Length", str(len(body)))
+            if requested:
+                self.send_header("Content-Range", f"bytes {offset}-11/12")
+            self.end_headers()
+            if len(requests) == 1:
+                self.wfile.write(content[offset:6])
+                self.wfile.flush()
+                release.wait(timeout=5)
+            else:
+                self.wfile.write(body)
+
+    part = tmp_path / "model.ckpt.part"
+    if prefix:
+        part.write_bytes(prefix)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            assert checkpoints._download(
+                f"http://127.0.0.1:{server.server_port}/model.ckpt",
+                part, timeout=0.5, expected_size=len(content),
+                expected_sha256=sha256(content).hexdigest(),
+            ) is None
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join()
+
+    assert part.read_bytes() == content
+    assert requests == ["bytes=3-" if prefix else None, "bytes=6-"]
 
 
 @pytest.mark.parametrize(
@@ -27,7 +75,7 @@ def test_fetch_resumes_interrupted_chunked_response(
         part.write_bytes(prefix)
 
     class InterruptedResponse(BytesIO):
-        def read(self, size):
+        def read1(self, size):
             raise IncompleteRead(interrupted_body)
 
     first = InterruptedResponse()
@@ -70,7 +118,7 @@ def test_fetch_checks_digest_after_complete_interrupted_response(
         (tmp_path / "model.ckpt.part").write_bytes(prefix)
 
     class InterruptedResponse(BytesIO):
-        def read(self, size):
+        def read1(self, size):
             raise IncompleteRead(interrupted_body)
 
     first = InterruptedResponse()
@@ -205,9 +253,9 @@ def test_fetch_rejects_invalid_range_before_appending(tmp_path, monkeypatch, con
     attempted_reads = []
 
     class InvalidResponse(BytesIO):
-        def read(self, size=-1):
+        def read1(self, size=-1):
             attempted_reads.append(size)
-            return super().read(size)
+            return super().read1(size)
 
     wrong = InvalidResponse(content[3:])
     wrong.status = 206
@@ -303,7 +351,7 @@ def test_fetch_retries_oversized_full_response(tmp_path, monkeypatch, prefix, ov
     first = BytesIO(content + b"extra")
     first.status = 200
     first.headers = {"Content-Length": str(len(content) + 5)} if oversize == "declared" else {}
-    first.read = Mock(wraps=first.read)
+    first.read1 = Mock(wraps=first.read1)
     second = BytesIO(content)
     second.status = 200
     second.headers = {"Content-Length": str(len(content))}
@@ -326,9 +374,9 @@ def test_fetch_retries_oversized_full_response(tmp_path, monkeypatch, prefix, ov
         initial_range, retry_range
     ]
     if oversize == "declared":
-        first.read.assert_not_called()
+        first.read1.assert_not_called()
     else:
-        assert [call.args[0] for call in first.read.call_args_list] == [1 << 22, 7]
+        assert [call.args[0] for call in first.read1.call_args_list] == [1 << 22, 7]
     backoff.assert_called_once_with(5)
     assert not part.exists()
     assert not (tmp_path / "model.ckpt.bad").exists()
