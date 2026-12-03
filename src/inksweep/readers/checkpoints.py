@@ -147,7 +147,9 @@ def local_path(key: str, cache_dir: str | os.PathLike) -> Path:
     return Path(cache_dir) / REGISTRY[key].filename
 
 
-def _download(url: str, dest: Path, retries: int = 5, timeout: float = 60.0) -> None:
+def _download(
+    url: str, dest: Path, retries: int = 5, timeout: float = 60.0, *, expected_size: int | None = None
+) -> None:
     """Resumable HTTPS GET into ``dest.part``, then rename. Anonymous; nothing is uploaded."""
     part = dest.with_name(dest.name + ".part")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +157,9 @@ def _download(url: str, dest: Path, retries: int = 5, timeout: float = 60.0) -> 
     for attempt in range(1, retries + 1):
         try:
             have = part.stat().st_size if part.exists() else 0
+            # A partial at or beyond EOF must be replaced by a full response.
+            if expected_size is not None and have >= expected_size:
+                have = 0
             req = urllib.request.Request(url, headers={"User-Agent": f"inksweep/{__version__}"})
             if have:
                 req.add_header("Range", f"bytes={have}-")
@@ -188,7 +193,12 @@ def fetch(key: str, cache_dir: str | os.PathLike, download: bool = True) -> Path
         raise RuntimeError(f"{path}: sha256 {got} != pinned {c.sha256}; delete it to re-download")
     if not download:
         raise FileNotFoundError(f"{key}: {path} missing (run `inksweep fetch` or allow downloads)")
-    _download(c.url, path)
+    part = path.with_name(path.name + ".part")
+    if c.size is not None and part.is_file() and part.stat().st_size == c.size:
+        if sha256_file(part) == c.sha256:
+            os.replace(part, path)
+            return path
+    _download(c.url, path, expected_size=c.size)
     got = sha256_file(path)
     if got != c.sha256:
         bad = path.with_name(path.name + ".bad")
