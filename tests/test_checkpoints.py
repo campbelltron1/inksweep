@@ -309,6 +309,47 @@ def test_fetch_resumes_using_content_range_without_content_length(tmp_path, monk
     assert [request.args[0].get_header("Range") for request in network.call_args_list] == ["bytes=6-", "bytes=9-"]
 
 
+@pytest.mark.parametrize("next_range", ["bytes 6-8/*", "bytes 6-8/13", "bytes 6-12/*"])
+def test_fetch_tracks_advertised_size_until_full_replacement(tmp_path, monkeypatch, next_range):
+    content = b"prefixsuffix"
+    checkpoint = checkpoints.Checkpoint(
+        "test", "https://example.invalid/model.ckpt", sha256(content).hexdigest(), "model.ckpt"
+    )
+    monkeypatch.setitem(checkpoints.REGISTRY, checkpoint.key, checkpoint)
+
+    def response(status, body, headers):
+        result = BytesIO(body)
+        result.status = status
+        result.headers = headers
+        return result
+
+    if next_range == "bytes 6-8/*":
+        first_range = "bytes 3-5/12"
+        continuation = [response(206, content[9:], {"Content-Range": "bytes 9-11/*"})]
+        expected_ranges = [None, "bytes=3-", "bytes=6-", "bytes=9-"]
+    else:
+        first_range = "bytes 3-5/12"
+        if next_range == "bytes 6-8/13":
+            first_range = "bytes 3-5/11"
+        continuation = [
+            response(200, content[:6], {"Content-Length": "12"}),
+            response(206, content[6:], {"Content-Range": "bytes 6-11/12"}),
+        ]
+        expected_ranges = [None, "bytes=3-", "bytes=6-", None, "bytes=6-"]
+
+    network = Mock(side_effect=[
+        response(200, content[:3], {"Content-Length": "12"}),
+        response(206, content[3:6], {"Content-Range": first_range}),
+        response(206, content[6:9], {"Content-Range": next_range}),
+        *continuation,
+    ])
+    monkeypatch.setattr(checkpoints.urllib.request, "urlopen", network)
+    monkeypatch.setattr(checkpoints.time, "sleep", Mock())
+
+    assert checkpoints.fetch(checkpoint.key, tmp_path).read_bytes() == content
+    assert [call.args[0].get_header("Range") for call in network.call_args_list] == expected_ranges
+
+
 @pytest.mark.parametrize("suffix_size", [6, (1 << 22) + 6])
 def test_fetch_rolls_back_overlong_range(tmp_path, monkeypatch, suffix_size):
     prefix = b"prefix"

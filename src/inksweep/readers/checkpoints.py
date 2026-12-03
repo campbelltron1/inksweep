@@ -158,6 +158,7 @@ def _download(
     """Download into the partial file and return the actual digest on a mismatch."""
     last: Optional[Exception] = None
     restart = False
+    advertised_size = None
     inherited_prefix = part.is_file() and part.stat().st_size > 0
     for attempt in range(1, retries + 1):
         try:
@@ -188,6 +189,11 @@ def _download(
                         end >= expected_size or (complete_size is not None and complete_size != expected_size)
                     ):
                         raise OSError(f"{invalid_range}; expected checkpoint size {expected_size}")
+                    if have and advertised_size is not None and (
+                        end >= advertised_size or (complete_size is not None and complete_size != advertised_size)
+                    ):
+                        restart = True
+                        raise OSError(f"{invalid_range}; previously advertised size {advertised_size}")
                     range_length = end - have + 1
                     if response_length is not None and response_length != range_length:
                         raise OSError(f"Content-Length disagrees with Content-Range: {content_range!r}")
@@ -195,7 +201,7 @@ def _download(
                     response_limit = range_length
                     limit_description = f"Content-Range: {content_range!r}"
                     if total_size is None:
-                        total_size = complete_size
+                        total_size = complete_size if complete_size is not None or not have else advertised_size
                 elif response_limit is not None and response_length is not None and response_length > response_limit:
                     raise OSError(f"Content-Length exceeds {limit_description}")
                 mode = "ab" if have and resp.status == 206 else "wb"
@@ -203,6 +209,7 @@ def _download(
                 with open(part, mode) as f:
                     if mode == "wb":
                         inherited_prefix = False
+                    advertised_size = total_size if resp.status == 206 and expected_size is None else None
                     restart = False
                     received = 0
                     while True:
