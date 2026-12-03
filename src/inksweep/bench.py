@@ -181,6 +181,13 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
           voxel_um: Optional[float] = None, orientations: Sequence[str] = ("reverse",),
           phases: Sequence[tuple[int, int]] = ((0, 0),), reference_tsv: Optional[str] = None,
           plugins: Sequence[str] = (), max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
+    config_dirs = []
+    for conf in configs:
+        config_dir = Path(out_dir) / (conf.get("label") or conf["mode"])
+        if config_dir in config_dirs:
+            raise ValueError(f"duplicate benchmark output directory: {config_dir}")
+        config_dirs.append(config_dir)
+
     report: dict = dict(depths=list(depths), orientations=list(orientations), phases=[list(p) for p in phases],
                         device=str(device), max_gpu_mem_gb=max_gpu_mem_gb, profile=bool(profile), configs=[])
     try:
@@ -194,9 +201,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
     report.update(surface=surface.name, shape=list(surface.shape))
     specs = make_specs(readers, plugins)
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
-    for conf in configs:
-        label = conf.get("label") or conf["mode"]
-        report["configs"].append(bench_config(surface, specs, paths, conf, Path(out_dir) / label, depths=depths,
+    for conf, config_dir in zip(configs, config_dirs):
+        report["configs"].append(bench_config(surface, specs, paths, conf, config_dir, depths=depths,
                                               orientations=orientations, phases=phases, device=device,
                                               max_gpu_mem_gb=max_gpu_mem_gb, profile=profile))
     if reference_tsv:

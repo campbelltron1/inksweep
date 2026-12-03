@@ -275,3 +275,30 @@ def test_bench_compares_reference_only_with_complete_depth_coverage(
         assert row["speedup_vs_reference"] == round(50.5 / row["seconds_per_map"], 2)
     else:
         assert "speedup_vs_reference" not in row
+
+
+def test_bench_duplicate_config_preserves_outputs(monkeypatch, tmp_path):
+    out = tmp_path / "bench"
+    out.mkdir()
+    report = out / "bench.json"
+    report.write_text("previous report")
+
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("duplicate configs must be rejected before opening the surface")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    with pytest.raises(ValueError, match="duplicate benchmark output directory.*exact"):
+        cli.main(["bench", "synthetic", "--device", "cpu", "--out", str(out),
+                  "--configs", "exact,exact"])
+
+    assert list(out.iterdir()) == [report]
+    assert report.read_text() == "previous report"
+
+
+def test_bench_duplicate_implicit_label(tmp_path):
+    out = tmp_path / "bench"
+    configs = [dict(mode="fast"), dict(mode="exact", label="fast")]
+    with pytest.raises(ValueError, match="duplicate benchmark output directory.*fast"):
+        B.bench("unused.tiff", ["fake"], [0], configs, out,
+                ckpt_dir=tmp_path, download=False, device="cpu")
+    assert not out.exists()
