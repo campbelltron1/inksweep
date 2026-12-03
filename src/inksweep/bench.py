@@ -212,7 +212,7 @@ def markdown(report: dict) -> str:
             tps = r.get("tiles_per_s")
             if r.get("oom"):
                 lines.append(f"| {entry['label']} | {name} | out of memory | - | - | - | {r['load_s']:.1f} | "
-                             f"over the cap | - |")
+                             "- | - |")
             elif spm is not None and tps is not None:
                 lines.append(f"| {entry['label']} | {name} | {spm:.2f} | {r.get('tiles_per_map') or 0:.0f} | "
                              f"{tps:.0f} | {r.get('first_map_s') or 0:.2f} | {r['load_s']:.1f} | "

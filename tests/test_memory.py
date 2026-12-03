@@ -93,8 +93,14 @@ def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path):
     assert cache_clears == []
     g = entry["readers"]["good"]
     assert g["maps"] == 2 and g["tiles_per_s"] > 0 and g["gpu_peak_reserved_mb"] is None
-    md = B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0, 1], configs=[entry], max_gpu_mem_gb=22))
-    assert "capped at 22 GiB" in md and "| exact | bad | out of memory |" in md and "| exact | good | " in md
+    report = dict(surface="syn", shape=[11, 70, 101], depths=[0, 1], configs=[entry])
+    for metadata in ({}, {"device": "cpu", "max_gpu_mem_gb": None}, {"device": "cuda", "max_gpu_mem_gb": 22}):
+        md = B.markdown({**report, **metadata})
+        assert "| exact | bad | out of memory | - | - | - | " in md
+        oom_row = next(line for line in md.splitlines() if "| exact | bad |" in line)
+        assert oom_row.endswith("| - | - |")
+        assert "| exact | good | " in md
+        assert ("capped at 22 GiB" in md) == bool(metadata.get("max_gpu_mem_gb"))
 
 
 def test_bench_reports_device(monkeypatch, tmp_path):
