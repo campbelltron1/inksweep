@@ -81,7 +81,21 @@ def vertex_normals(p: np.ndarray) -> np.ndarray:
 
 
 def render_shape(p: np.ndarray, grid_scale: float, render_scale: float = 1.0) -> tuple[int, int]:
-    return int(np.floor(p.shape[0] / grid_scale * render_scale)), int(np.floor(p.shape[1] / grid_scale * render_scale))
+    max_index = int(np.iinfo(np.intp).max)
+
+    def dimension(size: int) -> int:
+        scaled = size / grid_scale * render_scale
+        if not math.isfinite(scaled):
+            # Dividing by a tiny grid scale can overflow even when the final size fits.
+            scaled = size * (render_scale / grid_scale)
+        if not math.isfinite(scaled) or scaled > max_index:
+            raise ValueError("raster dimension exceeds the NumPy index range")
+        return math.floor(scaled)
+
+    height, width = dimension(p.shape[0]), dimension(p.shape[1])
+    if height * width > max_index:
+        raise ValueError("raster pixel count exceeds the NumPy index range")
+    return height, width
 
 
 def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.ndarray, grid_scale: float,
@@ -635,7 +649,10 @@ def cmd_render(a: argparse.Namespace) -> int:
         gs = math.nan
     if not math.isfinite(gs) or gs <= 0:
         raise SystemExit("tifxyz meta.json scale must start with a finite positive grid scale")
-    H, W = render_shape(p, gs, a.render_scale)
+    try:
+        H, W = render_shape(p, gs, a.render_scale)
+    except ValueError as exc:
+        raise SystemExit(f"--render-scale produces a raster too large: {exc}") from None
     if H < 1 or W < 1:
         raise SystemExit(f"--render-scale produces an empty raster ({H} × {W}); increase --render-scale")
     n = vertex_normals(p)

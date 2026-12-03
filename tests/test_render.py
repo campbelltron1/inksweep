@@ -593,6 +593,32 @@ def test_render_rejects_empty_raster(tmp_path, rows, cols, scale, shape):
     assert not output.exists()
 
 
+@pytest.mark.parametrize("scale", ["1e308", "1e18", "1e9"])
+def test_render_rejects_unrepresentable_raster(tmp_path, monkeypatch, scale):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4)
+    cache = tmp_path / "cache"
+    output = tmp_path / "out"
+
+    def unexpected_normals(_):
+        pytest.fail("raster size must be checked before computing normals")
+
+    monkeypatch.setattr(R, "vertex_normals", unexpected_normals)
+    with pytest.raises(SystemExit, match="--render-scale produces a raster too large"):
+        main([
+            "render", str(mesh), "--volume", str(tmp_path / "volume"),
+            "--cache", str(cache), "--out", str(output), "--voxel-um", "8",
+            "--render-scale", scale, "--normal-sign", "keep", "--plan-only",
+        ])
+    assert not cache.exists()
+    assert not output.exists()
+
+
+def test_render_shape_with_equal_tiny_scales():
+    assert R.render_shape(np.zeros((5, 5, 3)), 1e-308, 1e-308) == (5, 5)
+
+
 def test_render_accepts_single_pixel_raster(tmp_path, capsys):
     from inksweep.cli import main
 
