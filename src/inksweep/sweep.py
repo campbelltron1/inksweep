@@ -42,6 +42,7 @@ import traceback
 from dataclasses import asdict, dataclass, field
 from numbers import Integral
 from pathlib import Path
+from queue import Empty
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
 import numpy as np
@@ -854,7 +855,7 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
                 results.put(("ok", asdict(r)))
         results.put(("done", rank))
     except Exception:
-        results.put(("error", f"gpu{rank}: {traceback.format_exc()}"))
+        results.put(("error", (rank, traceback.format_exc())))
 
 
 def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args: dict, out_dir: str,
@@ -872,20 +873,54 @@ def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args
         jobs.put(None)
     procs = [ctx.Process(target=_worker, args=(i, dev, surface_args, out_dir, cfg, specs_factory, checkpoints, jobs,
                                                results, phase_mask, checkpoint_hashes)) for i, dev in enumerate(devices)]
-    for p in procs:
-        p.start()
-    records, finished, errors = [], 0, []
-    while finished < len(procs):
-        kind, payload = results.get()
-        if kind == "ok":
-            records.append(payload)
-        elif kind == "done":
-            finished += 1
-        else:
-            errors.append(payload)
-            finished += 1
-    for p in procs:
-        p.join()
+    started = []
+    records, errors = [], []
+    pending = set(range(len(procs)))
+    try:
+        for process in procs:
+            process.start()
+            started.append(process)
+        while pending:
+            try:
+                kind, payload = results.get(timeout=1)
+            except Empty:
+                exited = [(rank, procs[rank].exitcode) for rank in sorted(pending)]
+                missing = [(rank, code) for rank, code in exited if code is not None]
+                if not missing:
+                    continue
+                # A worker may have flushed its terminal message between the timeout
+                # and the exit-code check. Check the queue again after observing exit.
+                try:
+                    kind, payload = results.get_nowait()
+                except Empty:
+                    errors.extend(f"gpu{rank} exited with code {code} without reporting completion"
+                                  for rank, code in missing)
+                    raise RuntimeError("worker failure:\n" + "\n".join(errors)) from None
+            if kind == "ok":
+                records.append(payload)
+            elif kind == "done":
+                pending.remove(payload)
+            else:
+                rank, detail = payload
+                errors.append(f"gpu{rank}: {detail}")
+                pending.remove(rank)
+        for rank, process in enumerate(procs):
+            process.join()
+            if process.exitcode:
+                errors.append(f"gpu{rank} exited with code {process.exitcode}")
+    except BaseException:
+        for process in started:
+            if process.is_alive():
+                process.kill()
+        for process in started:
+            process.join()
+        raise
+    finally:
+        # Aborted workers can leave queued jobs unread. Don't wait for the
+        # parent's feeder thread to flush them at interpreter shutdown.
+        jobs.cancel_join_thread()
+        jobs.close()
+        results.close()
     if errors:
         raise RuntimeError("worker failure:\n" + "\n".join(errors))
     return records

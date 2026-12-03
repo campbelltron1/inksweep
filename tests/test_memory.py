@@ -845,7 +845,9 @@ def test_resume_verifies_phase_selection_mask(monkeypatch, tmp_path, device, wor
         S._worker(0, device, {}, str(tmp_path), cfg, lambda: [spec], {"fake": None}, jobs, results, selection)
         kind, record = results.get_nowait()
         if kind == "error":
-            raise RuntimeError(record)
+            rank, detail = record
+            assert rank == 0
+            raise RuntimeError(detail)
         assert kind == "ok"
         return record
 
@@ -889,7 +891,9 @@ def test_resume_rejects_different_backend(monkeypatch, tmp_path, initial_device,
         S._worker(0, device, {}, str(tmp_path), cfg, lambda: [spec], {"fake": None}, jobs, results, None)
         kind, record = results.get_nowait()
         if kind == "error":
-            raise RuntimeError(record)
+            rank, detail = record
+            assert rank == 0
+            raise RuntimeError(detail)
         assert kind == "ok"
         return record
 
