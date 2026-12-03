@@ -405,3 +405,24 @@ def test_bench_api_rejects_empty_readers(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="at least one benchmark reader is required"):
         B.bench("synthetic", [], [0], [{"mode": "exact"}], str(tmp_path),
                     ckpt_dir=str(tmp_path), device="cpu")
+
+
+@pytest.mark.parametrize("entry_point", ["api", "cli"])
+def test_bench_rejects_duplicate_readers_before_opening_surface(monkeypatch, tmp_path, entry_point):
+    marker = tmp_path / "exact" / "previous.tiff"
+    marker.parent.mkdir()
+    marker.write_bytes(b"previous map")
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("duplicate readers must be rejected before opening the surface")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_open)
+    with pytest.raises(ValueError, match="duplicate benchmark reader: 'fake'"):
+        if entry_point == "api":
+            B.bench("synthetic", ["fake", "other", "fake"], [0], [{"mode": "exact"}],
+                    str(tmp_path), ckpt_dir=str(tmp_path), device="cpu")
+        else:
+            cli.main(["bench", "synthetic", "--out", str(tmp_path), "--readers", "fake,other, fake",
+                      "--configs", "exact", "--device", "cpu", "--depths", "0"])
+    assert marker.read_bytes() == b"previous map"
+    assert not (tmp_path / "bench.json").exists()

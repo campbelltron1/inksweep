@@ -195,6 +195,11 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
           plugins: Sequence[str] = (), max_gpu_mem_gb: Optional[float] = None, profile: bool = False) -> dict:
     if not readers:
         raise ValueError("at least one benchmark reader is required")
+    seen_readers: set[str] = set()
+    for reader in readers:
+        if reader in seen_readers:
+            raise ValueError(f"duplicate benchmark reader: {reader!r}")
+        seen_readers.add(reader)
     if not configs:
         raise ValueError("at least one benchmark configuration is required")
     config_dirs = []
