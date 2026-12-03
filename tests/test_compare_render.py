@@ -295,3 +295,29 @@ def test_export_validates_all_chunk_sizes_before_publication(tmp_path, existing)
     out = R.export_level(str(src), store.cache, dest, copy=True)
     assert out["chunks"] == out["copied"] == 2
     assert iox.open_surface(dest).read().tobytes() == b"xyzz"
+
+
+def test_export_writes_the_zarray_used_to_validate_cache(tmp_path, monkeypatch):
+    vol = np.arange(8, dtype=np.uint8).reshape(2, 2, 2)
+    src = raw_volume(tmp_path, vol, chunks=vol.shape)
+    cache = tmp_path / "cache"
+    R.ChunkStore(str(src), cache).ensure([(0, 0, 0)])
+    original = (src / "0" / ".zarray").read_bytes()
+    get_bytes = R.ChunkStore._get_bytes
+    zarray_reads = 0
+
+    def changing_zarray(store, key):
+        nonlocal zarray_reads
+        if key == "0/.zarray":
+            zarray_reads += 1
+            if zarray_reads > 1:
+                return json.dumps({**json.loads(original), "chunks": [1, 2, 2]}).encode()
+        return get_bytes(store, key)
+
+    monkeypatch.setattr(R.ChunkStore, "_get_bytes", changing_zarray)
+    dest = tmp_path / "export.zarr"
+    result = R.export_level(str(src), cache, dest)
+    assert (dest / "0" / ".zarray").read_bytes() == original
+    assert zarray_reads == 1
+    assert result["linked"] == 1
+    assert np.array_equal(iox.open_surface(dest).read(), vol)

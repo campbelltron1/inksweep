@@ -146,7 +146,8 @@ class ChunkStore:
         self.cache = Path(cache)
         self.cache.mkdir(parents=True, exist_ok=True)
         self.workers = workers
-        self.meta = json.loads(self._get_bytes(f"{level}/.zarray"))
+        self._zarray_bytes = self._get_bytes(f"{level}/.zarray")
+        self.meta = json.loads(self._zarray_bytes)
         if self.meta.get("dtype") not in ("|u1", "uint8"):
             raise ValueError(f"{volume}: dtype {self.meta.get('dtype')} is not uint8")
         self.shape = tuple(int(v) for v in self.meta["shape"])
@@ -317,7 +318,7 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
         iox.write_bytes(dest / key, data)
     if not (dest / ".zgroup").exists():
         iox.write_bytes(dest / ".zgroup", b'{"zarr_format": 2}\n')
-    iox.write_bytes(arr / ".zarray", store._get_bytes(f"{level}/.zarray"))
+    iox.write_bytes(arr / ".zarray", store._zarray_bytes)
     try:
         attrs = store._get_bytes(f"{level}/.zattrs")
     except (urllib.error.URLError, OSError):
