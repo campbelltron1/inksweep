@@ -93,6 +93,8 @@ class SweepConfig:
     max_gpu_mem_gb: Optional[float] = None    # cap of the CUDA caching allocator (GiB), see cap_gpu_memory
 
     def validate(self) -> None:
+        if len(self.depths) == 0:
+            raise ValueError("a sweep requires at least one depth")
         _validate_orientations(self.orientations)
         if self.reading not in ORIENTATIONS:
             raise ValueError("reading orientation must be forward or reverse")
@@ -704,7 +706,9 @@ class Sweep:
                    module: Optional[torch.nn.Module] = None, *,
                    on_map: Optional[Callable[[MapRecord], None]] = None) -> list[MapRecord]:
         """Run pending maps and notify on_map as each map completes."""
-        depths = centre_out(depths if depths is not None else self.cfg.depths)
+        depths = centre_out(self.cfg.depths if depths is None else depths)
+        if not depths:
+            raise ValueError("a sweep requires at least one depth")
         orientations = list(self.cfg.orientations if orientations is None else orientations)
         _validate_orientations(orientations)
         todo = [(o, d) for o in orientations for d in depths

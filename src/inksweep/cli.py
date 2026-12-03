@@ -238,7 +238,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     readers = _csv(a.readers or d.get("readers"))
     if not readers:
         raise SystemExit("give --readers or --recipe")
-    a.depths = a.depths or d.get("depths") or "0"
+    if a.depths is None:
+        a.depths = d.get("depths", "0")
     phases = tuple(tuple(int(v) for v in p.split(",")) for p in a.phase) or ((0, 0),)
     merge = a.phase_merge or ("none" if len(phases) == 1 else ("select" if a.phase_mask else "mean"))
     orientation_arg = d.get("orientations", "reading") if a.orientations is None else a.orientations

@@ -125,8 +125,6 @@ def summarise_profile(recs: Sequence[MapRecord]) -> Optional[dict]:
 
 def _benchmark_sweep_config(conf: dict, depths: Sequence[int], orientations: Sequence[str],
                             phases: Sequence[tuple[int, int]], max_gpu_mem_gb: Optional[float]) -> SweepConfig:
-    if len(depths) == 0:
-        raise ValueError("a benchmark requires at least one depth")
     merge = "none" if len(phases) == 1 else "mean"
     cfg = SweepConfig(depths=list(depths), orientations=tuple(orientations), reading="reverse",
                       phases=tuple(tuple(p) for p in phases), phase_merge=merge, mode=conf["mode"],

@@ -358,19 +358,20 @@ def test_bench_reads_reference_before_preparing_inputs(monkeypatch, tmp_path, is
     assert not out.exists()
 
 
-@pytest.mark.parametrize("orientations", ["", ","])
-def test_run_empty_orientations_preserve_previous_manifest(monkeypatch, tmp_path, orientations):
+@pytest.mark.parametrize("selection", ["", ","])
+@pytest.mark.parametrize(("option", "kind"), [("orientations", "orientation"), ("depths", "depth")])
+def test_run_empty_selection_preserves_previous_manifest(monkeypatch, tmp_path, selection, option, kind):
     from inksweep import cli, runner
 
     def unexpected_open(*args, **kwargs):
-        pytest.fail("opened the surface with no orientations")
+        pytest.fail(f"opened the surface with no {kind} selection")
 
     monkeypatch.setattr(runner.iox, "open_surface", unexpected_open)
     manifest = tmp_path / "ink.json"
     manifest.write_text('{"previous": true}')
-    with pytest.raises(ValueError, match="at least one orientation"):
+    with pytest.raises(ValueError, match=f"at least one {kind}"):
         cli.main(["run", "unused", "--out", str(tmp_path), "--readers", "fake",
-                  "--no-ensemble", "--device", "cpu", "--orientations=" + orientations])
+                  "--no-ensemble", "--device", "cpu", f"--{option}={selection}"])
     assert manifest.read_text() == '{"previous": true}'
 
 

@@ -277,6 +277,18 @@ def test_sweep_orientation_override_validated_before_writing(tmp_path, device):
     assert all(sweep.map_path(spec, side, 0).is_file() for side in ("reading", "blind"))
 
 
+def test_sweep_config_rejects_empty_depths():
+    with pytest.raises(ValueError, match="at least one depth"):
+        SweepConfig(depths=[]).validate()
+
+
+def test_sweep_reader_rejects_empty_depth_override(tmp_path):
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    with pytest.raises(ValueError, match="at least one depth"):
+        sweep.run_reader(fake_spec(), None, depths=[])
+    assert not list(tmp_path.rglob("*.tif"))
+
+
 def test_sweep_config_rejects_duplicate_orientations():
     cfg = SweepConfig(depths=[0], orientations=("reverse", "reverse"))
     with pytest.raises(ValueError, match="duplicate sweep orientations"):
