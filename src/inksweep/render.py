@@ -491,6 +491,11 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
             if exc.code != 404:
                 raise
             continue
+        if key == ".zgroup":
+            group = json.loads(data)
+            version = group.get("zarr_format") if isinstance(group, dict) else None
+            if type(version) is not int or version != 2:
+                raise ValueError(f"{volume}: invalid CT .zgroup metadata: expected integer zarr_format 2")
         if key == ".zattrs" and not keep_attrs:
             data = _single_level_attrs(data, level)
         optional_metadata[key] = data

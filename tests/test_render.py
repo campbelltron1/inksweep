@@ -1245,3 +1245,24 @@ def test_ct_export_preserves_zarr_version_metadata(tmp_path, version_metadata):
     store = R.ChunkStore(str(dest), tmp_path / "export-cache")
     store.ensure([(0, 0, 0)])
     assert store.read_box(0, 1, 0, 1, 0, 1).item() == 42
+
+
+@pytest.mark.parametrize("group", [{"zarr_format": 3}, [], {}, {"zarr_format": 2.0}])
+def test_ct_export_rejects_invalid_source_group(tmp_path, group):
+    volume = tmp_path / "volume.zarr"
+    level = volume / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "zarr_format": 2, "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1],
+    }))
+    source_group = volume / ".zgroup"
+    source_group.write_text(json.dumps(group))
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    with pytest.raises(ValueError, match="invalid CT .zgroup"):
+        R.export_level(str(volume), cache, dest)
+    assert not dest.exists()
+
+    source_group.write_text('{ "zarr_format": 2 }\n')
+    R.export_level(str(volume), cache, dest)
+    assert (dest / ".zgroup").read_bytes() == source_group.read_bytes()
