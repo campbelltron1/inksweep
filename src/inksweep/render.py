@@ -225,7 +225,19 @@ class ChunkStore:
         p = self.path(c)
         if not p.exists():
             return None
-        return np.fromfile(p, np.uint8).reshape(self.chunks, order=self.order)
+        raw = np.fromfile(p, np.uint8)
+        # Cache files retain the filtered bytes so export can reproduce the source Zarr.
+        for filt in reversed(self.meta.get("filters") or []):
+            if (
+                not isinstance(filt, dict)
+                or filt.get("id") != "delta"
+                or filt.get("dtype") not in ("|u1", "uint8", "u1")
+                or filt.get("astype") not in (None, "|u1", "uint8", "u1", "|i1", "int8", "i1")
+            ):
+                raise ValueError(f"{self.volume}: unsupported CT render filter {filt!r}")
+            # Signed and unsigned one-byte deltas agree modulo 256.
+            np.cumsum(raw, dtype=np.uint8, out=raw)
+        return raw.reshape(self.chunks, order=self.order)
 
     def read_box(self, z0: int, z1: int, y0: int, y1: int, x0: int, x1: int) -> np.ndarray:
         """``[z0:z1, y0:y1, x0:x1]`` from cached chunks; outside the volume or absent = 0."""

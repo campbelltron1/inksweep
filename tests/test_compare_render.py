@@ -119,21 +119,27 @@ def raw_volume(tmp_path, vol, chunks=(4, 8, 8)):
 
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("compressed", [False, True])
-def test_render_chunk_order_and_export_round_trip(tmp_path, order, compressed):
-    from numcodecs import GZip
+@pytest.mark.parametrize("delta_types", [(), ("uint8",), ("int8", "uint8")])
+def test_render_chunk_order_and_export_round_trip(tmp_path, order, compressed, delta_types):
+    from numcodecs import Delta, GZip
 
-    vol = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    vol = (np.arange(18, dtype=np.uint8) * 29).reshape(2, 3, 3)
     chunks = (2, 3, 2)
     src = raw_volume(tmp_path, vol, chunks)
     codec = GZip() if compressed else None
+    filters = [Delta(dtype="uint8", astype=dtype) for dtype in delta_types]
     metadata = src / "0" / ".zarray"
     meta = json.loads(metadata.read_text())
     meta.update(order=order, compressor=codec.get_config() if codec else None)
+    if filters:
+        meta["filters"] = [filt.get_config() for filt in filters]
     metadata.write_text(json.dumps(meta))
     keys = [(0, 0, 0), (0, 0, 1)]
     for key in keys:
         path = src / "0" / "/".join(map(str, key))
         raw = np.frombuffer(path.read_bytes(), np.uint8).reshape(chunks).tobytes(order=order)
+        for filt in filters:
+            raw = filt.encode(raw).tobytes()
         path.write_bytes(codec.encode(raw) if codec else raw)
 
     cache = tmp_path / "cache"
@@ -143,6 +149,22 @@ def test_render_chunk_order_and_export_round_trip(tmp_path, order, compressed):
     R.export_level(str(src), cache, dest)
     assert np.array_equal(iox.open_surface(dest).read(), vol)
     assert np.array_equal(store.read_box(0, 2, 0, 3, 0, 3), vol)
+
+
+@pytest.mark.parametrize("filt", [
+    {"id": "unknown"},
+    {"id": "delta", "dtype": "|u1", "astype": "<u2"},
+])
+def test_render_rejects_unsupported_chunk_filters(tmp_path, filt):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8), chunks=(2, 2, 2))
+    metadata = src / "0" / ".zarray"
+    meta = json.loads(metadata.read_text())
+    meta["filters"] = [filt]
+    metadata.write_text(json.dumps(meta))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    store.ensure([(0, 0, 0)])
+    with pytest.raises(ValueError, match="unsupported CT render filter"):
+        store.chunk((0, 0, 0))
 
 
 def expected(vol, keys, chunks):
