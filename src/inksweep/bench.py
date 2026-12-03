@@ -54,9 +54,20 @@ def reference_seconds(tsv: str | Path) -> dict[str, dict[int, float]]:
 
 
 def is_out_of_memory(exc: BaseException) -> bool:
-    """CUDA's out-of-memory error (also when a library reports it as a plain RuntimeError)."""
+    """Recognize memory exhaustion from Python and the PyTorch allocators."""
     oom = getattr(torch.cuda, "OutOfMemoryError", None)
-    return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+    if isinstance(exc, MemoryError) or (oom is not None and isinstance(exc, oom)):
+        return True
+    message = str(exc).lower()
+    if "out of memory" in message:
+        return True
+    if not isinstance(exc, RuntimeError):
+        return False
+    return (
+        "defaultcpuallocator: not enough memory: you tried to allocate " in message
+        or ("defaultcpuallocator: can't allocate memory: you tried to allocate " in message
+            and "error code 12 (" in message)  # ENOMEM on macOS and Linux
+    )
 
 
 def _first_line(exc: BaseException, limit: int = 200) -> str:

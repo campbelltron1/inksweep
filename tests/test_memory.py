@@ -80,18 +80,26 @@ def test_per_reader_summary_takes_the_largest_peak():
     assert s["c"]["maps"] == 1 and s["c"]["gpu_peak_allocated_mb"] is None
 
 
-def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path):
+@pytest.mark.parametrize("error", [
+    RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB (test)"),
+    RuntimeError("DefaultCPUAllocator: can't allocate memory: you tried to allocate 4096 bytes. "
+                 "Error code 12 (Cannot allocate memory)"),
+    RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate 4096 bytes."),
+    MemoryError(),
+])
+def test_bench_records_out_of_memory_and_goes_on(monkeypatch, tmp_path, error):
     cache_clears = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: cache_clears.append("cuda"))
 
     def boom(paths, device):
-        raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB (test)")
+        raise error
 
     good, bad = fake_spec("good"), fake_spec("bad").with_options(load=boom)
     entry = B.bench_config(surface(), [bad, good], {"good": None, "bad": None}, dict(mode="exact", label="exact"),
                            tmp_path / "b", depths=[0, 1], device="cpu")
-    assert entry["readers"]["bad"]["oom"] is True and "out of memory" in entry["readers"]["bad"]["error"]
+    assert entry["readers"]["bad"]["oom"] is True
+    assert entry["readers"]["bad"]["error"] == (str(error) or type(error).__name__)
     assert cache_clears == []
     g = entry["readers"]["good"]
     assert g["maps"] == 2 and g["tiles_per_s"] > 0 and g["gpu_peak_reserved_mb"] is None
@@ -181,6 +189,11 @@ def test_bench_does_not_hide_other_errors(tmp_path):
 def test_out_of_memory_detection():
     assert B.is_out_of_memory(RuntimeError("CUDA out of memory. Tried to allocate 1 GiB"))
     assert not B.is_out_of_memory(RuntimeError("shape mismatch"))
+    assert not B.is_out_of_memory(RuntimeError(
+        "DefaultCPUAllocator: can't allocate memory: you tried to allocate 4096 bytes. "
+        "Error code 22 (Invalid argument)"
+    ))
+    assert not B.is_out_of_memory(RuntimeError("can't allocate memory for an unknown reason"))
     oom = getattr(torch.cuda, "OutOfMemoryError", None)
     if oom is not None:
         assert B.is_out_of_memory(oom("allocator says no"))
