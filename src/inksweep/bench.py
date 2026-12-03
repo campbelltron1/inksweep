@@ -196,6 +196,31 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
     return entry
 
 
+_OutputKey = Path | tuple[int, int]
+
+
+def _path_keys(path: Path) -> set[_OutputKey]:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return {path}
+    return {path, (info.st_dev, info.st_ino)}
+
+
+def _benchmark_output_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
+    resolved = path.resolve()
+    ancestors = {key for parent in resolved.parents for key in _path_keys(parent)}
+    return _path_keys(resolved), ancestors
+
+
+def _check_benchmark_output(path: Path, keys: set[_OutputKey], parents: set[_OutputKey],
+                            outputs: set[_OutputKey], ancestors: set[_OutputKey]) -> None:
+    if keys & outputs:
+        raise ValueError(f"duplicate benchmark output directory: {path}")
+    if keys & ancestors or parents & outputs:
+        raise ValueError(f"nested benchmark output directory: {path}")
+
+
 def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], configs: Sequence[dict],
           out_dir: str, *, ckpt_dir: str, download: bool = True, device: str = "cuda",
           rows: Optional[tuple[int, int]] = None, cols: Optional[tuple[int, int]] = None,
@@ -211,29 +236,14 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         seen_readers.add(reader)
     if not configs:
         raise ValueError("at least one benchmark configuration is required")
-    config_dirs = []
-    resolved_config_dirs: set[Path] = set()
-    output_ancestors: set[Path] = set()
-    existing_config_dirs: set[tuple[int, int]] = set()
-    for conf in configs:
-        config_dir = Path(out_dir) / (conf.get("label") or conf["mode"])
-        resolved_dir = config_dir.resolve()
-        if resolved_dir in resolved_config_dirs:
-            raise ValueError(f"duplicate benchmark output directory: {config_dir}")
-        if resolved_dir in output_ancestors or not resolved_config_dirs.isdisjoint(resolved_dir.parents):
-            raise ValueError(f"nested benchmark output directory: {config_dir}")
-        resolved_config_dirs.add(resolved_dir)
-        output_ancestors.update(resolved_dir.parents)
-        try:
-            info = resolved_dir.stat()
-        except FileNotFoundError:
-            pass
-        else:
-            identity = (info.st_dev, info.st_ino)
-            if identity in existing_config_dirs:
-                raise ValueError(f"duplicate benchmark output directory: {config_dir}")
-            existing_config_dirs.add(identity)
-        config_dirs.append(config_dir)
+    config_dirs = [Path(out_dir) / (conf.get("label") or conf["mode"]) for conf in configs]
+    output_keys: set[_OutputKey] = set()
+    ancestor_keys: set[_OutputKey] = set()
+    for config_dir in config_dirs:
+        keys, parents = _benchmark_output_keys(config_dir)
+        _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
+        output_keys.update(keys)
+        ancestor_keys.update(parents)
 
     sweep_configs = [
         _benchmark_sweep_config(conf, depths, orientations, phases, max_gpu_mem_gb) for conf in configs
@@ -255,10 +265,18 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         return report
     report.update(surface=surface.name, shape=list(surface.shape))
     paths, _ = resolve_checkpoints(specs, ckpt_dir, download)
+    output_keys.clear()
+    ancestor_keys.clear()
     for conf, config_dir, cfg in zip(configs, config_dirs, sweep_configs):
+        # A previous sweep can create a filesystem alias that did not exist at preflight.
+        keys, parents = _benchmark_output_keys(config_dir)
+        _check_benchmark_output(config_dir, keys, parents, output_keys, ancestor_keys)
         report["configs"].append(
             _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile)
         )
+        keys, parents = _benchmark_output_keys(config_dir)
+        output_keys.update(keys)
+        ancestor_keys.update(parents)
     if ref is not None:
         requested_depths = centre_out(depths)
         expected_maps = len(requested_depths) * len(orientations)

@@ -394,6 +394,46 @@ def test_bench_rejects_nested_outputs_before_opening_surface(monkeypatch, tmp_pa
     assert not output.exists()
 
 
+@pytest.mark.parametrize("labels, error", [
+    (("first", "FIRST"), "duplicate"),
+    (("first", "FIRST/child"), "nested"),
+    (("first/child", "FIRST"), "nested"),
+    (("first", "second"), None),
+])
+def test_bench_protects_outputs_created_during_run(monkeypatch, tmp_path, labels, error):
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    case_insensitive = probe.with_name("PROBE").exists()
+    if not case_insensitive:
+        error = None
+
+    def sweep(surface, out, cfg, *, device, profile):
+        out.mkdir(parents=True)
+        (out / "map.tiff").write_text(str(out))
+        return SimpleNamespace(device=device, load_seconds=0.0)
+
+    monkeypatch.setattr(B, "make_specs", lambda *args: [])
+    monkeypatch.setattr(B, "resolve_checkpoints", lambda *args: ({}, None))
+    monkeypatch.setattr(B.iox, "open_surface", lambda *args, **kwargs:
+                        SimpleNamespace(name="fixture", shape=(1, 1, 1)))
+    monkeypatch.setattr(B, "Sweep", sweep)
+    output = tmp_path / "bench"
+    configs = [dict(mode="exact", label=label) for label in labels]
+
+    def run():
+        return B.bench("fixture.tiff", ["fake"], [0], configs, output,
+                       ckpt_dir=tmp_path, download=False, device="cpu")
+
+    if error:
+        with pytest.raises(ValueError, match=f"{error} benchmark output directory"):
+            run()
+        assert len(list(output.rglob("map.tiff"))) == 1
+    else:
+        assert len(run()["configs"]) == 2
+        assert (output / labels[1] / "map.tiff").read_text() == str(output / labels[1])
+    assert (output / labels[0] / "map.tiff").read_text() == str(output / labels[0])
+
+
 @pytest.mark.parametrize("configs", ["", ",,"])
 def test_bench_cli_rejects_empty_configs(monkeypatch, tmp_path, configs):
     def unexpected_surface(*args, **kwargs):
