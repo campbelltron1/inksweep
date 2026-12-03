@@ -20,9 +20,11 @@ import hashlib
 import json
 import os
 import re
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
+from uuid import uuid4
 
 import numpy as np
 
@@ -232,9 +234,17 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
 
 
 # ----------------------------------------------------------------------------------------------- outputs
-def _atomic(path: Path) -> Path:
+@contextmanager
+def _atomic(path: Path) -> Iterator[Path]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    return path.with_name(f".{path.name}.{os.getpid()}.part{path.suffix}")
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.part{path.suffix}")
+    try:
+        yield tmp
+        os.replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def write_tif(path: str | os.PathLike, array: np.ndarray, compression: Optional[str] = "zlib") -> Path:
@@ -242,9 +252,8 @@ def write_tif(path: str | os.PathLike, array: np.ndarray, compression: Optional[
     import tifffile
 
     path = Path(path)
-    tmp = _atomic(path)
-    tifffile.imwrite(tmp, np.ascontiguousarray(array), compression=compression)
-    os.replace(tmp, path)
+    with _atomic(path) as tmp:
+        tifffile.imwrite(tmp, np.ascontiguousarray(array), compression=compression)
     return path
 
 
@@ -259,18 +268,16 @@ def write_png(path: str | os.PathLike, image: np.ndarray, level: int = 3) -> Pat
     import cv2
 
     path = Path(path)
-    tmp = _atomic(path)
-    if not cv2.imwrite(str(tmp), np.ascontiguousarray(image), [cv2.IMWRITE_PNG_COMPRESSION, int(level)]):
-        raise OSError(f"could not write {path}")
-    os.replace(tmp, path)
+    with _atomic(path) as tmp:
+        if not cv2.imwrite(str(tmp), np.ascontiguousarray(image), [cv2.IMWRITE_PNG_COMPRESSION, int(level)]):
+            raise OSError(f"could not write {path}")
     return path
 
 
 def write_json(path: str | os.PathLike, obj: Any) -> Path:
     path = Path(path)
-    tmp = _atomic(path)
-    tmp.write_text(json.dumps(obj, indent=1, sort_keys=False, default=_json_default) + "\n")
-    os.replace(tmp, path)
+    with _atomic(path) as tmp:
+        tmp.write_text(json.dumps(obj, indent=1, sort_keys=False, default=_json_default) + "\n")
     return path
 
 
