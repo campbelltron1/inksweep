@@ -302,3 +302,22 @@ def test_bench_duplicate_implicit_label(tmp_path):
         B.bench("unused.tiff", ["fake"], [0], configs, out,
                 ckpt_dir=tmp_path, download=False, device="cpu")
     assert not out.exists()
+
+
+@pytest.mark.parametrize("configs", ["", ",,"])
+def test_bench_cli_rejects_empty_configs(monkeypatch, tmp_path, configs):
+    def unexpected_surface(*args, **kwargs):
+        pytest.fail("empty configs must be rejected before opening the surface")
+
+    monkeypatch.setattr(B.iox, "open_surface", unexpected_surface)
+    out = tmp_path / "bench"
+    with pytest.raises(ValueError, match="at least one benchmark configuration"):
+        cli.main(["bench", "synthetic", "--device", "cpu", "--out", str(out),
+                  "--configs", configs])
+    assert not out.exists()
+
+
+def test_bench_api_rejects_empty_configs(tmp_path):
+    with pytest.raises(ValueError, match="at least one benchmark configuration"):
+        B.bench("unused.tiff", ["fake"], [0], [], tmp_path / "bench",
+                ckpt_dir=tmp_path, download=False, device="cpu")
