@@ -269,12 +269,14 @@ class ChunkStore:
                 data = self._get_bytes(f"{self.level}/{k}")
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code in (403, 404):
+                if exc.code == 404:
                     with self.lock:
                         self.absent.add(k)
                         with open(self.absent_file, "a") as f:
                             f.write(k + "\n")
                     return
+                if exc.code == 403:
+                    raise
                 time.sleep(2 * (attempt + 1))
             except FileNotFoundError:
                 with self.lock:

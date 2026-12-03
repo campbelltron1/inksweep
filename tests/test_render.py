@@ -276,3 +276,37 @@ def test_ct_cache_preserves_source_only_claim(tmp_path):
         R.ChunkStore(str(vol), cache)
     assert marker.read_text() == legacy
     assert store.path(key).read_bytes() == saved
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_remote_ct_cache_distinguishes_forbidden_and_missing_chunks(tmp_path, monkeypatch, status):
+    from urllib.error import HTTPError
+
+    error = HTTPError("0/0.0.0", status, "injected CT response", None, None)
+    readable = False
+
+    def read(store, key):
+        if key == "0/.zarray":
+            return json.dumps(dict(dtype="|u1", shape=[1, 1, 1], chunks=[1, 1, 1])).encode()
+        if readable:
+            return bytes([71])
+        raise error
+
+    monkeypatch.setattr(R.ChunkStore, "_get_bytes", read)
+    url = "https://example.invalid/ct.zarr"
+    store = R.ChunkStore(url, tmp_path)
+    key = (0, 0, 0)
+    if status == 403:
+        with pytest.raises(HTTPError) as caught:
+            store.ensure([key])
+        assert caught.value is error
+        assert not store.absent_file.exists()
+    else:
+        assert store.ensure([key]) == 1
+        assert store.absent_file.read_text() == "0.0.0\n"
+
+    readable = True
+    reopened = R.ChunkStore(url, tmp_path)
+    reopened.ensure([key])
+    expected = 71 if status == 403 else 0
+    assert reopened.read_box(0, 1, 0, 1, 0, 1).item() == expected
