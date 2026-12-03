@@ -598,3 +598,22 @@ def test_render_checks_filters_before_fetch_and_preserves_plan_and_export(tmp_pa
     assert R.export_level(str(src), cache, dest)["chunks"] == 1
     assert (dest / "0" / ".zarray").read_bytes() == metadata.read_bytes()
     assert (dest / "0" / "1" / "0" / "0").read_bytes() == store.path(key).read_bytes()
+
+
+@pytest.mark.parametrize("order", ["sideways", "K", None])
+def test_ct_rejects_invalid_chunk_order_before_claiming_cache(tmp_path, order):
+    src = raw_volume(tmp_path, np.arange(8, dtype=np.uint8).reshape(2, 2, 2), chunks=(2, 2, 2))
+    metadata = src / "0" / ".zarray"
+    meta = json.loads(metadata.read_text())
+    meta["order"] = order
+    metadata.write_text(json.dumps(meta))
+    cache = tmp_path / "cache"
+    with pytest.raises(ValueError, match="invalid CT order"):
+        R.ChunkStore(str(src), cache)
+    assert not cache.exists()
+
+    del meta["order"]
+    metadata.write_text(json.dumps(meta))
+    store = R.ChunkStore(str(src), cache)
+    store.ensure([(0, 0, 0)])
+    np.testing.assert_array_equal(store.chunk((0, 0, 0)), np.arange(8).reshape(2, 2, 2))

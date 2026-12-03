@@ -225,6 +225,8 @@ class ChunkStore:
             raise ValueError(f"{volume}: invalid CT chunks: chunk byte size exceeds the NumPy index range")
         self.sep = self.meta.get("dimension_separator", ".")
         self.order = self.meta.get("order", "C")
+        if self.order not in ("C", "F"):
+            raise ValueError(f"{volume}: invalid CT order {self.order!r}: expected 'C' or 'F'")
         self.fill_value = self.meta.get("fill_value")
         if self.fill_value is None:
             self.fill_value = 0
