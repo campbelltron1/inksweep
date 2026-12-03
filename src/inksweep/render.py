@@ -725,12 +725,13 @@ def cmd_render(a: argparse.Namespace) -> int:
             raise SystemExit(f"{option} must be finite and positive")
 
     out = Path(a.out)
-    mesh_out = out / "mesh.tifxyz"
     if not a.plan_only:
         source_mesh = Path(a.tifxyz).resolve()
-        destination_mesh = mesh_out.resolve()
-        if _path_contains(source_mesh, destination_mesh) or _path_contains(destination_mesh, source_mesh):
-            raise SystemExit("input and output mesh paths overlap; choose a separate --out directory")
+        for output_name in ("mesh.tifxyz", "layers.zarr"):
+            destination = (out / output_name).resolve()
+            if _path_contains(source_mesh, destination) or _path_contains(destination, source_mesh):
+                raise SystemExit(f"input and output mesh paths overlap at {destination}; "
+                                 "choose a separate --out directory")
 
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)

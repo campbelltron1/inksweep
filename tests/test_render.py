@@ -770,16 +770,17 @@ def test_render_plan_uses_only_outer_offsets(tmp_path, monkeypatch, capsys, laye
     assert json.loads(capsys.readouterr().out)["layers"] == layers
 
 
-@pytest.mark.parametrize("overlap", ["same", "alias", "case-alias", "source-inside", "output-inside"])
+@pytest.mark.parametrize("overlap", ["same", "alias", "case-alias", "source-inside", "source-in-stack", "output-inside"])
 def test_render_rejects_overlapping_mesh_paths(tmp_path, overlap):
     from inksweep.cli import main
 
     out = tmp_path / "out"
     out.mkdir()
     mesh_copy = out / "mesh.tifxyz"
-    if overlap == "source-inside":
-        mesh_copy.mkdir()
-        mesh = make_mesh(mesh_copy)
+    if overlap in {"source-inside", "source-in-stack"}:
+        containing_output = mesh_copy if overlap == "source-inside" else out / "layers.zarr"
+        containing_output.mkdir()
+        mesh = make_mesh(containing_output)
     else:
         mesh = make_mesh(tmp_path)
         if overlap in {"same", "alias", "case-alias"}:
