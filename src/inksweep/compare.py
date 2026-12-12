@@ -128,11 +128,12 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 res = compare_map(ours, ref, r_min, max_diff)
                 rows.append(MapComparison(reader, side, orientation, d, refp.name, tuple(ours.shape), **res))
     compared = [r for r in rows if not r.note.startswith("missing")]
+    measured = [r for r in compared if math.isfinite(r.max_abs_diff)]
     summary = dict(maps=len(rows), compared=len(compared), passed=sum(r.passed for r in rows),
                    missing=len(rows) - len(compared),
-                   worst_r=min((r.pearson_r for r in compared), default=float("nan")),
-                   worst_max_abs_diff=max((r.max_abs_diff for r in compared), default=float("nan")),
-                   mean_frac_equal=float(np.mean([r.frac_equal for r in compared])) if compared else float("nan"),
+                   worst_r=min((r.pearson_r for r in measured), default=float("nan")),
+                   worst_max_abs_diff=max((r.max_abs_diff for r in measured), default=float("nan")),
+                   mean_frac_equal=float(np.mean([r.frac_equal for r in measured])) if measured else float("nan"),
                    criteria=dict(r_min=r_min, max_abs_diff=max_diff))
     summary["all_passed"] = bool(compared) and summary["passed"] == len(rows)
     return dict(summary=summary, maps=[asdict(r) for r in rows])
@@ -296,6 +297,9 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
     the recipe's valid rule) are compared too. With ``max_shift`` the layer at ``shift_depth`` is also correlated at
     every row and column offset up to ``max_shift`` pixels, which exposes a pixel-centre convention difference.
     """
+    rows = int(block_rows) if block_rows is not None else 0
+    if rows < 0:
+        raise ValueError("block_rows must be nonnegative (0 selects the default)")
     name_a, name_b = (list(names) + ["a", "b"])[:2]
     sa, sb = iox.open_surface(path_a), iox.open_surface(path_b)
     la, lb = sa.n_layers, sb.n_layers
@@ -305,7 +309,7 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
     if not depths:
         raise ValueError("the two renders share no depth label")
     h, w = min(sa.height, sb.height), min(sa.width, sb.width)
-    rows = int(block_rows) if block_rows else _block_rows([sa.layers, sb.layers])
+    rows = rows or _block_rows([sa.layers, sb.layers])
     keys = ("n", "sa", "sb", "saa", "sbb", "sab", "max", "sum_abs", "equal", "within1", "agree", "inter", "union")
     acc = {d: dict.fromkeys(keys, 0) for d in depths}
     valid = {k: dict(both=0, only_a=0, only_b=0, neither=0) for k in ("any", "all")}
@@ -332,17 +336,19 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
             s["agree"] += int((ma == mb).sum())
             s["inter"] += int((ma & mb).sum())
             s["union"] += int((ma | mb).sum())
-            x = A[ia][both].astype(np.int64)
-            y = B[ib][both].astype(np.int64)
+            x = A[ia][both]
+            y = B[ib][both]
             if not x.size:
                 continue
-            diff = np.abs(x - y)
+            diff = np.subtract(x, y, dtype=np.int16)
+            np.abs(diff, out=diff)
             s["n"] += int(x.size)
             s["sa"] += int(x.sum())
             s["sb"] += int(y.sum())
-            s["saa"] += int((x * x).sum())
-            s["sbb"] += int((y * y).sum())
-            s["sab"] += int((x * y).sum())
+            # A uint8 product fits in uint16. Its block sum can exceed 32 bits.
+            s["saa"] += int(np.multiply(x, x, dtype=np.uint16).sum(dtype=np.int64))
+            s["sbb"] += int(np.multiply(y, y, dtype=np.uint16).sum(dtype=np.int64))
+            s["sab"] += int(np.multiply(x, y, dtype=np.uint16).sum(dtype=np.int64))
             s["max"] = max(s["max"], int(diff.max()))
             s["sum_abs"] += int(diff.sum())
             s["equal"] += int((diff == 0).sum())
