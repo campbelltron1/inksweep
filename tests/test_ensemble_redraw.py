@@ -278,6 +278,62 @@ def test_aliased_map_directories_preserve_readers(tmp_path, redraw, alias):
     assert snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize("case", ["existing", "dangling", "chain", "raw", "unselected", "stats", "uppercase"])
+def test_redraw_preserves_linked_reader_maps(tmp_path, redraw, case):
+    ink = tmp_path / "ink"
+    source = ens.map_file(tmp_path, "other", "blind", 1)
+    target = ens.map_file(tmp_path, "ensemble", "reading", 0)
+    if case == "raw":
+        source = ink / "other/raw/reading/phase_0_0/d+00.tif"
+    if case == "uppercase":
+        source = ink / "other/d-05.TIF"
+    if case == "unselected":
+        source = ink / "other/d-05.tif"
+    if case == "stats":
+        target = ink / "stats.json"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    if case in ("existing", "chain"):
+        redraw()
+        target.write_bytes(source.read_bytes())
+        (ink / "stats.json").write_bytes(b"previous stats")
+    source.unlink(missing_ok=True)
+    if case == "chain":
+        (ink / "alias").symlink_to("ensemble/d+00.tif")
+        source.symlink_to("../../alias")
+    else:
+        source.symlink_to(target)
+
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="overlap") as error:
+        redraw()
+    assert str(source) in str(error.value)
+    assert source.is_symlink()
+    assert snapshot(tmp_path) == before
+    assert not list(ink.rglob(".redraw-*"))
+    if case not in ("existing", "chain"):
+        assert not target.exists()
+        assert not (ink / "ensemble").exists()
+
+
+@pytest.mark.parametrize("case", ["hardlink", "external", "shared", "untouched"])
+def test_redraw_allows_independent_reader_entries(tmp_path, redraw, case):
+    source = ens.map_file(tmp_path, "hecate", "reading", 0)
+    target = ens.map_file(tmp_path, "ensemble", "blind", 1)
+    target.parent.mkdir(parents=True)
+    original = source.read_bytes()
+    if case == "hardlink":
+        target.hardlink_to(source)
+    else:
+        storage = target.with_name("d-05.tif") if case == "untouched" else tmp_path / "external.tif"
+        source.rename(storage)
+        source.symlink_to(storage)
+        if case == "shared":
+            target.symlink_to(storage)
+    redraw()
+    assert source.read_bytes() == original
+    assert target.read_bytes() != original
+
+
 def test_aliased_map_does_not_block_separate_storage(tmp_path, redraw):
     storage = tmp_path / "maps"
     storage.mkdir()

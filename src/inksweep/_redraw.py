@@ -27,7 +27,24 @@ def _backup(target: Path, previous: Path) -> Path | None:
     return backup
 
 
-def _publish(out: Path, roots: dict[str, Path], retained: set[Path]) -> None:
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _publish(out: Path, roots: dict[str, Path], retained: set[Path], readers: list[Path]) -> None:
+    # A reader TIFF may point into the output tree even when its directory is separate.
+    links = {}
+    for directory in readers:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_symlink() and entry.name.lower().endswith(".tif"):
+                    path = Path(entry.path)
+                    links[path] = _file_id(path)
+
     # Finish every backup before changing the first live directory entry.
     pending = []
     for subdir, root in roots.items():
@@ -56,7 +73,13 @@ def _publish(out: Path, roots: dict[str, Path], retained: set[Path]) -> None:
         for path, target, backup in sorted(pending, key=lambda item: item[1].name == "stats.json"):
             attempted.append((path, target, backup, path.lstat()))
             path.replace(target)
-    except (OSError, KeyboardInterrupt) as error:
+
+        # Check actual lookups while the backups are still available. This catches
+        # link chains and dangling links that began resolving during publication.
+        for source, original in links.items():
+            if _file_id(source) != original:
+                raise ValueError(f"redraw outputs overlap a linked reader map: {source}")
+    except (OSError, KeyboardInterrupt, ValueError) as error:
         for path, target, backup, staged in reversed(attempted):
             try:
                 # An interrupt can arrive on either side of the rename. Only
@@ -88,7 +111,7 @@ def _publish(out: Path, roots: dict[str, Path], retained: set[Path]) -> None:
 
 
 @contextmanager
-def staged_outputs(out: Path) -> Iterator[Callable[[str], Path]]:
+def staged_outputs(out: Path, readers: list[Path]) -> Iterator[Callable[[str], Path]]:
     """Yield a temporary root per output directory, then publish with stats.json last."""
     with ExitStack() as stack:
         roots: dict[str, Path] = {}
@@ -113,4 +136,4 @@ def staged_outputs(out: Path) -> Iterator[Callable[[str], Path]]:
             return roots[subdir]
 
         yield stage
-        _publish(out, roots, retained)
+        _publish(out, roots, retained, readers)

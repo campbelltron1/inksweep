@@ -201,7 +201,8 @@ comes from `surface.json` (`voxel_size_um`) or `--voxel-um`, never from a file n
 **Redrawing an ensemble.** Allow space for one new set of compressed outputs alongside the old files.
 If the filesystem lacks hard links, allow space for a backup copy of the old files too.
 Keep the reading and blind ensemble directories separate from one another and from reader maps,
-including when using symbolic links. Links to separate storage are fine.
+including when using symbolic links. Reader TIFFs can link to separate storage. If publishing a redraw
+changes which file a reader link points to or makes a broken link resolve, InkSweep rolls back the redraw.
 InkSweep finishes reading the maps and encoding the new files before replacing any previous results.
 A bad map or encoding error leaves the previous results intact. Files are then replaced individually,
 with `stats.json` last. On a rename error or Ctrl-C, InkSweep tries to restore the previous files.

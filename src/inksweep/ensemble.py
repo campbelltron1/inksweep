@@ -140,14 +140,13 @@ def _reader_map(path: Path, valid: np.ndarray) -> np.ndarray:
     return m.astype(np.float32, copy=False)
 
 
-def _check_map_directories(out: Path, cfg: EnsembleConfig) -> None:
-    """A linked output directory must not redirect writes to a reader or the other side."""
+def _reader_directories(out: Path, cfg: EnsembleConfig) -> list[Path]:
+    """Collect reader directories and reject overlapping ensemble directories."""
     ink = out / "ink"
     reading = ink / "ensemble"
     blind = reading / "blind"
     outputs = [p for p in (reading, blind) if p.is_dir()]
-    if not outputs:
-        return
+    directories = []
     if len(outputs) == 2 and reading.samefile(blind):
         raise ValueError(f"reading and blind ensemble directories overlap: {reading} and {blind}")
 
@@ -163,9 +162,11 @@ def _check_map_directories(out: Path, cfg: EnsembleConfig) -> None:
         for source in sources:
             if not source.is_dir():
                 continue
+            directories.append(source)
             for target in outputs:
                 if target.samefile(source):
                     raise ValueError(f"ensemble and reader directories overlap: {target} and {source}")
+    return directories
 
 
 def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[int]) -> dict:
@@ -203,8 +204,7 @@ def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[i
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
     out = Path(out_dir)
-    _check_map_directories(out, cfg)
-    with staged_outputs(out) as stage:
+    with staged_outputs(out, _reader_directories(out, cfg)) as stage:
         return _compute(out, surface, cfg, stage)
 
 
