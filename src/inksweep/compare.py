@@ -19,9 +19,12 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict, dataclass
+from itertools import combinations
+from os.path import samestat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Sequence
+from unicodedata import normalize
 
 import numpy as np
 
@@ -62,6 +65,50 @@ def reference_name(name: str, reader: str, orientation: str, d: int, n_layers: i
     if reader.startswith("hecate"):
         return f"{name}__{key}__L{n_layers}zc{(n_layers - 1) / 2 + d:.2f}{rev}.png"
     return f"{name}__{key}__L{n_layers}s{n_layers // 2 + d - 8}{rev}.tif"
+
+
+def _check_reference_aliases(out: Path, directory: Path, name: str, readers: Sequence[str],
+                             depths: Sequence[int], orientations: Sequence[str], reading: str,
+                             n_layers: int, *, exporting: bool) -> None:
+    """Check similar recipe keys against the filesystem that holds the references."""
+    groups: dict[str, list[str]] = {}
+    for reader in readers:
+        key = normalize("NFD", REFERENCE_KEYS.get(reader, reader)).casefold()
+        groups.setdefault(key, []).append(reader)
+
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        for orientation in orientations:
+            side = "reading" if orientation == reading else "blind"
+            for d in depths:
+                paths = [directory / reference_name(name, reader, orientation, d, n_layers)
+                         for reader in group
+                         if (out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif").is_file()]
+                if len(paths) > 1:
+                    _check_reference_paths(paths, exporting=exporting)
+
+
+def _check_reference_paths(paths: list[Path], *, exporting: bool) -> None:
+    if exporting:
+        # Even absent files can collide. Probe inside a private directory on the same volume.
+        directory = paths[0].parent
+        directory.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=directory) as probe:
+            for path in paths:
+                try:
+                    (Path(probe) / path.name).touch(exist_ok=False)
+                except FileExistsError:
+                    raise ValueError(f"readers use the same reference file: {path}") from None
+        return
+
+    # Comparison can run on a read-only volume. Distinct hard links and
+    # symlinks are valid even when they share the same pixels.
+    for a, b in combinations(paths, 2):
+        if a.is_file() and b.is_file() and samestat(a.lstat(), b.lstat()):
+            entries = {p.name for p in a.parent.iterdir()}
+            if not {a.name, b.name} <= entries:
+                raise ValueError(f"readers use the same reference file: {a} and {b}")
 
 
 _PIXEL_BLOCK = 128 * 1024
@@ -223,6 +270,8 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             storages: Optional[dict] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
     _validate_reference_selection(readers, depths, orientations, reading)
+    _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
+                             n_layers, exporting=False)
     out, ref_dir = Path(out_dir), Path(reference_dir)
     storages = storages or {}
     rows: list[MapComparison] = []
@@ -310,6 +359,8 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     import cv2
 
     _validate_reference_selection(readers, depths, orientations, reading)
+    _check_reference_aliases(Path(out_dir), Path(dest), name, readers, depths, orientations, reading,
+                             n_layers, exporting=True)
     out, dest = Path(out_dir), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     storages = storages or {}

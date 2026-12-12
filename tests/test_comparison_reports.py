@@ -526,3 +526,36 @@ def test_reference_api_rejects_ambiguous_map_selection(tmp_path, operation, sele
     with pytest.raises(ValueError, match="orientations|reading|readers|depths"):
         operation(tmp_path, dest, "sample", **args)
     assert not dest.exists()
+
+
+@pytest.mark.parametrize("operation", ["compare", "overwrite", "create"])
+def test_reference_aliases_follow_the_filesystem(tmp_path, operation):
+    readers = ["ink9_s42", "HYBRID_3D2D-SEED42"]
+    for reader in readers:
+        raw = tmp_path / "ink" / reader / "raw" / "reading"
+        raw.mkdir(parents=True)
+        tifffile.imwrite(raw / "d+00.tif", np.ones((3, 4), np.float32))
+    ref = tmp_path / "ref"
+    first, second = (ref / compare.reference_name("sample", r, "reverse", 0) for r in readers)
+    args = (tmp_path, ref, "sample", readers, [0], ["reverse"])
+    if operation != "create":
+        ref.mkdir()
+        tifffile.imwrite(first, np.full((3, 4), 255 if operation == "compare" else 42, np.uint8))
+        original = first.read_bytes()
+
+    if not (tmp_path / "INK").exists():
+        if operation == "compare":
+            second.hardlink_to(first)
+            assert compare.compare(*args)["summary"]["passed"] == 2
+        else:
+            assert compare.export_reference(*args) == 2
+            assert len(list(ref.iterdir())) == 2
+        return
+
+    with pytest.raises(ValueError, match="same reference file"):
+        (compare.compare if operation == "compare" else compare.export_reference)(*args)
+    if operation == "create":
+        assert not ref.exists() or not list(ref.iterdir())
+    else:
+        assert first.read_bytes() == original
+        assert len(list(ref.iterdir())) == 1
