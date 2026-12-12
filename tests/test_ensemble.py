@@ -402,3 +402,62 @@ def test_ensemble_bins_preserve_storage_defaults(settings, expected):
 
     readers = {name: {"spec": get_reader(name).describe()} for name in ("readerv3", "hecate")}
     assert E.ensemble_bins({"readers": readers, "settings": settings}) == {"readerv3": expected, "hecate": "fine"}
+
+
+@pytest.mark.parametrize(("models", "grey"), [
+    (["a", "ensemble"], False), (["Ensemble", "a"], True),
+    (["ink9_s42", "ink9-42"], False), (["ink9-43", "ink9_s43"], True),
+    (["ct", "a"], True), (["a", "ensemble_blind"], True),
+    (["a", "a_blind"], True), (["ink9-42_blind", "ink9_s42"], True),
+])
+def test_output_names_cannot_overwrite_maps_or_images(tmp_path, models, grey):
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(3), models, [0])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    cfg = E.EnsembleConfig(models, [0], [0], display_depth=0, grey=grey)
+    with pytest.raises(ValueError, match="output name"):
+        E.compute(out, surface, cfg)
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("command", ["run", "ensemble"])
+def test_output_names_protect_unselected_reader_maps(tmp_path, monkeypatch, command):
+    opened = Mock(side_effect=AssertionError("opened surface"))
+    monkeypatch.setattr(iox, "open_surface", opened)
+    readers = ["a", "b", "ensemble"]
+    if command == "run":
+        argv = ["run", "unused", "--out", str(tmp_path), "--readers", ",".join(readers)]
+    else:
+        (tmp_path / "ink.json").write_text(json.dumps({"readers": dict.fromkeys(readers, {})}))
+        argv = ["ensemble", str(tmp_path), "--surface", "unused"]
+    with pytest.raises(ValueError, match="output name.*ensemble"):
+        main([*argv, "--ensemble-models=a,b", "--no-grey"])
+    opened.assert_not_called()
+
+
+def test_output_names_allow_grey_only_overlap_when_disabled(tmp_path, monkeypatch):
+    models = ["a", "a_blind", "ct"]
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(3), models, [0])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
+    monkeypatch.setattr(iox, "open_surface", lambda *a, **kw: surface)
+    argv = ["ensemble", str(out), "--surface", "unused", "--ensemble-models", ",".join(models)]
+    assert main([*argv, "--no-grey"]) == 0
+    assert set(json.loads((out / "ink/stats.json").read_text())["models"]) == set(models)
+    with pytest.raises(ValueError, match="output name"):
+        main([*argv, "--grey"])
+
+
+def test_output_names_check_reader_directories_before_recipe_aliases():
+    with pytest.raises(ValueError, match="duplicate ensemble model"):
+        E.validate_models(["ink9_s42", "INK9_S42"])
+
+
+def test_output_names_protect_runner_maps_outside_the_ensemble(tmp_path):
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(3), ["a", "b", "ensemble"], [0])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    bins = E.ensemble_bins({"readers": {"a": {}, "b": {}, "ensemble": {}}})
+    cfg = E.EnsembleConfig(["a", "b"], [0], [0], display_depth=0, bins=bins)
+    with pytest.raises(ValueError, match="output name.*ensemble"):
+        E.compute(out, surface, cfg)
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before

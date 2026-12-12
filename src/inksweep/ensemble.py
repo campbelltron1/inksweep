@@ -78,13 +78,24 @@ def parse_flip(orientation: str) -> tuple[bool, bool]:
             "ud": (True, False), "lr": (False, True)}[orientation]
 
 
-def validate_models(models: Sequence[str]) -> None:
-    """A repeated name would give the same reader extra weight in the average."""
+def validate_models(models: Sequence[str], *, grey: bool = True, readers: Sequence[str] = ()) -> None:
+    """Keep reader maps, recipe statistics and grey images distinct on case-insensitive filesystems too."""
+    # The z-score maps go to ink/ensemble/ even if that reader was left out of --ensemble-models.
+    if any(name.casefold() == "ensemble" for name in (*readers, *models)):
+        raise ValueError("reserved ensemble output name: 'ensemble'")
+
     seen: set[str] = set()
+    outputs = {"ct", "ensemble", "ensemble_blind"} if grey else set()
     for model in models:
-        if model in seen:
+        if model.casefold() in seen:
             raise ValueError(f"duplicate ensemble model: {model!r}")
-        seen.add(model)
+        seen.add(model.casefold())
+        # The recipe's short name is also a stats.json key when grey images are disabled.
+        short = RECIPE_NAMES.get(model, model).casefold()
+        for key in (short, short + "_blind") if grey else (short,):
+            if key in outputs:
+                raise ValueError(f"conflicting ensemble output name {key!r} for model {model!r}")
+            outputs.add(key)
 
 
 @dataclass
@@ -126,7 +137,8 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
 
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
-    validate_models(cfg.models)
+    # A run records histogram modes for all readers, including those outside the ensemble.
+    validate_models(cfg.models, grey=cfg.grey, readers=list(cfg.bins))
     out = Path(out_dir)
     flip = parse_flip(cfg.orientation)
     h, w = surface.height, surface.width

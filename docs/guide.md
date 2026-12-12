@@ -219,6 +219,11 @@ Output directory:
 | `ink/valid.tif` | pixels with CT data in every layer |
 | `ink.json` | readers, checkpoints (sha256), every setting, timings and GPU memory peaks per map and reader, software versions |
 
+Choose distinct reader names, ignoring case. The ensemble writes its own maps to `ink/ensemble/`, so
+`ensemble` is reserved even for a reader left out of `--ensemble-models`. The recipe calls `ink9_s42`
+and `ink9_s43` `ink9-42` and `ink9-43` in `stats.json`. Avoid using either short name alongside its reader.
+Grey images also reserve `ct`, `ensemble_blind` and each selected reader's short name with `_blind` appended.
+
 **Map values.** The villa readers were trained with label smoothing 0.5, so their outputs sit between 0.25 and 0.75;
 their maps are `clip((p − 0.25) / 0.5, 0, 1)` (the model-card rescale). With `reference_storage` on (default) this is
 computed from the reference's own 8-bit value, `clip((trunc(255 p) − 64) / 128, 0, 1)`, which is exactly what the

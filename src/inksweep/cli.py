@@ -223,7 +223,8 @@ def _ensemble_cfg(a: argparse.Namespace, readers: Sequence[str], defaults: dict)
     from .ensemble import validate_models
 
     models = _csv(a.ensemble_models) or defaults.get("models") or list(readers)
-    validate_models(models)
+    grey = a.grey if a.grey is not None else defaults.get("grey", True)
+    validate_models(models, grey=grey, readers=readers)
     area = defaults.get("area")
     if a.area is not None:
         area = [int(v) for v in a.area.split(",")] if a.area else None
@@ -233,7 +234,7 @@ def _ensemble_cfg(a: argparse.Namespace, readers: Sequence[str], defaults: dict)
                 display_depth=a.display_depth if a.display_depth is not None else defaults.get("display_depth", 0),
                 orientation=a.display_orientation or defaults.get("orientation", "reading"),
                 area=tuple(area) if area is not None else None,
-                grey=a.grey if a.grey is not None else defaults.get("grey", True))
+                grey=grey)
 
 
 def cmd_run(a: argparse.Namespace) -> int:
