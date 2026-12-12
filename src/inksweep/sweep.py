@@ -322,6 +322,14 @@ def fast_batch(spec: ReaderSpec) -> int:
 
 
 # ----------------------------------------------------------------------------------------------- the engine
+def _file_identity(path: Path) -> Optional[tuple[int, int, int, int, int]]:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class Sweep:
     """GPU-resident sweep of one surface volume on one device."""
 
@@ -394,6 +402,7 @@ class Sweep:
         cfg = self.cfg
         side = cfg.side(orientation)
         p = self.done_path(spec, side, d)
+        before = {p: _file_identity(p)} if cfg.verify_output_hashes else {}
         rec = iox.read_receipt(p, spec.name, side, d)
         if rec is None:
             return None
@@ -463,10 +472,16 @@ class Sweep:
             if cfg.phase_merge == "select" and not cfg.need_masks and rec.get("full_phase_maps") is not True:
                 return None
             paths.extend(phases)
-        for path in paths:
-            if not iox.matches_receipt(self.out, path, rec, verify_hash=cfg.verify_output_hashes):
-                return None
-        return rec
+        if cfg.verify_output_hashes:
+            before.update((path, _file_identity(path)) for path in paths)
+        matches = all(iox.matches_receipt(self.out, path, rec, verify_hash=cfg.verify_output_hashes)
+                      for path in paths)
+        # A writer can replace an earlier TIFF or start a repair while we hash a later file.
+        # Check even on a mismatch, before deciding to overwrite the writer's work.
+        for path, identity in before.items():
+            if _file_identity(path) != identity:
+                raise RuntimeError(f"{path}: file changed during verification. Retry when writes have finished")
+        return rec if matches else None
 
     # ------------------------------------------------------------------ geometry
     def model_shape(self, spec: ReaderSpec, pad: tuple[int, int] = (0, 0)) -> tuple[int, int]:

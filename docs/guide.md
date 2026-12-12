@@ -154,7 +154,9 @@ resume checks the format without reading the TIFF contents, so it cannot detect 
 
 Use `run --verify-output-hashes` to record SHA-256 digests and check them on subsequent runs with that
 flag. This reads each requested TIFF in full. A missing or incorrect digest causes that map to be
-recomputed. Ensemble, depth mean, comparison and reference export check selected inputs for incomplete
+recomputed. If verification detects a change to the marker or a requested TIFF while hashing, the
+run stops. Retry after writes finish. This check does not lock the output directory.
+Ensemble, depth mean, comparison and reference export check selected inputs for incomplete
 writes and verify any recorded digests. Imported TIFFs without markers remain supported.
 
 Use distinct pads with `--keep-phases` because each pad determines one filename. Older runs without
