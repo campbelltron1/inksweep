@@ -247,3 +247,56 @@ def test_grey_names_stay_in_staging_directory(tmp_path, surface_name, reader):
     assert snapshot(tmp_path) == before
     cfg.grey = False
     assert ens.compute(tmp_path, surface, cfg)["surface"] == surface_name
+
+
+@pytest.mark.parametrize("alias", ["reading", "blind", "raw", "phase", "reversed", "both"])
+def test_aliased_map_directories_preserve_readers(tmp_path, redraw, alias):
+    ink = tmp_path / "ink"
+    reader = ink / "hecate"
+    ensemble = ink / "ensemble"
+    if alias == "reading":
+        ensemble.symlink_to(reader, target_is_directory=True)
+    elif alias == "reversed":
+        reader.rename(ensemble)
+        reader.symlink_to(ensemble, target_is_directory=True)
+    elif alias in ("raw", "phase"):
+        raw = reader / "raw" / "reading"
+        if alias == "phase":
+            raw = raw / "phase_0_0"
+        raw.mkdir(parents=True)
+        (raw / "d+00.tif").write_bytes(b"raw map")
+        ensemble.symlink_to(raw, target_is_directory=True)
+    else:
+        ensemble.mkdir()
+        target = reader / "blind" if alias == "blind" else ensemble
+        (ensemble / "blind").symlink_to(target, target_is_directory=True)
+
+    # Include the target files even when the directory is reached through a link.
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="overlap"):
+        redraw()
+    assert snapshot(tmp_path) == before
+
+
+def test_aliased_map_does_not_block_separate_storage(tmp_path, redraw):
+    storage = tmp_path / "maps"
+    storage.mkdir()
+    (tmp_path / "ink" / "ensemble").symlink_to(storage, target_is_directory=True)
+    redraw()
+    before = snapshot(tmp_path)
+    assert (storage / "blind" / "d+01.tif").is_file()
+    redraw()
+    assert snapshot(tmp_path) == before
+
+
+def test_aliased_map_protects_reader_outside_ensemble(tmp_path, redraw):
+    ink = tmp_path / "ink"
+    extra = ink / "extra"
+    extra.mkdir()
+    (ink / "ensemble").symlink_to(extra, target_is_directory=True)
+    surface = iox.SurfaceVolume(path=None, name="test", layers=np.ones((3, 9, 11), np.uint8), kind="mem")
+    cfg = ens.EnsembleConfig(["hecate", "other"], [0], [0], display_depth=0, bins={"extra": "fine"})
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="overlap"):
+        ens.compute(tmp_path, surface, cfg)
+    assert snapshot(tmp_path) == before

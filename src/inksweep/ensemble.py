@@ -139,6 +139,34 @@ def _reader_map(path: Path, valid: np.ndarray) -> np.ndarray:
     return m.astype(np.float32, copy=False)
 
 
+def _check_map_directories(out: Path, cfg: EnsembleConfig) -> None:
+    """A linked output directory must not redirect writes to a reader or the other side."""
+    ink = out / "ink"
+    reading = ink / "ensemble"
+    blind = reading / "blind"
+    outputs = [p for p in (reading, blind) if p.is_dir()]
+    if not outputs:
+        return
+    if len(outputs) == 2 and reading.samefile(blind):
+        raise ValueError(f"reading and blind ensemble directories overlap: {reading} and {blind}")
+
+    # Runs record bins even for readers omitted from the ensemble.
+    for model in dict.fromkeys([*cfg.models, *cfg.bins]):
+        reader = ink / model
+        sources = [reader, reader / "blind"]
+        for side in ("reading", "blind"):
+            raw = reader / "raw" / side
+            if raw.is_dir():
+                sources.append(raw)
+                sources.extend(raw.glob("phase_*"))
+        for source in sources:
+            if not source.is_dir():
+                continue
+            for target in outputs:
+                if target.samefile(source):
+                    raise ValueError(f"ensemble and reader directories overlap: {target} and {source}")
+
+
 def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[int]) -> dict:
     """Check the maps needed at each output depth before replacing any ensemble files."""
     ens = stats["ensemble"]
@@ -174,6 +202,7 @@ def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[i
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
     out = Path(out_dir)
+    _check_map_directories(out, cfg)
     with staged_outputs(out) as stage:
         return _compute(out, surface, cfg, stage)
 
