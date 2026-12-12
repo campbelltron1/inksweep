@@ -10,7 +10,7 @@ the blind side is shown with the reading side's statistics, never its own.
   ``sd = sqrt(max(E[v^2] - mean^2, 0)) + 1e-6``);
 * ensemble: mean of the models' z-scores ``(map - mean) / sd`` (float32, summed in recipe order); one ensemble stretch
   ``p1 .. p99.5`` over a fixed grid (every 8th row and column, from 4) of valid pixels at every depth where all
-  models exist;
+  models exist. If the grid misses all valid pixels, shift it to include the first valid pixel;
 * CT: layer ``L//2 + d``, one stretch ``p1 .. p99.5`` of the valid pixels of layers ``L//2 - 15 .. L//2 + 15``;
 * images: ``uint8(clip((x - lo) / (hi - lo), 0, 1) * 255)``, invalid pixels black, reading orientation = rotated
   180 degrees (configurable).
@@ -102,16 +102,19 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
     lo_l, hi_l = max(0, mid - 15), min(surface.n_layers - 1, mid + 15)
     valid = np.zeros((surface.height, surface.width), bool)
     hist = np.zeros(256, np.int64)
-    layers: dict[int, list[np.ndarray]] = {}
+    ct = {d: np.empty(valid.shape, dtype=np.uint8) for d in write_depths}
     for r0, blk in surface.iter_row_blocks(128):
         g = (blk > 0).all(0)
-        valid[r0:r0 + blk.shape[1]] = g
+        r1 = r0 + blk.shape[1]
+        valid[r0:r1] = g
         sel = blk[lo_l:hi_l + 1]
         hist += np.bincount(sel[:, g].ravel(), minlength=256)
-        for d in write_depths:
-            layers.setdefault(d, []).append(blk[mid + d])
+        for d, layer in ct.items():
+            layer[r0:r1] = blk[mid + d]
+        del sel, blk  # Release the decoded block before reading the next one.
+    if not valid.any():
+        raise ValueError(f"{surface.name}: surface contains no valid pixels")
     ct_lo, ct_hi = pct_hist(hist, np.arange(256, dtype=float), [P_LO, P_HI])
-    ct = {d: np.concatenate(v, axis=0) for d, v in layers.items()}
     return valid, [ct_lo, ct_hi], dict(ct=ct, layers=[lo_l, hi_l], mid=mid)
 
 
@@ -122,8 +125,12 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
     sub = np.zeros_like(valid)
-    sub[SUB // 2::SUB, SUB // 2::SUB] = True
-    sub &= valid
+    grid = np.s_[SUB // 2::SUB, SUB // 2::SUB]
+    if not valid[grid].any():
+        # Keep the sampling stride, shifting its phase to include a valid pixel.
+        row, col = np.unravel_index(valid.argmax(), valid.shape)
+        grid = np.s_[row % SUB::SUB, col % SUB::SUB]
+    sub[grid] = valid[grid]
     stats: dict = dict(surface=surface.name, H=h, W=w, valid_px=int(valid.sum()),
                        ct=dict(p1=ct_lo, p99_5=ct_hi, layers=ctx["layers"]), models={})
     subs: dict[str, np.ndarray] = {}
@@ -233,15 +240,16 @@ def overlay(ct: np.ndarray, ct_lo: float, ct_hi: float, e: np.ndarray, e_lo: flo
     import cv2
 
     st = STYLES[cfg.style]
+    if cfg.area is not None:
+        x0, y0, x1, y1 = cfg.area
+        ct = ct[y0:y1, x0:x1]
+        e = e[y0:y1, x0:x1]
+        valid = valid[y0:y1, x0:x1]
     ct_u8 = (np.clip((ct - ct_lo) / max(ct_hi - ct_lo, 1e-9), 0, 1) * 255).astype(np.uint8)
     ct_u8[~valid] = 0
     ink_u8 = (np.clip((e - e_lo) / max(e_hi - e_lo, 1e-9), 0, 1) * 255).astype(np.uint8)
     ink_u8[~valid] = 0
-    v = valid
-    if cfg.area is not None:
-        x0, y0, x1, y1 = cfg.area
-        ct_u8, ink_u8, v = ct_u8[y0:y1, x0:x1], ink_u8[y0:y1, x0:x1], v[y0:y1, x0:x1]
-    ct_r, ink_r, v_r = orient(ct_u8, flip), orient(ink_u8, flip), orient(v, flip)
+    ct_r, ink_r, v_r = orient(ct_u8, flip), orient(ink_u8, flip), orient(valid, flip)
     img = np.repeat(ct_r[..., None], 3, -1).astype(np.float32)
     if st["ct_dim"] != 1.0:
         img *= np.float32(st["ct_dim"])

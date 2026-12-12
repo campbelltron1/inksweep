@@ -37,6 +37,70 @@ def write_case(tmp_path, rng, models, depths, h=64, w=80, n_layers=66):
     return vol, out, maps
 
 
+@pytest.mark.parametrize("shape, points, sampled", [
+    ((27, 26), [(17, 10), (17, 18), (18, 18)], [(17, 10), (17, 18)]),
+    ((3, 3), [(1, 2), (2, 2)], [(1, 2)]),
+    ((18, 20), [(1, 2), (2, 2), (9, 10)], [(1, 2), (9, 10)]),
+])
+def test_ensemble_without_valid_pixels_on_default_grid(tmp_path, shape, points, sampled):
+    models = ["hecate", "other"]
+    vol, out, maps = write_case(tmp_path, np.random.default_rng(42), models, [0], *shape)
+    vol.fill(0)
+    y, x = zip(*points)
+    vol[:, y, x] = 80
+    surface = iox.SurfaceVolume(path=None, name="sparse", layers=vol, kind="mem")
+    cfg = E.EnsembleConfig(models, [0], [0], display_depth=0, grey=False)
+    stats = E.compute(out, surface, cfg)
+
+    z = []
+    for model in models:
+        s = stats["models"][model]
+        z.append((maps[model, "reading", 0] - s["mean"]) / s["sd"])
+    expected = (z[0] + z[1]) / 2
+    sy, sx = zip(*sampled)
+    ensemble = stats["ensemble"]
+    assert ensemble["n_grid"] == len(sampled)
+    np.testing.assert_array_equal(
+        [ensemble["p1"], ensemble["p99_5"]],
+        np.percentile(expected[sy, sx], [E.P_LO, E.P_HI]),
+    )
+    stored = iox.read_tif(out / "ink" / "ensemble" / f"{depth_tag(0)}.tif")
+    np.testing.assert_array_equal(stored[y, x], expected[y, x])
+    assert np.count_nonzero(stored[~surface.valid_mask()]) == 0
+
+
+def test_ensemble_without_valid_pixels_fails_before_writing(tmp_path):
+    vol = np.zeros((3, 9, 9), dtype=np.uint8)
+    out = tmp_path / "run"
+    surface = iox.SurfaceVolume(path=None, name="empty", layers=vol, kind="mem")
+    cfg = E.EnsembleConfig(["hecate"], [0], [0], display_depth=0)
+    with pytest.raises(ValueError, match="contains no valid pixels"):
+        E.compute(out, surface, cfg)
+    assert not out.exists()
+
+
+def test_ct_planes_survive_reused_row_buffer(monkeypatch):
+    rng = np.random.default_rng(19)
+    vol = rng.integers(0, 65536, (5, 271, 13), dtype=np.uint16)
+    surface = iox.SurfaceVolume(path=None, name="tall", layers=vol, kind="mem")
+
+    def blocks(block):
+        buf = np.empty((5, block, surface.width), dtype=np.uint8)
+        for row in range(0, surface.height, block):
+            data = surface.read(rows=(row, row + block))
+            view = buf[:, :data.shape[1]]
+            view[:] = data
+            yield row, view
+
+    monkeypatch.setattr(surface, "iter_row_blocks", blocks)
+    valid, stretch, ctx = E._ct_stats(surface, [-2, 1])
+    pixels = (vol >> 8).astype(np.uint8)
+    np.testing.assert_array_equal(valid, (pixels > 0).all(0))
+    np.testing.assert_allclose(stretch, np.percentile(pixels[:, valid], [E.P_LO, E.P_HI]))
+    for d in (-2, 1):
+        np.testing.assert_array_equal(ctx["ct"][d], pixels[2 + d])
+
+
 def reference_stats(vol, maps, models, villa, stat_depths):
     """Transcription of ensemble_maps.py main() up to the ensemble stretch."""
     n66 = vol.shape[0]
