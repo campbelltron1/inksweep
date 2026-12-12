@@ -207,8 +207,9 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     for raw, target, storage in maps:
         q = quantise(iox.read_tif(raw), storage)
         if target.suffix == ".png":
-            if not cv2.imwrite(str(target), q):
-                raise OSError(target)
+            with iox.atomic_path(target) as tmp:
+                if not cv2.imwrite(str(tmp), q):
+                    raise OSError(target)
         else:
             iox.write_tif(target, q, compression="lzw")
         del q  # Release the encoded map before reading the next float TIFF.

@@ -59,3 +59,42 @@ def test_atomic_output_failure(tmp_path, monkeypatch, format, failure):
     else:
         assert json.loads(path.read_text()) == value
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("case", ["symlink", "hardlink", "write_failure"])
+def test_export_reference_png_replaces_the_file_only_on_success(tmp_path, monkeypatch, case):
+    import cv2
+    from inksweep import cli
+
+    raw = tmp_path / "ink/hecate/raw/reading/d+00.tif"
+    values = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
+    io.write_tif(raw, values)
+    original = raw.read_bytes()
+    dest = tmp_path / "refs"
+    args = ["export-reference", str(tmp_path), str(dest), "--name", "seg", "--readers", "hecate", "--depths=0"]
+    dest.mkdir()
+    png = dest / "seg__hecate__L66zc32.50_reverse.png"
+    if case == "write_failure":
+        png.write_bytes(b"previous")
+
+        def fail_write(path, image):
+            Path(path).write_bytes(b"partial")
+            return False
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cv2, "imwrite", fail_write)
+            with pytest.raises(OSError):
+                cli.main(args)
+        assert png.read_bytes() == b"previous"
+        assert list(dest.iterdir()) == [png]
+    elif case == "symlink":
+        png.symlink_to(raw)
+    else:
+        png.hardlink_to(raw)
+
+    assert cli.main(args) == 0
+    assert raw.read_bytes() == original
+    assert not png.is_symlink()
+    assert list(dest.iterdir()) == [png]
+    ok, expected = cv2.imencode(".png", np.arange(256, dtype=np.uint8).reshape(16, 16))
+    assert ok and png.read_bytes() == expected.tobytes()
