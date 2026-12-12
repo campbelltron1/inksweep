@@ -8,7 +8,7 @@ Accepted inputs (:func:`open_surface`):
   write it);
 * a **TIFF-stack directory**: ``00.tif, 01.tif, ...`` (numerically sorted, as ``vc_render_tifxyz`` writes them), or a
   directory with such a ``layers/`` folder; uint16 layers are reduced to 8 bit with ``>> 8`` (as v8-in reads them);
-* a **multi-page TIFF** ``(L, H, W)``.
+* a **multi-page grayscale TIFF** ``(L, H, W)``.
 
 Layer ``i`` is taken to sit at depth ``d = i - L // 2`` (the contract); nothing is reordered on reading.
 
@@ -21,6 +21,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
@@ -104,31 +105,52 @@ def _open_zarr(path: Path) -> Any:
 
 
 def _layer_files(folder: Path) -> list[Path]:
-    files = [p for p in folder.iterdir() if p.is_file() and LAYER_FILE.match(p.name)]
-    return sorted(files, key=lambda p: int(LAYER_FILE.match(p.name).group(1)))  # type: ignore[union-attr]
+    indexed_files = []
+    for path in folder.iterdir():
+        match = LAYER_FILE.match(path.name)
+        if match and path.is_file():
+            indexed_files.append((int(match.group(1)), path))
+    indexed_files.sort()
+    for (previous_index, previous_path), (index, path) in pairwise(indexed_files):
+        if index == previous_index:
+            raise ValueError(f"{folder}: duplicate TIFF layer index {index} in {previous_path.name} and {path.name}")
+    return [path for _, path in indexed_files]
+
+
+def _read_tiff_layer(path: Path) -> np.ndarray:
+    import tifffile
+
+    with tifffile.TiffFile(path) as tif:
+        if len(tif.pages) != 1:
+            raise ValueError(f"{path}: expected a single 2D layer, got {len(tif.pages)} TIFF pages")
+        # Use the physical sample layout even if metadata names the samples as channels.
+        page = tif.pages[0]
+        if len(tif.series) != 1:
+            raise ValueError(f"{path}: expected a single 2D layer, got {len(tif.series)} TIFF series")
+        if tif.series[0].shape != page.shape:
+            raise ValueError(f"{path}: expected a single 2D layer, got TIFF shape {tif.series[0].shape}")
+        if page.axes == "YX":
+            return page.asarray()
+        if page.axes == "YXS":
+            return page.asarray()[..., 0]
+        if page.axes == "SYX":
+            return page.asarray()[0]
+        raise ValueError(f"{path}: expected a single 2D layer, got TIFF axes {page.axes}")
 
 
 class TiffStack:
     """Lazy ``(L, H, W)`` view of numbered layer TIFFs (each read whole on first use and cached)."""
 
     def __init__(self, files: Sequence[Path]) -> None:
-        import tifffile
-
         self.files = list(files)
-        first = tifffile.imread(self.files[0])
-        if first.ndim == 3:
-            first = first[..., 0]
+        first = _read_tiff_layer(self.files[0])
         self.shape = (len(self.files),) + tuple(int(v) for v in first.shape)
         self.dtype = first.dtype
         self._cache: dict[int, np.ndarray] = {0: to_uint8(first)}
 
     def _layer(self, i: int) -> np.ndarray:
-        import tifffile
-
         if i not in self._cache:
-            a = tifffile.imread(self.files[i])
-            if a.ndim == 3:
-                a = a[..., 0]
+            a = _read_tiff_layer(self.files[i])
             if a.shape != self.shape[1:]:
                 raise ValueError(f"{self.files[i]}: shape {a.shape} differs from {self.shape[1:]}")
             self._cache[i] = to_uint8(a)
@@ -173,17 +195,27 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
     elif p.is_dir() and (p.suffix == ".zarr" or (p / ".zgroup").exists() or (p / ".zarray").exists()
                          or (p / "zarr.json").exists()):
         layers, kind = _open_zarr(p), "zarr"
-    elif p.is_dir() and _layer_files(p):
-        layers, kind = TiffStack(_layer_files(p)), "tiffdir"
-    elif p.is_dir() and (p / "layers").is_dir() and _layer_files(p / "layers"):
-        layers, kind = TiffStack(_layer_files(p / "layers")), "tiffdir"
+    elif p.is_dir() and (files := _layer_files(p)):
+        layers, kind = TiffStack(files), "tiffdir"
+    elif p.is_dir() and (p / "layers").is_dir() and (files := _layer_files(p / "layers")):
+        layers, kind = TiffStack(files), "tiffdir"
         meta = read_surface_json(p)
     elif p.is_file() and p.suffix.lower() in (".tif", ".tiff"):
         import tifffile
 
-        layers, kind = tifffile.imread(p), "tiff"
-        if layers.ndim != 3:
-            raise ValueError(f"{p}: expected a multi-page (L, H, W) TIFF, got shape {layers.shape}")
+        with tifffile.TiffFile(p) as tif:
+            if len(tif.series) != 1:
+                raise ValueError(f"{p}: expected one TIFF image series, got {len(tif.series)}")
+            series = tif.series[0]
+            # tifffile uses I or Q for unlabeled page sequences and Z for explicit depth.
+            if series.keyframe.samplesperpixel != 1 or series.axes not in ("IYX", "QYX", "ZYX"):
+                raise ValueError(
+                    f"{p}: expected a multi-page grayscale (L, H, W) TIFF, "
+                    f"got TIFF axes {series.axes}, shape {series.shape}, "
+                    f"{series.keyframe.samplesperpixel} sample(s) per pixel"
+                )
+            layers = series.asarray()
+        kind = "tiff"
         layers = to_uint8(layers)
     else:
         raise ValueError(f"{p}: not a surface volume (layers.zarr dir, zarr, TIFF-stack dir or multi-page TIFF)")

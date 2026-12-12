@@ -1,0 +1,130 @@
+import numpy as np
+import pytest
+import tifffile
+
+from inksweep.io import open_surface
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_duplicate_layer_index(tmp_path, nested):
+    folder = tmp_path / "layers" if nested else tmp_path
+    folder.mkdir(exist_ok=True)
+    for name, value in [("001.tiff", 41), ("1.tif", 73)]:
+        tifffile.imwrite(folder / name, np.full((4, 5), value, np.uint8))
+    with pytest.raises(ValueError, match=r"duplicate TIFF layer index 1.*001\.tiff.*1\.tif"):
+        open_surface(tmp_path)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_unique_layer_indices_sort_numerically(tmp_path, nested):
+    folder = tmp_path / "layers" if nested else tmp_path
+    folder.mkdir(exist_ok=True)
+    for name, value in [("10.tiff", 10), ("2.TIF", 2), ("0004.tif", 4), ("aux.tif", 99)]:
+        tifffile.imwrite(folder / name, np.full((4, 5), value, np.uint8))
+    expected = np.broadcast_to(np.array([2, 4, 10], dtype=np.uint8)[:, None, None], (3, 4, 5))
+    np.testing.assert_array_equal(open_surface(tmp_path).read(), expected)
+
+
+@pytest.mark.parametrize("planarconfig,axes", [
+    ("contig", "YXS"), ("separate", "SYX"), ("contig", "YXC"), ("separate", "CYX"),
+])
+def test_numbered_color_tiff_reads_first_sample(tmp_path, planarconfig, axes):
+    first = np.arange(35, dtype=np.uint8).reshape(5, 7)
+    rgb = np.stack((first, first + 50, first + 100), axis=-1)
+    if planarconfig == "separate":
+        rgb = np.moveaxis(rgb, -1, 0)
+    tifffile.imwrite(tmp_path / "00.tif", rgb, photometric="rgb", planarconfig=planarconfig,
+                     metadata={"axes": axes})
+    tifffile.imwrite(tmp_path / "01.tif", first + 1, photometric="minisblack")
+    surface = open_surface(tmp_path)
+    np.testing.assert_array_equal(surface.read(), np.stack((first, first + 1)))
+    np.testing.assert_array_equal(surface.read(rows=(1, 4), cols=(2, 6))[0], first[1:4, 2:6])
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_numbered_tiff_requires_one_image_per_file(tmp_path, index):
+    gray = np.arange(35, dtype=np.uint8).reshape(5, 7)
+    for layer in range(2):
+        values = np.stack((gray, gray + 1)) if layer == index else gray
+        tifffile.imwrite(tmp_path / f"{layer:02d}.tif", values, photometric="minisblack")
+    with pytest.raises(ValueError, match="expected a single 2D layer"):
+        open_surface(tmp_path).read()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_numbered_layer_rejects_extra_top_level_page(tmp_path, index):
+    image = np.arange(35, dtype=np.uint8).reshape(5, 7)
+    for layer in range(2):
+        with tifffile.TiffWriter(tmp_path / f"{layer:02d}.tif") as tif:
+            tif.write(image, photometric="minisblack")
+            if layer == index:
+                tif.write(image[:2], photometric="minisblack")
+    with pytest.raises(ValueError, match=rf"{index:02d}\.tif: expected a single 2D layer"):
+        open_surface(tmp_path).read()
+
+
+def test_standalone_stack_rejects_multiple_series(tmp_path):
+    path = tmp_path / "volume.tif"
+    stack = np.arange(70, dtype=np.uint8).reshape(2, 5, 7)
+    with tifffile.TiffWriter(path) as tif:
+        tif.write(stack, photometric="minisblack")
+        tif.write(stack[0].astype(np.uint16), photometric="minisblack")
+    with pytest.raises(ValueError, match="expected one TIFF image series"):
+        open_surface(path)
+
+
+def test_numbered_layer_accepts_a_subifd_pyramid(tmp_path):
+    image = np.arange(48, dtype=np.uint8).reshape(6, 8)
+    with tifffile.TiffWriter(tmp_path / "00.tif") as tif:
+        tif.write(image, photometric="minisblack", subifds=1)
+        tif.write(image[::2, ::2], photometric="minisblack", subfiletype=1)
+    np.testing.assert_array_equal(open_surface(tmp_path).read(), image[None])
+
+
+@pytest.mark.parametrize("flavor", ["ome", "imagej"])
+@pytest.mark.parametrize("axis", ["T", "C"])
+def test_grayscale_tiff_rejects_time_and_channel_stacks(tmp_path, flavor, axis):
+    path = tmp_path / "stack.tif"
+    tifffile.imwrite(
+        path, np.zeros((3, 7, 11), dtype=np.uint8),
+        photometric="minisblack", metadata={"axes": axis + "YX"}, **{flavor: True},
+    )
+    with pytest.raises(ValueError, match=rf"TIFF axes {axis}YX"):
+        open_surface(path)
+
+
+@pytest.mark.parametrize("settings", [
+    {},
+    {"metadata": None},
+    {"ome": True, "metadata": {"axes": "ZYX"}},
+    {"imagej": True, "metadata": {"axes": "ZYX"}},
+])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_grayscale_tiff_accepts_depth_and_generic_pages(tmp_path, settings, dtype):
+    path = tmp_path / "depth.tif"
+    expected = np.arange(3 * 7 * 11, dtype=np.uint8).reshape(3, 7, 11)
+    values = expected if dtype == np.uint8 else (expected.astype(dtype) << 8) | 7
+    tifffile.imwrite(path, values, photometric="minisblack", **settings)
+    surface = open_surface(path)
+    np.testing.assert_array_equal(surface.read(), expected)
+    np.testing.assert_array_equal(surface.read(rows=(1, 5), cols=(2, 8)), expected[:, 1:5, 2:8])
+
+
+@pytest.mark.parametrize("planarconfig,shape", [
+    ("contig", (7, 11, 3)),
+    ("separate", (3, 7, 11)),
+])
+def test_color_tiff_cannot_be_read_as_a_depth_stack(tmp_path, planarconfig, shape):
+    path = tmp_path / "rgb.tif"
+    tifffile.imwrite(path, np.zeros(shape, dtype=np.uint8),
+                     photometric="rgb", planarconfig=planarconfig)
+    with pytest.raises(ValueError, match="expected a multi-page"):
+        open_surface(path)
+
+
+def test_planar_rgb_cannot_be_labeled_as_depth(tmp_path):
+    path = tmp_path / "color.tif"
+    tifffile.imwrite(path, np.zeros((3, 7, 11), dtype=np.uint8), photometric="rgb",
+                     planarconfig="separate", metadata={"axes": "ZYX"})
+    with pytest.raises(ValueError, match="expected a multi-page"):
+        open_surface(path)

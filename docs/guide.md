@@ -95,6 +95,9 @@ status is 1 when a check failed; `--json` prints the checks for a bug report.
 8. **A render you already have** (a VC3D zarr, a folder of `00.tif`, `01.tif`, …, or a multi-page TIFF) works as
    input with `--voxel-um VOXEL_UM`; layer i is read as depth d = i − L//2. If it is stacked towards the scroll axis,
    pass `--reading forward` (the depth labels then count inward), or render it again with `--normal-sign auto`.
+   Each numbered file must contain one image with a unique numeric index (`1.tif` and `01.tiff` collide).
+   For color layers the first sample is used. A standalone TIFF must be a single grayscale series with
+   depth (`ZYX`) or unlabeled pages (`IYX`, `QYX`). Export channels and time points separately.
    `inksweep compare-render YOURS.zarr sv` shows how it differs from inksweep's render of the same mesh.
 9. **Tile phases:** `--phase 0,0 --phase 40,200 --phase-merge mean` averages two tile grids, so that a letter's maps do
    not depend on where it falls in the grid; the recipe's `select` merge is specific to its joined segment.
