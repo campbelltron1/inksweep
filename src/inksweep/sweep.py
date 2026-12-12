@@ -844,7 +844,7 @@ class Sweep:
         with numerics(spec, self.cfg):
             for o, d in todo:
                 rec = self.run_map(spec, module, d, o)
-                LOG.info("%s %s %s: %d tiles in %.1fs (%.0f tiles/s)", spec.name, rec.side, depth_tag(d),
+                LOG.info("%s %s %s: %d tiles in %.1fs (%.2f tiles/s)", spec.name, rec.side, depth_tag(d),
                          rec.tiles, rec.seconds, rec.tiles / max(rec.seconds, 1e-9))
                 records.append(rec)
                 if on_map is not None:

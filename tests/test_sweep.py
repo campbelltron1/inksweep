@@ -14,7 +14,7 @@ from torch import nn
 
 from inksweep import io as iox
 from inksweep.readers.spec import ReaderSpec
-from inksweep.sweep import Sweep, SweepConfig
+from inksweep.sweep import MapRecord, Sweep, SweepConfig
 from inksweep.tiling import hann_window, inside_mask_positions, sliding_positions, v8in_coverage, \
     v8in_gaussian_window, window_indices
 
@@ -587,3 +587,13 @@ def test_default_resume_repairs_only_requested_digest(tmp_path, monkeypatch, art
     cfg.keep_raw = cfg.keep_phases = True
     assert [r.depth for r in sweep.run_reader(spec, None)] == [1]
     assert sweep.run_reader(spec, None) == []
+
+
+def test_slow_reader_logs_fractional_throughput(tmp_path, monkeypatch, caplog):
+    cfg = SweepConfig(depths=[0], orientations=("reverse",))
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    rec = MapRecord("fake", "reverse", "reading", 0, seconds=87.04, tiles=25, shape_model=(70, 101))
+    monkeypatch.setattr(sweep, "run_map", lambda *args: rec)
+    with caplog.at_level("INFO", logger="inksweep"):
+        sweep.run_reader(fake_spec(), None)
+    assert "0.29 tiles/s" in caplog.text
