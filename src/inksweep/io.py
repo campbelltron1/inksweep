@@ -208,27 +208,51 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
     h, w = (int(v) for v in shape)
     if kind == "npz":
         parts = rest.split(":")
+        if len(parts) > 3:
+            raise ValueError("expected phase mask npz:PATH[:VALUES[:NODE_PX]]")
         path = parts[0]
         values = tuple(int(v) for v in parts[1].split(",")) if len(parts) > 1 and parts[1] else (1, 4)
         node_px = int(parts[2]) if len(parts) > 2 else 20
-        source = np.load(path)["source"]
-        px = np.repeat(np.repeat(source, node_px, 0), node_px, 1)
-        mask = np.isin(px, values)
+        if node_px <= 0:
+            raise ValueError("node pixel size must be positive")
+        archive = np.load(path)
+        if isinstance(archive, np.ndarray):
+            raise ValueError(f"phase mask needs an NPZ archive: {path}")
+        with archive:
+            try:
+                source = archive["source"]
+            except KeyError as exc:
+                raise ValueError(f"phase mask archive must contain a source array: {path}") from exc
+        if not isinstance(source, np.ndarray) or source.ndim != 2:
+            raise ValueError(f"phase mask source must be two-dimensional: {path}")
+
+        # Select nodes before expanding. Clip the last row and column to the render.
+        hh, ww = min(h, source.shape[0] * node_px), min(w, source.shape[1] * node_px)
+        node_px = min(node_px, max(hh, ww, 1))
+        rows = np.arange(0, hh, node_px)
+        cols = np.arange(0, ww, node_px)
+        nodes = np.isin(source[:rows.size, :cols.size], values)
+        mask = nodes.repeat(np.minimum(node_px, ww - cols), axis=1)
+        mask = mask.repeat(np.minimum(node_px, hh - rows), axis=0)
+        if mask.shape == (h, w):
+            return mask
         out = np.zeros((h, w), bool)
-        hh, ww = min(h, mask.shape[0]), min(w, mask.shape[1])
-        out[:hh, :ww] = mask[:hh, :ww]
+        out[:hh, :ww] = mask
         return out
     if kind == "npy":
-        mask = np.load(rest).astype(bool)
+        mask = np.load(rest)
+        if not isinstance(mask, np.ndarray):
+            mask.close()
+            raise ValueError(f"phase mask needs an NPY array: {rest}")
     elif kind == "tif":
         import tifffile
 
-        mask = tifffile.imread(rest) != 0
+        mask = tifffile.imread(rest)
     else:
         raise ValueError(f"unknown phase-mask spec {spec!r} (npz:, npy: or tif:)")
     if mask.shape != (h, w):
         raise ValueError(f"phase mask {mask.shape} != render {(h, w)}")
-    return mask
+    return mask.astype(bool, copy=False)
 
 
 # ----------------------------------------------------------------------------------------------- outputs

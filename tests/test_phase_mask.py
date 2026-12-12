@@ -1,0 +1,97 @@
+import zipfile
+
+import numpy as np
+import pytest
+import tifffile
+
+from inksweep.io import load_phase_mask
+
+
+@pytest.mark.parametrize("shape", [(3, 5), (5, 3), (6, 9), (8, 11), (7, 3), (2, 10), (0, 5), (5, 0)])
+def test_node_mask_clips_partial_nodes_and_pads_with_false(tmp_path, shape):
+    path = tmp_path / "nodes.npz"
+    source = np.array([[0, 2, 4], [4, 1, 2]], dtype=np.int16)
+    np.savez_compressed(path, source=source)
+    expected = np.zeros(shape, bool)
+    for row in range(min(shape[0], 6)):
+        for col in range(min(shape[1], 9)):
+            expected[row, col] = source[row // 3, col // 3] in (2, 4)
+    actual = load_phase_mask(f"npz:{path}:2,4:3", shape)
+    assert actual.dtype == bool
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_crop_selects_only_intersecting_nodes(tmp_path, monkeypatch):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=np.ones((12, 30), dtype=np.int32))
+    isin = np.isin
+
+    def check_extent(nodes, values):
+        assert nodes.shape == (1, 2)
+        return isin(nodes, values)
+
+    monkeypatch.setattr(np, "isin", check_extent)
+    assert load_phase_mask(f"npz:{path}", (4, 21)).all()
+
+
+@pytest.mark.parametrize("pitch", [0, -1])
+def test_node_pitch_must_be_positive(tmp_path, pitch):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=np.ones((1, 1)))
+    with pytest.raises(ValueError, match="node pixel size must be positive"):
+        load_phase_mask(f"npz:{path}::{pitch}", (4, 5))
+
+
+@pytest.mark.parametrize("source", [np.array(1), np.ones(3), np.ones((2, 3, 1))])
+def test_invalid_node_shape(tmp_path, source):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=source)
+    with pytest.raises(ValueError, match="two-dimensional"):
+        load_phase_mask(f"npz:{path}", (3, 5))
+
+
+def test_missing_or_non_array_source(tmp_path):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, other=np.ones((2, 3)))
+    with pytest.raises(ValueError, match="must contain a source array"):
+        load_phase_mask(f"npz:{path}", (2, 3))
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("source", b"not an array")
+    with pytest.raises(ValueError, match="two-dimensional"):
+        load_phase_mask(f"npz:{path}", (2, 3))
+
+
+def test_wrong_mask_format(tmp_path):
+    mask = np.ones((2, 3))
+    np.save(tmp_path / "mask.npy", mask)
+    np.savez(tmp_path / "nodes.npz", source=mask)
+    with pytest.raises(ValueError, match="NPZ archive"):
+        load_phase_mask(f"npz:{tmp_path / 'mask.npy'}", mask.shape)
+    with pytest.raises(ValueError, match="NPY array"):
+        load_phase_mask(f"npy:{tmp_path / 'nodes.npz'}", mask.shape)
+
+
+@pytest.mark.parametrize("kind", ["npy", "tif"])
+def test_render_mask_keeps_nonzero_pixels_and_checks_shape(tmp_path, kind):
+    path = tmp_path / f"mask.{kind}"
+    data = np.array([[0, -1, 2], [1, 0, 0]], dtype=np.int16)
+    (np.save if kind == "npy" else tifffile.imwrite)(path, data)
+    mask = load_phase_mask(f"{kind}:{path}", data.shape)
+    assert mask.dtype == bool
+    np.testing.assert_array_equal(mask, data != 0)
+    with pytest.raises(ValueError, match="!= render"):
+        load_phase_mask(f"{kind}:{path}", (3, 2))
+
+
+def test_single_node_can_cover_the_entire_render(tmp_path):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=np.array([[4, 0]]))
+    mask = load_phase_mask(f"npz:{path}::{2**64}", (4, 5))
+    np.testing.assert_array_equal(mask, np.ones((4, 5), bool))
+
+
+def test_extra_node_mask_fields_are_not_silently_ignored(tmp_path):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=np.array([[1]]))
+    with pytest.raises(ValueError, match="expected phase mask"):
+        load_phase_mask(f"npz:{path}:1:20:4", (4, 5))
