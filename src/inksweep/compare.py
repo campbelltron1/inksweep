@@ -42,7 +42,11 @@ def reference_name(name: str, reader: str, orientation: str, d: int, n_layers: i
 
 def quantise(m: np.ndarray, storage: str) -> np.ndarray:
     """The reference's 8-bit storage of a float map in [0, 1]."""
-    m = np.clip(np.asarray(m, dtype=np.float32), 0, 1)
+    m = np.asarray(m, dtype=np.float32)
+    # Clipping or casting first can make a broken prediction match a black or white reference pixel.
+    if not np.isfinite(m).all():
+        raise ValueError("cannot quantise a raw map with non-finite probabilities")
+    m = np.clip(m, 0, 1)
     if storage == "u8_round":
         return np.rint(m * np.float32(255)).astype(np.uint8)
     return (m * np.float32(255)).astype(np.uint8)

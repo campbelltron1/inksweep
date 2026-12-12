@@ -153,3 +153,26 @@ def test_shift_disabled_or_at_shared_boundary(tmp_path):
     report = compare.compare_renders(path, path, max_shift=2, shift_depth=-2)
     assert report["shift_search"]["depth"] == -2
     assert len(report["shift_search"]["grid"]) == 25
+
+
+@pytest.mark.parametrize("reader", ["dnative", "hecate"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_nonfinite_raw_values_cannot_match_or_replace_reference(tmp_path, reader, bad):
+    # Clipping and casting can turn an invalid prediction into the expected 0 or 255.
+    raw = tmp_path / "ink" / reader / "raw" / "reading" / "d+00.tif"
+    raw.parent.mkdir(parents=True)
+    ref = tmp_path / "reference"
+    m = np.linspace(0, 1, 20, dtype=np.float32).reshape(4, 5)
+    args = (tmp_path, ref, "sample", [reader], [0], ["reverse"])
+    tifffile.imwrite(raw, m)
+    assert compare.export_reference(*args) == 1
+    assert compare.compare(*args)["summary"]["all_passed"]
+    m.flat[-1 if bad == np.inf else 0] = bad
+    tifffile.imwrite(raw, m)
+    with pytest.raises(ValueError, match="non-finite"):
+        compare.compare(*args)
+    target = ref / compare.reference_name("sample", reader, "reverse", 0)
+    target.write_bytes(b"existing")
+    with pytest.raises(ValueError, match="non-finite"):
+        compare.export_reference(*args)
+    assert target.read_bytes() == b"existing"
