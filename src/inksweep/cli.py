@@ -88,6 +88,8 @@ def add_run_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-reference-storage", action="store_true",
                    help="do not emulate the reference's 8-bit storage in the contract maps")
     p.add_argument("--no-raw", action="store_true", help="do not keep the raw (uncalibrated) maps")
+    p.add_argument("--verify-output-hashes", action="store_true",
+                   help="record and check SHA-256 for requested TIFFs, rebuilding maps without matching hashes")
     p.add_argument("--keep-phases", action="store_true", help="keep the per-phase raw maps")
     p.add_argument("--no-need-masks", action="store_true", help="select merge: run every tile in both phases")
     p.add_argument("--gpus", default=None, help="comma list of CUDA device indices (one process each)")
@@ -248,7 +250,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                       batch=a.batch, compile=a.compile, cuda_graphs=a.cuda_graphs,
                       channels_last=not a.no_channels_last, reference_storage=not a.no_reference_storage,
                       keep_raw=not a.no_raw, keep_phases=a.keep_phases, need_masks=not a.no_need_masks,
-                      resample_threads=a.resample_threads, max_gpu_mem_gb=a.max_gpu_mem_gb)
+                      resample_threads=a.resample_threads, max_gpu_mem_gb=a.max_gpu_mem_gb,
+                      verify_output_hashes=a.verify_output_hashes)
     devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus is not None else [resolve_device(a.device)]
     if a.max_gpu_mem_gb is not None:
         _require_cuda("--max-gpu-mem-gb", devices)

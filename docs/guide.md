@@ -148,9 +148,13 @@ process per GPU on a shared job queue.
 
 Before writing a map, InkSweep marks that depth and side as pending. If the run stops, retry with the same
 inputs and settings. Resume rebuilds the unfinished map and checks the requested TIFFs against the paths
-and byte counts recorded at completion. Older markers lack byte counts. These checks do not detect
-same-size changes to pixel data. Ensemble, depth mean, comparison and reference export also check
-the selected maps for incomplete writes. Imported TIFFs without markers remain supported.
+and byte counts recorded at completion. Older markers lack byte counts. The default resume check
+cannot detect same-size changes.
+
+Use `run --verify-output-hashes` to record SHA-256 digests and check them on subsequent runs with that
+flag. This reads each requested TIFF in full. A missing or incorrect digest causes that map to be
+recomputed. Ensemble, depth mean, comparison and reference export check selected inputs for incomplete
+writes and verify any recorded digests. Imported TIFFs without markers remain supported.
 
 Use distinct pads with `--keep-phases` because each pad determines one filename. Older runs without
 recorded phase paths rebuild once when phase TIFFs are requested. For a select merge, requesting

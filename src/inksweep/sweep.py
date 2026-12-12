@@ -92,6 +92,7 @@ class SweepConfig:
     resample_threads: int = 8
     group_bytes: int = 1 << 29                # tiles preprocessed together (bytes of float32 input), see phase_map
     max_gpu_mem_gb: Optional[float] = None    # cap of the CUDA caching allocator (GiB), see cap_gpu_memory
+    verify_output_hashes: bool = False
 
     def validate(self) -> None:
         if len(self.depths) == 0:
@@ -456,7 +457,10 @@ class Sweep:
             if cfg.phase_merge == "select" and not cfg.need_masks and rec.get("full_phase_maps") is not True:
                 return None
             paths.extend(phases)
-        return rec if all(iox.matches_receipt(self.out, path, rec) for path in paths) else None
+        for path in paths:
+            if not iox.matches_receipt(self.out, path, rec, verify_hash=cfg.verify_output_hashes):
+                return None
+        return rec
 
     # ------------------------------------------------------------------ geometry
     def model_shape(self, spec: ReaderSpec, pad: tuple[int, int] = (0, 0)) -> tuple[int, int]:
@@ -771,6 +775,8 @@ class Sweep:
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
         marker = asdict(rec) | provenance
         marker["file_sizes"] = {name: (self.out / name).stat().st_size for name in (*files.values(), *phase_outputs)}
+        if cfg.verify_output_hashes:
+            marker["output_sha256"] = {name: iox.sha256_file(self.out / name) for name in marker["file_sizes"]}
         if phase_outputs:
             marker["phase_outputs"] = phase_outputs
             if cfg.phase_merge == "select" and not cfg.need_masks:

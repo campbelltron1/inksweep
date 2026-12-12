@@ -326,7 +326,7 @@ def read_receipt(path: Path, reader: str, side: str, depth: int) -> Optional[dic
     return rec
 
 
-def matches_receipt(out: Path, tiff: Path, rec: dict) -> bool:
+def matches_receipt(out: Path, tiff: Path, rec: dict, *, verify_hash: bool) -> bool:
     """Check only the selected TIFF, without decoding the image on resume."""
     try:
         info = tiff.stat()
@@ -334,11 +334,18 @@ def matches_receipt(out: Path, tiff: Path, rec: dict) -> bool:
         return False
     if not stat.S_ISREG(info.st_mode) or not info.st_size:
         return False
-    if "file_sizes" not in rec:
-        return True
-    sizes = rec["file_sizes"]
-    size = sizes.get(str(tiff.relative_to(out))) if isinstance(sizes, dict) else None
-    return type(size) is int and size == info.st_size
+    key = str(tiff.relative_to(out))
+    if "file_sizes" in rec:
+        sizes = rec["file_sizes"]
+        size = sizes.get(key) if isinstance(sizes, dict) else None
+        if type(size) is not int or size != info.st_size:
+            return False
+    if verify_hash:
+        hashes = rec.get("output_sha256")
+        expected = hashes.get(key) if isinstance(hashes, dict) else None
+        if not isinstance(expected, str) or len(expected) != 64 or sha256_file(tiff) != expected:
+            return False
+    return True
 
 
 def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: Path, *, raw: bool = False) -> None:
@@ -353,8 +360,10 @@ def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: P
     key = "raw" if raw else "map"
     if "files" in rec and (not isinstance(files, dict) or files.get(key) != str(tiff.relative_to(out))):
         raise RuntimeError(f"{path}: no recorded {key} at {tiff}. Resume the original sweep")
-    if not matches_receipt(out, tiff, rec):
-        raise RuntimeError(f"{path}: missing or damaged output {tiff}. Resume the original sweep")
+    hashed = "output_sha256" in rec
+    if not matches_receipt(out, tiff, rec, verify_hash=hashed):
+        hint = " with --verify-output-hashes" if hashed else ""
+        raise RuntimeError(f"{path}: missing or damaged output {tiff}. Resume the original sweep{hint}")
 
 
 def write_json(path: str | os.PathLike, obj: Any) -> Path:

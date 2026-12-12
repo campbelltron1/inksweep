@@ -515,3 +515,34 @@ def test_repair_only_incomplete_depth(tmp_path, monkeypatch, device, damage):
     assert [p.read_bytes() for p in paths] == expected
     assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in sibling] == before
     assert sweep().run_reader(spec, None) == []
+
+
+@pytest.mark.parametrize("artifact", ["map", "raw", "phase"])
+def test_verified_resume_repairs_same_size_damage(tmp_path, monkeypatch, artifact):
+    spec = fake_spec()
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), phases=((0, 0), (4, 4)),
+                      phase_merge="mean", keep_phases=True)
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    sweep.run_reader(spec, None)
+    cfg.verify_output_hashes = True
+    assert [r.depth for r in sweep.run_reader(spec, None)] == [0]  # no digests yet
+    assert sweep.run_reader(spec, None) == []
+
+    path = {"map": sweep.map_path(spec, "reading", 0),
+            "raw": sweep.raw_path(spec, "reading", 0),
+            "phase": sweep.raw_path(spec, "reading", 0, (4, 4))}[artifact]
+    expected = path.read_bytes()
+    path.write_bytes(expected[:-1] + bytes([expected[-1] ^ 1]))
+    cfg.verify_output_hashes = False
+    with monkeypatch.context() as fast:
+        fast.setattr(iox, "sha256_file", lambda p: pytest.fail(f"unexpected hash of {p}"))
+        assert sweep.run_reader(spec, None) == []
+
+    cfg.verify_output_hashes = True
+    if artifact == "phase":
+        cfg.keep_phases = False
+        assert sweep.run_reader(spec, None) == []
+        cfg.keep_phases = True
+    assert [r.depth for r in sweep.run_reader(spec, None)] == [0]
+    assert path.read_bytes() == expected
+    assert sweep.run_reader(spec, None) == []

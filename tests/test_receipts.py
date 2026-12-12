@@ -9,7 +9,7 @@ from inksweep.ensemble import EnsembleConfig, compute, depth_mean, map_file
 
 
 @pytest.mark.parametrize("operation", ["ensemble", "mean", "compare", "export"])
-@pytest.mark.parametrize("damage", ["pending", "truncated", "unrecorded", "wrong_depth"])
+@pytest.mark.parametrize("damage", ["pending", "truncated", "unrecorded", "wrong_depth", "checksum"])
 def test_late_bad_input_preserves_outputs(tmp_path, operation, damage):
     out, refs = tmp_path / "maps", tmp_path / "refs"
     pixels = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
@@ -27,6 +27,8 @@ def test_late_bad_input_preserves_outputs(tmp_path, operation, damage):
     elif damage == "truncated":
         for path in (raw, contract):
             path.write_bytes(path.read_bytes()[:32])
+    elif damage == "checksum":
+        receipt["output_sha256"] = {name: "0" * 64 for name in files.values()}
     elif damage == "unrecorded":
         files.clear()
     else:
@@ -49,6 +51,8 @@ def test_late_bad_input_preserves_outputs(tmp_path, operation, damage):
         else:
             export_reference(*args)
     assert str(marker) in str(error.value)
+    if damage == "checksum":
+        assert "--verify-output-hashes" in str(error.value)
     assert snapshot() == before
 
 
