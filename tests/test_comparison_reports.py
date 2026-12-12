@@ -79,3 +79,48 @@ def test_empty_mask_has_no_comparable_pixels():
     row = compare.compare_map(a, a, 0.999, 1.0, mask=np.zeros_like(a, dtype=bool))
     assert not row["passed"]
     assert math.isnan(row["pearson_r"]) and math.isnan(row["max_abs_diff"])
+
+
+@pytest.mark.parametrize("pattern", ["flat", "stripes", "ramp"])
+def test_shift_ties_prefer_zero_for_identical_layers(pattern):
+    col = np.arange(1, 43, dtype=np.uint8)
+    row = {"flat": np.full_like(col, 42), "stripes": 1 + col % 2, "ramp": col}[pattern]
+    layer = np.tile(row, (40, 1))
+    report = compare.shift_search(layer, layer, 2)
+    assert sum(p["pearson_r"] == 1 for p in report["grid"]) > 1
+    assert report["best"] == report["at_zero"]
+
+
+@pytest.mark.parametrize("kind", ["dense", "sparse", "empty", "float"])
+def test_shift_grid_uses_only_common_pixels(kind):
+    a = np.random.default_rng(5).integers(1, 256, (519, 277), dtype=np.uint8)
+    if kind == "sparse":
+        a[::3] = 0
+        a[128:399] = 0
+    elif kind == "empty":
+        a.fill(0)
+    elif kind == "float":
+        a = a.astype(np.float32) / 255
+    b = np.roll(a, (1, -1), axis=(0, 1))
+    report = compare.shift_search(a, b, 1)
+    if kind == "empty":
+        assert report["best"] is None
+    else:
+        assert (report["best"]["dy"], report["best"]["dx"]) == (1, -1)
+    for item in report["grid"]:
+        y, x = 1 + item["dy"], 1 + item["dx"]
+        left = a[1:-1, 1:-1]
+        right = b[y:y + left.shape[0], x:x + left.shape[1]]
+        both = (left > 0) & (right > 0)
+        assert item["n_px"] == both.sum()
+        expected = compare.pearson(left[both], right[both])
+        assert item["pearson_r"] == pytest.approx(expected, rel=0, abs=1e-12, nan_ok=True)
+
+
+def test_shift_ties_prefer_more_shared_pixels_before_distance():
+    a = np.zeros((7, 8), np.uint8)
+    a[3, 2:5] = 120
+    report = compare.shift_search(a, np.roll(a, 1, axis=1), 1)
+    assert report["at_zero"]["pearson_r"] == report["best"]["pearson_r"] == 1
+    assert report["at_zero"]["n_px"] == 2
+    assert report["best"] == dict(dy=0, dx=1, n_px=3, pearson_r=1)

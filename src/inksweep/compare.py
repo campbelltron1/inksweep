@@ -269,9 +269,31 @@ def _block_rows(arrays: Sequence[object], want: int = 256) -> int:
     return step * max(1, -(-want // step))
 
 
+def _shift_score(a: np.ndarray, b: np.ndarray) -> tuple[float, int]:
+    if a.dtype != np.uint8 or b.dtype != np.uint8:
+        mask = (a > 0) & (b > 0)
+        return pearson(a[mask], b[mask]), int(mask.sum())
+
+    # Avoid two full float64 layers and their products at every offset.
+    n = sa = sb = saa = sbb = sab = equal = 0
+    for row in range(0, len(a), 128):
+        x, y = a[row:row + 128], b[row:row + 128]
+        mask = (x > 0) & (y > 0)
+        if not mask.all():
+            x, y = x[mask], y[mask]
+        n += x.size
+        sa += int(x.sum())
+        sb += int(y.sum())
+        saa += int(np.multiply(x, x, dtype=np.uint16).sum(dtype=np.int64))
+        sbb += int(np.multiply(y, y, dtype=np.uint16).sum(dtype=np.int64))
+        sab += int(np.multiply(x, y, dtype=np.uint16).sum(dtype=np.int64))
+        equal += int(np.count_nonzero(x == y))
+    return pearson_from_sums(n, sa, sb, saa, sbb, sab, equal), n
+
+
 def shift_search(a: np.ndarray, b: np.ndarray, max_shift: int) -> dict:
     """Pearson r of ``a[y, x]`` against ``b[y + dy, x + dx]`` for every ``|dy|, |dx| <= max_shift``, over the interior
-    pixels where both are non-zero. ``best`` is the offset at which B's pixels match A's."""
+    pixels where both are non-zero. Break correlation ties by more shared pixels, then smaller displacement."""
     s = int(max_shift)
     h, w = a.shape
     if s <= 0 or h <= 2 * s or w <= 2 * s:
@@ -281,11 +303,10 @@ def shift_search(a: np.ndarray, b: np.ndarray, max_shift: int) -> dict:
     for dy in range(-s, s + 1):
         for dx in range(-s, s + 1):
             core_b = b[s + dy:h - s + dy, s + dx:w - s + dx]
-            m = (core_a > 0) & (core_b > 0)
-            r = pearson(core_a[m], core_b[m]) if m.any() else float("nan")
-            grid.append(dict(dy=dy, dx=dx, pearson_r=r, n_px=int(m.sum())))
+            r, n = _shift_score(core_a, core_b)
+            grid.append(dict(dy=dy, dx=dx, pearson_r=r, n_px=n))
     finite = [g for g in grid if g["pearson_r"] == g["pearson_r"]]
-    best = max(finite, key=lambda g: g["pearson_r"]) if finite else None
+    best = max(finite, key=lambda g: (g["pearson_r"], g["n_px"], -(g["dy"] ** 2 + g["dx"] ** 2)), default=None)
     zero = next(g for g in grid if g["dy"] == 0 and g["dx"] == 0)
     return dict(max_shift=s, best=best, at_zero=zero, grid=grid)
 
