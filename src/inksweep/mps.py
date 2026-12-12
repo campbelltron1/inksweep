@@ -35,7 +35,12 @@ class Conv3dAs2d(nn.Module):
             )
         b, c = x.shape[:2]
         if self.pd:
-            x = F.pad(x, (0, 0, 0, 0, self.pd, self.pd))
+            if x.device.type == "mps":
+                # Constant padding can zero entire 256 x 256 planes on MPS.
+                zeros = x.new_zeros((b, c, self.pd, *x.shape[3:]))
+                x = torch.cat((zeros, x, zeros), dim=2)
+            else:
+                x = F.pad(x, (0, 0, 0, 0, self.pd, self.pd))
         d_out = (x.shape[2] - self.dd * (self.kd - 1) - 1) // self.sd + 1
         # Let Conv2d add the bias before rounding when there is only one depth tap.
         tap_bias = self.bias if self.kd == 1 else None

@@ -220,3 +220,17 @@ def test_single_depth_tap_adds_bias_before_rounding(dtype, operand, rounded_prod
             expected = conv(x)
             actual = Conv3dAs2d(conv)(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+def test_mps_depth_padding_preserves_hecate_tile_planes():
+    # Keep the affected spatial size while isolating depth padding from arithmetic.
+    x = torch.ones(1, 1, 16, 256, 256)
+    x[:, :, 1::2] = -2
+    conv = nn.Conv3d(1, 1, (3, 1, 1), padding=(3, 0, 0), bias=False)
+    with torch.no_grad():
+        conv.weight.zero_()
+        conv.weight[:, :, 1] = 1
+        expected = conv(x)
+        actual = Conv3dAs2d(conv.to("mps"))(x.to("mps")).cpu()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
