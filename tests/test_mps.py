@@ -1,4 +1,5 @@
 """Apple GPU (MPS) support: the conv3d-as-conv2d rewrite equals nn.Conv3d, and device resolution prefers CUDA, then MPS."""
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -234,3 +235,155 @@ def test_mps_depth_padding_preserves_hecate_tile_planes():
         expected = conv(x)
         actual = Conv3dAs2d(conv.to("mps"))(x.to("mps")).cpu()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_conversion_preserves_shared_convolution(nested):
+    torch.manual_seed(0)
+    conv = nn.Conv3d(2, 2, 3, padding=1)
+    model = nn.Sequential(conv, nn.Sequential(conv) if nested else conv)
+    x = torch.randn(1, 2, 5, 6, 7)
+    with torch.no_grad():
+        expected = model(x)
+        assert conv3d_as_conv2d(model) == 1
+        alias = model[1][0] if nested else model[1]
+        assert isinstance(alias, Conv3dAs2d)
+        assert model[0] is alias
+        assert alias.weight is conv.weight
+        assert alias.bias is conv.bias
+        torch.testing.assert_close(model(x), expected)
+        assert conv3d_as_conv2d(model) == 0
+
+
+@pytest.mark.parametrize("hook_kind", ["forward_pre", "forward", "full_backward_pre", "full_backward", "backward"])
+def test_conversion_preserves_hooked_conv3d(hook_kind):
+    conv = nn.Conv3d(1, 1, 3, padding=1)
+    model = nn.Sequential(conv, nn.Conv3d(1, 1, 1))
+    calls = []
+    handle = getattr(conv, f"register_{hook_kind}_hook")(lambda *args: calls.append(args[0]))
+    assert conv3d_as_conv2d(model) == 1
+    assert model[0] is conv
+    assert isinstance(model[1], Conv3dAs2d)
+    warning = pytest.warns(FutureWarning) if hook_kind == "backward" else nullcontext()
+    with warning:
+        model(torch.ones(1, 1, 3, 3, 3, requires_grad=True)).sum().backward()
+    assert calls == [conv]
+    handle.remove()
+    assert conv3d_as_conv2d(model) == 1
+
+
+def test_conversion_preserves_each_conv_training_mode():
+    model = nn.Sequential(nn.Conv3d(1, 1, 1), nn.Conv3d(1, 1, 1)).eval()
+    model[1].train()
+    assert conv3d_as_conv2d(model) == 2
+    assert [conv.training for conv in model] == [False, True]
+
+
+@pytest.mark.parametrize("hook_kind", [
+    "state_dict_pre", "state_dict_post", "load_state_dict_pre", "load_state_dict_post",
+])
+def test_conversion_preserves_state_dict_hooks(hook_kind):
+    conv = nn.Conv3d(1, 1, 1)
+    model = nn.Sequential(conv, nn.Conv3d(1, 1, 1))
+    checkpoint = model.state_dict()
+    calls = []
+
+    def record_hook(module, *args):
+        calls.append(module)
+
+    handle = getattr(conv, f"register_{hook_kind}_hook")(record_hook)
+    conv3d_as_conv2d(model)
+    if hook_kind.startswith("load"):
+        model.load_state_dict(checkpoint)
+    else:
+        model.state_dict()
+    assert calls == [conv]
+    assert model[0] is conv
+    assert isinstance(model[1], Conv3dAs2d)
+
+    handle.remove()
+    assert conv3d_as_conv2d(model) == 1
+    assert isinstance(model[0], Conv3dAs2d)
+    model.load_state_dict(checkpoint)
+    assert list(model.state_dict()) == list(checkpoint)
+    assert calls == [conv]
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+@pytest.mark.parametrize("value", [None, 2.0])
+def test_conversion_retains_layers_with_registered_buffers(persistent, value):
+    conv = nn.Conv3d(1, 1, 1)
+    calibration = None if value is None else torch.tensor([value])
+    conv.register_buffer("calibration", calibration, persistent=persistent)
+    plain = nn.Conv3d(1, 1, 1)
+    model = nn.Sequential(nn.Sequential(conv), plain)
+    checkpoint = model.state_dict()
+
+    assert conv3d_as_conv2d(model) == 1
+    assert model[0][0] is conv
+    assert model[0][0].calibration is calibration
+    assert isinstance(model[1], Conv3dAs2d)
+    assert tuple(model.state_dict()) == tuple(checkpoint)
+    assert ("0.0.calibration" in checkpoint) is (persistent and value is not None)
+    model.load_state_dict(checkpoint, strict=True)
+    model.to(dtype=torch.float64)
+    if value is not None:
+        assert conv.calibration.dtype == torch.float64
+
+
+@pytest.mark.parametrize("has_value", [False, True])
+def test_conversion_retains_layers_with_extra_parameters(has_value):
+    conv = nn.Conv3d(1, 1, 1, bias=False)
+    calibration = nn.Parameter(torch.ones(1)) if has_value else None
+    conv.register_parameter("calibration", calibration)
+    model = nn.Sequential(conv, nn.Conv3d(1, 1, 1, bias=False))
+    checkpoint = model.state_dict()
+
+    assert conv3d_as_conv2d(model) == 1
+    assert model[0] is conv
+    assert model[0].calibration is calibration
+    assert isinstance(model[1], Conv3dAs2d)
+    assert tuple(model.state_dict()) == tuple(checkpoint)
+    model.load_state_dict(checkpoint, strict=True)
+
+
+@pytest.mark.parametrize("child", [None, nn.Linear(1, 1)])
+def test_conversion_retains_layers_with_registered_children(child):
+    conv = nn.Conv3d(1, 1, 1)
+    conv.add_module("projection", child)
+    model = nn.Sequential(conv, nn.Conv3d(1, 1, 1))
+    checkpoint = model.state_dict()
+
+    assert conv3d_as_conv2d(model) == 1
+    assert model[0] is conv
+    assert model[0].projection is child
+    assert isinstance(model[1], Conv3dAs2d)
+    assert tuple(model.state_dict()) == tuple(checkpoint)
+    model.load_state_dict(checkpoint, strict=True)
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_conversion_retains_instance_forward_override(bound):
+    from types import MethodType
+
+    conv = nn.Conv3d(1, 1, 1, bias=False)
+    if bound:
+        conv.forward = MethodType(lambda self, x: x + 3, conv)
+    else:
+        conv.forward = lambda x: x + 3
+    model = nn.Sequential(conv, nn.Conv3d(1, 1, 1, bias=False))
+    x = torch.zeros(1, 1, 2, 3, 4)
+
+    assert conv3d_as_conv2d(model) == 1
+    assert model[0] is conv
+    assert isinstance(model[1], Conv3dAs2d)
+    torch.testing.assert_close(model[0](x), x + 3)
+
+
+def test_unhashable_container():
+    class Block(nn.Sequential):
+        __hash__ = None
+
+    model = Block(nn.Conv3d(1, 1, 1))
+    assert conv3d_as_conv2d(model) == 1
+    assert isinstance(model[0], Conv3dAs2d)

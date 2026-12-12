@@ -68,16 +68,38 @@ class Conv3dAs2d(nn.Module):
 
 
 def conv3d_as_conv2d(model: nn.Module) -> int:
-    """Swap every eligible ``nn.Conv3d`` in ``model`` for :class:`Conv3dAs2d` in place; returns how many."""
-    n = 0
-    for name, child in list(model.named_children()):
-        if (type(child) is nn.Conv3d and child.groups == 1 and child.padding_mode == "zeros"
-                and isinstance(child.padding, tuple)):
-            setattr(model, name, Conv3dAs2d(child))
-            n += 1
-        else:
-            n += conv3d_as_conv2d(child)
-    return n
+    """Swap eligible Conv3d children in place, returning the number of distinct modules replaced.
+
+    Preserve modules with extra state, local hooks or a custom forward method.
+    """
+    replacements: dict[nn.Module, Conv3dAs2d] = {}
+    visited: set[int] = set()
+
+    def convert(parent: nn.Module) -> None:
+        if id(parent) in visited:
+            return
+        visited.add(id(parent))
+        # named_children() omits aliases, but every registered name needs the same replacement.
+        for name, child in list(parent._modules.items()):
+            if child is None:
+                continue
+            if (type(child) is nn.Conv3d and child.groups == 1 and child.padding_mode == "zeros"
+                    and isinstance(child.padding, tuple)
+                    and "forward" not in vars(child)
+                    and not child._modules and child._parameters.keys() <= {"weight", "bias"}
+                    and not child._buffers
+                    and not (child._forward_pre_hooks or child._forward_hooks
+                             or child._backward_pre_hooks or child._backward_hooks
+                             or child._state_dict_pre_hooks or child._state_dict_hooks
+                             or child._load_state_dict_pre_hooks or child._load_state_dict_post_hooks)):
+                if child not in replacements:
+                    replacements[child] = Conv3dAs2d(child).train(child.training)
+                setattr(parent, name, replacements[child])
+            else:
+                convert(child)
+
+    convert(model)
+    return len(replacements)
 
 
 def prepare_for_device(model: nn.Module, device: torch.device | str) -> nn.Module:
