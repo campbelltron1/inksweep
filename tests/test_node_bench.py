@@ -174,3 +174,37 @@ def test_memory_summary(tmp_path, node, case, expected):
     output = run_bench(tmp_path, script, "5")
     assert f"| hecate | fast | 1.00 | 0.50 | {expected} |" in output
     assert "| hecate | fast --batch 16 | 1.00 | 0.50 | fits |" in output
+
+
+@pytest.mark.parametrize("case", ["no_maps", "stale", "missing", "completed", "other_exit"])
+def test_failed_memory_trial(tmp_path, node, case):
+    script, work = node
+    report = work / "bench/mem_cap/bench.json"
+    if case == "stale":
+        save(report, dict(max_gpu_mem_gb=22, configs=[], error="out of memory preparing the surface volume"))
+    elif case == "no_maps":
+        save(report, dict(max_gpu_mem_gb=22, configs=[dict(label="fast", readers={"hecate": dict(maps=1)})]))
+    taskset = tmp_path / "taskset"
+    taskset.write_text("""#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done
+case "$2" in
+    */mem_cap)
+        mkdir -p "$2"
+        if [ "$CASE" = completed ]; then
+            echo '{"configs": [{"label": "fast", "readers": {"hecate": {"maps": 1}}}]}' > "$2/bench.json"
+        elif [ "$CASE" = no_maps ] || [ "$CASE" = other_exit ]; then
+            echo '{"configs": [], "max_gpu_mem_gb": 22, "error": "out of memory preparing volume"}' > "$2/bench.json"
+        fi
+        if [ "$CASE" = other_exit ]; then exit 2; fi
+        exit 1 ;;
+    */mem_cap_b16) echo "batch 16 attempted" ;;
+esac
+""")
+    taskset.chmod(0o755)
+    env = dict(os.environ, INKSWEEP_ROOT=str(tmp_path), STEPS="5", DURABLE_DIR="", MEM_CAP_GB="22",
+               PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], CASE=case)
+    run = subprocess.run(["bash", str(script)], env=env, text=True, stdout=subprocess.PIPE)
+    assert run.returncode == (2 if case == "other_exit" else 1)
+    assert ("batch 16 attempted" in run.stdout) == (case == "no_maps")
+    assert ("OUT OF MEMORY" in run.stdout) == (case == "no_maps")
+    assert ("no durable copy" in run.stdout) == (case == "no_maps")

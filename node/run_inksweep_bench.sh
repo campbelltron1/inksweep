@@ -104,10 +104,39 @@ pinned "$IS" bench "$W/sv" --out "$B/profile" --readers "$READERS" --depths=-1..
     --configs exact,fast,fast-compile --profile --ckpt-dir "$CKPT" --no-download
 fi
 
+# Batch and memory trials are independent. A bench with no completed maps
+# can return 1 after saving its report. Finish the tables and copy before
+# propagating that status, but never continue on the strength of an old report.
+bench_status=0
+trial() {
+  local out=$1 before="" rc=0
+  shift
+  if [[ -f $out/bench.json ]]; then
+    before=$("$PY" -c 'import os, sys; s = os.stat(sys.argv[1]); print(s.st_ino, s.st_mtime_ns)' "$out/bench.json")
+  fi
+  pinned "$IS" bench "$W/sv" --out "$out" "$@" || rc=$?
+  if (( rc == 0 )); then return 0; fi
+  if (( rc != 1 )) || [[ ! -s $out/bench.json ]]; then return "$rc"; fi
+  "$PY" - "$out/bench.json" "$before" <<'EOF'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.stat()
+if f"{s.st_ino} {s.st_mtime_ns}" == sys.argv[2]:
+    sys.exit(1)
+report = json.loads(p.read_text())
+if any(r["maps"] for e in report["configs"] for r in e["readers"].values()):
+    sys.exit(1)
+if not report.get("error") and not any(e.get("error") or e.get("readers") for e in report["configs"]):
+    sys.exit(1)
+EOF
+  bench_status=$rc
+}
+
 if want 4; then
 echo "-- 4 Hecate, fast mode, larger batches (unprofiled)"
 for bs in 32 64 128 256; do
-  pinned "$IS" bench "$W/sv" --out "$B/hecate_b$bs" --readers hecate --depths=-1..1 "${CROP[@]}" \
+  trial "$B/hecate_b$bs" --readers hecate --depths=-1..1 "${CROP[@]}" \
       --configs fast,fast-compile --batch "$bs" --ckpt-dir "$CKPT" --no-download
 done
 "$PY" - "$B" <<'EOF'
@@ -143,10 +172,10 @@ fi
 if want 5; then
 echo "-- 5 GPU memory: full render, d = +1, both tile phases; then capped at $MEM_CAP_GB GiB (a 24 GB card emulated)"
 MEMARGS=(--readers "$READERS" --depths 1 --phase 0,0 --phase 40,200 --ckpt-dir "$CKPT" --no-download)
-pinned "$IS" bench "$W/sv" --out "$B/mem" --configs exact,fast "${MEMARGS[@]}"
-pinned "$IS" bench "$W/sv" --out "$B/mem_b16" --configs fast --batch 16 "${MEMARGS[@]}"
-pinned "$IS" bench "$W/sv" --out "$B/mem_cap" --configs exact,fast --max-gpu-mem-gb "$MEM_CAP_GB" "${MEMARGS[@]}"
-pinned "$IS" bench "$W/sv" --out "$B/mem_cap_b16" --configs fast --batch 16 --max-gpu-mem-gb "$MEM_CAP_GB" \
+trial "$B/mem" --configs exact,fast "${MEMARGS[@]}"
+trial "$B/mem_b16" --configs fast --batch 16 "${MEMARGS[@]}"
+trial "$B/mem_cap" --configs exact,fast --max-gpu-mem-gb "$MEM_CAP_GB" "${MEMARGS[@]}"
+trial "$B/mem_cap_b16" --configs fast --batch 16 --max-gpu-mem-gb "$MEM_CAP_GB" \
     "${MEMARGS[@]}"
 "$PY" - "$B" "$MEM_CAP_GB" "$READERS" <<'EOF'
 import json, sys
@@ -201,3 +230,4 @@ for reader in readers:
 EOF
 fi
 durable_copy "$B" pherc0343/bench
+exit "$bench_status"
