@@ -133,6 +133,14 @@ def test_release_reader_maps_between_reads(tmp_path, monkeypatch, models):
         decoded.append(weakref.ref(plane))
         return plane
 
+    add_histogram = E._add_reader_histogram
+
+    def check_release(hist, values, villa):
+        # Only the valid pixels and grid samples are needed during the reductions.
+        assert decoded[-1]() is None
+        add_histogram(hist, values, villa)
+
+    monkeypatch.setattr(E, "_add_reader_histogram", check_release)
     monkeypatch.setattr(iox, "read_tif", track)
     E.compute(out, surface, E.EnsembleConfig(models, depths, depths, display_depth=0))
     assert len(decoded) > 1

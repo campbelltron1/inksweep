@@ -153,13 +153,12 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     flip = parse_flip(cfg.orientation)
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
-    sub = np.zeros_like(valid)
     grid = np.s_[SUB // 2::SUB, SUB // 2::SUB]
     if not valid[grid].any():
         # Keep the sampling stride, shifting its phase to include a valid pixel.
         row, col = np.unravel_index(valid.argmax(), valid.shape)
         grid = np.s_[row % SUB::SUB, col % SUB::SUB]
-    sub[grid] = valid[grid]
+    grid_valid = valid[grid]
     stats: dict = dict(surface=surface.name, H=h, W=w, valid_px=int(valid.sum()),
                        ct=dict(p1=ct_lo, p99_5=ct_hi, layers=ctx["layers"]), models={})
     subs: dict[str, np.ndarray] = {}
@@ -177,13 +176,14 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
             if m.shape != (h, w):
                 raise ValueError(f"{p}: shape {m.shape} != surface {(h, w)}")
             v = m[valid]
+            sv.append(m[grid][grid_valid])
+            del m  # Release the full map before allocating the float64 squares.
             _add_reader_histogram(hist, v, villa)
             s1 += float(v.sum(dtype=np.float64))
             s2 += float(np.square(v, dtype=np.float64).sum())
             n += v.size
-            sv.append(m[sub].astype(np.float32))
             ds.append(d)
-            del m, v
+            del v
         if not ds:
             stats["models"][model] = dict(depths=[])
             continue
