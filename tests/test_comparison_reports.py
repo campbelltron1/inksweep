@@ -502,3 +502,27 @@ def test_render_report_json_without_overlap(tmp_path):
     assert all(layer["pearson_r"] is None for layer in saved["layers"])
     assert saved["shift_search"]["at_zero"]["pearson_r"] is None
     assert all(row["pearson_r"] is None for row in saved["shift_search"]["grid"])
+
+
+@pytest.mark.parametrize("operation", [compare.compare, compare.export_reference])
+@pytest.mark.parametrize("selection", [
+    {"orientations": "reverse"},
+    {"orientations": ["both"]},
+    {"orientations": ["reverse", "foward"]},
+    {"orientations": ["forward", "forward"]},
+    {"reading": "reveres"},
+    {"readers": "dnative"},
+    {"depths": [0, 1, 0]},
+])
+def test_reference_api_rejects_ambiguous_map_selection(tmp_path, operation, selection):
+    # Distinct sides expose the case where an invalid reading side exports
+    # blind pixels under the reading side's file name.
+    for side, value in [("reading", 1), ("blind", 0)]:
+        raw = tmp_path / "ink" / "dnative" / "raw" / side
+        raw.mkdir(parents=True)
+        tifffile.imwrite(raw / "d+00.tif", np.full((3, 4), value, np.float32))
+    dest = tmp_path / "ref"
+    args = {"readers": ["dnative"], "depths": [0], **selection}
+    with pytest.raises(ValueError, match="orientations|reading|readers|depths"):
+        operation(tmp_path, dest, "sample", **args)
+    assert not dest.exists()
