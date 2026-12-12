@@ -87,3 +87,53 @@ def test_tiff_shape_matches_decoded_first_series(tmp_path, shape):
         out.write(np.zeros(shape, dtype=np.float32), photometric="minisblack")
         out.write(np.zeros((2, 3), dtype=np.uint8))
     assert iox.tif_shape(path) == iox.read_tif(path).shape == shape
+
+
+@pytest.mark.parametrize("side, depth", [("reading", 0), ("reading", 1), ("blind", 1)])
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf, -0.01, 1.01, np.finfo(np.float32).max])
+def test_invalid_reader_probability_stops_affected_ensemble(tmp_path, redraw, side, depth, bad):
+    source = ens.map_file(tmp_path, "other", side, depth)
+    target = ens.map_file(tmp_path, "ensemble", side, depth)
+    values = iox.read_tif(source)
+    values[4, 4] = bad
+    iox.write_tif(source, values)
+    with pytest.raises(ValueError, match="finite probabilities") as error:
+        redraw(grey=False)
+    assert str(source) in str(error.value)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("grey", [False, True])
+@pytest.mark.parametrize("bad", [np.nan, np.inf, np.finfo(np.float32).max])
+def test_ignore_invalid_margin_before_stretch_and_normalization(tmp_path, grey, bad):
+    layers = np.full((3, 132, 11), 100, dtype=np.uint8)
+    layers[0, -1, -1] = 0
+    surface = iox.SurfaceVolume(path=None, name="test", layers=layers, kind="mem")
+    cfg = ens.EnsembleConfig(["hecate", "other"], [0], [0], display_depth=0, grey=grey)
+
+    def run(margin):
+        inputs = {}
+        for model, value in zip(cfg.models, (0., 1.)):
+            for side in ("reading", "blind"):
+                m = np.full(layers.shape[1:], value, np.float32)
+                m[-1, -1] = margin
+                path = ens.map_file(tmp_path, model, side, 0)
+                iox.write_tif(path, m)
+                inputs[path] = path.read_bytes()
+        with np.errstate(over="raise", invalid="raise"):
+            ens.compute(tmp_path, surface, cfg)
+        outputs = snapshot(tmp_path)
+        for path, contents in inputs.items():
+            assert outputs.pop(path) == contents
+        return outputs
+
+    assert run(bad) == run(0)
+
+
+@pytest.mark.parametrize("bad", [1 + 1e-10, -1e-50, 0.5 + 0.5j])
+def test_check_probability_before_float32_conversion(tmp_path, redraw, bad):
+    source = ens.map_file(tmp_path, "other", "reading", 0)
+    iox.write_tif(source, np.full((9, 11), bad))
+    with pytest.raises(ValueError, match="finite probabilities"):
+        redraw()
+    assert not (tmp_path / "ink" / "valid.tif").exists()

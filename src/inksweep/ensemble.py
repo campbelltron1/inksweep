@@ -119,6 +119,21 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
     return valid, [ct_lo, ct_hi], dict(ct=ct, layers=[lo_l, hi_l], mid=mid)
 
 
+def _reader_map(path: Path, valid: np.ndarray) -> np.ndarray:
+    """Mask undefined margins and check reader probabilities before converting to float32."""
+    m = iox.read_tif(path)
+    if m.shape != valid.shape:
+        raise ValueError(f"{path}: shape {m.shape} != surface {valid.shape}")
+    # Clear margins in the decoded array before any arithmetic. Bound the temporary mask by rows.
+    for row in range(0, len(m), 128):
+        rows = slice(row, row + 128)
+        m[rows][~valid[rows]] = 0
+    # Both comparisons must succeed, so NaNs also fail the range check.
+    if m.dtype.kind not in "buif" or not (m.min(initial=0) >= 0 and m.max(initial=1) <= 1):
+        raise ValueError(f"{path}: expected finite probabilities in [0, 1] at valid surface pixels")
+    return m.astype(np.float32, copy=False)
+
+
 def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[int]) -> dict:
     """Check the maps needed at each output depth before replacing any ensemble files."""
     ens = stats["ensemble"]
@@ -173,9 +188,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
             p = map_file(out, model, "reading", d)
             if not p.is_file():
                 continue
-            m = iox.read_tif(p).astype(np.float32, copy=False)
-            if m.shape != (h, w):
-                raise ValueError(f"{p}: shape {m.shape} != surface {(h, w)}")
+            m = _reader_map(p, valid)
             v = m[valid]
             if villa:
                 hist += np.bincount(np.rint(v * 128).astype(np.int64), minlength=129)[:129]
@@ -224,9 +237,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
             acc, nmod = None, 0
             for model, p in maps[d, side]:
                 s = stats["models"][model]
-                m = iox.read_tif(p).astype(np.float32, copy=False)
-                if m.shape != valid.shape:
-                    raise ValueError(f"{p}: shape {m.shape} != surface {valid.shape}")
+                m = _reader_map(p, valid)
                 if cfg.grey:
                     short = RECIPE_NAMES.get(model, model)
                     iox.write_png(out / "ink" / "grey" / f"{surface.name}__{short}{suffix}__d{d:+03d}.png",
