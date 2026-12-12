@@ -211,6 +211,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
                 raise OSError(target)
         else:
             iox.write_tif(target, q, compression="lzw")
+        del q  # Release the encoded map before reading the next float TIFF.
     return len(maps)
 
 
