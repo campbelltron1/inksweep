@@ -332,3 +332,22 @@ def test_quantised_map_comparison_avoids_full_float_layers(monkeypatch):
     b[-1] += 1
     assert not compare.compare_map(a, b, 0.9999, 1 / 255)["passed"]
     assert compare.compare_map(a, b, 0.999, 1.0)["passed"]
+
+
+@pytest.mark.parametrize("storage", ["u8_floor", "u8_round"])
+def test_quantise_preserves_half_levels_and_read_only_views(storage):
+    half = (np.arange(255, dtype=np.float32) + 0.5) / 255
+    levels = np.concatenate(([-1], np.nextafter(half, 0), half, np.nextafter(half, 1), [2])).astype(np.float32)
+    raw = np.tile(levels, (345, 1))[:, ::-1]
+    raw.flags.writeable = False
+    scaled = np.clip(raw, 0, 1) * 255
+    if storage == "u8_round":
+        scaled = np.rint(scaled)
+    result = compare.quantise(raw, storage)
+    assert result.dtype == np.uint8
+    np.testing.assert_array_equal(result, scaled.astype(np.uint8))
+
+    broken = raw.copy()
+    broken[-1, -1] = np.inf
+    with pytest.raises(ValueError, match="non-finite"):
+        compare.quantise(broken, storage)

@@ -50,16 +50,27 @@ def reference_name(name: str, reader: str, orientation: str, d: int, n_layers: i
     return f"{name}__{key}__L{n_layers}s{n_layers // 2 + d - 8}{rev}.tif"
 
 
+_PIXEL_BLOCK = 128 * 1024
+
+
 def quantise(m: np.ndarray, storage: str) -> np.ndarray:
     """The reference's 8-bit storage of a float map in [0, 1]."""
     m = np.asarray(m, dtype=np.float32)
-    # Clipping or casting first can make a broken prediction match a black or white reference pixel.
-    if not np.isfinite(m).all():
-        raise ValueError("cannot quantise a raw map with non-finite probabilities")
-    m = np.clip(m, 0, 1)
-    if storage == "u8_round":
-        return np.rint(m * np.float32(255)).astype(np.uint8)
-    return (m * np.float32(255)).astype(np.uint8)
+    levels = np.empty(m.shape, dtype=np.uint8)
+    scratch = np.empty(min(m.size, _PIXEL_BLOCK), dtype=np.float32)
+    blocks = np.nditer([m, levels], flags=["external_loop", "buffered", "zerosize_ok"],
+                       op_flags=[["readonly"], ["writeonly"]], buffersize=_PIXEL_BLOCK)
+    for raw, out in blocks:
+        # Check before clipping so a broken prediction cannot match black or white.
+        if not np.isfinite(raw).all():
+            raise ValueError("cannot quantise a raw map with non-finite probabilities")
+        scaled = scratch[:raw.size]
+        np.clip(raw, 0, 1, out=scaled)
+        scaled *= np.float32(255)
+        if storage == "u8_round":
+            np.rint(scaled, out=scaled)
+        out[:] = scaled
+    return levels
 
 
 def read_reference(path: Path) -> np.ndarray:
@@ -143,7 +154,7 @@ def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray]) -> 
     # integer mask only needs temporary arrays for one block at a time.
     s = dict.fromkeys(_PIXEL_KEYS, 0)
     arrays = [ours, ref] if mask is None else [ours, ref, mask]
-    for block in np.nditer(arrays, flags=["external_loop", "buffered", "zerosize_ok"], buffersize=131072):
+    for block in np.nditer(arrays, flags=["external_loop", "buffered", "zerosize_ok"], buffersize=_PIXEL_BLOCK):
         x, y = block[:2]
         if mask is not None:
             selected = block[2].astype(bool, copy=False)
