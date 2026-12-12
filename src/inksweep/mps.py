@@ -28,19 +28,37 @@ class Conv3dAs2d(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.dim() == 4:  # unbatched [C, D, H, W], as nn.Conv3d accepts
             return self.forward(x[None])[0]
+        if self.bias is not None and self.bias.shape != (self.weight.shape[0],):
+            raise RuntimeError(
+                f"Expected a one-dimensional bias with {self.weight.shape[0]} elements, "
+                f"got shape {tuple(self.bias.shape)}"
+            )
         b, c = x.shape[:2]
         if self.pd:
             x = F.pad(x, (0, 0, 0, 0, self.pd, self.pd))
         d_out = (x.shape[2] - self.dd * (self.kd - 1) - 1) // self.sd + 1
+        # Let Conv2d add the bias before rounding when there is only one depth tap.
+        tap_bias = self.bias if self.kd == 1 else None
         out = None
         for k in range(self.kd):
             start = k * self.dd
             xs = x[:, :, start:start + self.sd * (d_out - 1) + 1:self.sd]          # [B, C, Do, H, W]
             xs = xs.transpose(1, 2).reshape(b * d_out, c, x.shape[3], x.shape[4])
-            y = F.conv2d(xs, self.weight[:, :, k], None, self.stride2, self.padding2, self.dilation2)
+            y = F.conv2d(xs, self.weight[:, :, k], tap_bias, self.stride2, self.padding2, self.dilation2)
             out = y if out is None else out + y
-        if self.bias is not None:
-            out = out + self.bias[None, :, None, None]
+        if self.kd > 1 and self.bias is not None:
+            if self.bias.dtype != out.dtype:
+                # Autocast handles eligible convolution operands, including the bias.
+                device_type = out.device.type
+                if not (
+                    torch.is_autocast_enabled(device_type)
+                    and out.dtype == torch.get_autocast_dtype(device_type)
+                    and self.bias.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                ):
+                    raise RuntimeError(
+                        f"Convolution output type ({out.dtype}) and bias type ({self.bias.dtype}) must match"
+                    )
+            out = out + self.bias.to(dtype=out.dtype)[None, :, None, None]
         return out.reshape(b, d_out, out.shape[1], out.shape[2], out.shape[3]).transpose(1, 2)
 
 

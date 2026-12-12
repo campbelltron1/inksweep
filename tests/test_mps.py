@@ -36,6 +36,26 @@ def test_conversion_swaps_nested_modules_and_keeps_weights():
     assert sum(isinstance(m, Conv3dAs2d) for m in model.modules()) == 2
 
 
+@pytest.mark.parametrize("bias_shape", [(1,), (0,), (2,), (), (1, 3), (3, 1, 1)])
+def test_split_conv3d_rejects_invalid_bias_shape(bias_shape):
+    model = nn.Sequential(nn.Conv3d(2, 3, 3))
+    model[0].bias = nn.Parameter(torch.zeros(bias_shape))
+    x = torch.randn(1, 2, 4, 4, 4)
+    with pytest.raises(RuntimeError, match="bias"):
+        model(x)
+    assert conv3d_as_conv2d(model) == 1
+    with pytest.raises(RuntimeError, match="bias"):
+        model(x)
+
+
+@pytest.mark.parametrize("out_channels", [1, 3])
+def test_split_conv3d_accepts_vector_bias(out_channels):
+    conv = nn.Conv3d(2, out_channels, 3)
+    conv.bias = nn.Parameter(torch.randn(2 * out_channels)[::2])
+    x = torch.randn(1, 2, 4, 4, 4)
+    torch.testing.assert_close(Conv3dAs2d(conv)(x), conv(x))
+
+
 def test_prepare_only_rewrites_on_mps(monkeypatch):
     model = nn.Sequential(nn.Conv3d(1, 1, 3))
     prepare_for_device(model, "cpu")
@@ -122,3 +142,81 @@ def test_auto_says_when_it_falls_back_to_the_cpu(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="inksweep"):
         assert resolve_device("auto") == "cpu"
     assert "no CUDA or Apple GPU" in caplog.text
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("bias", [False, True])
+def test_conv3d_as_conv2d_preserves_autocast_dtype(dtype, bias):
+    torch.manual_seed(0)
+    conv = nn.Conv3d(2, 3, 3, padding=1, bias=bias)
+    x = torch.randn(2, 2, 5, 6, 7)
+    with torch.no_grad(), torch.autocast("cpu", dtype=dtype):
+        expected = conv(x)
+        actual = Conv3dAs2d(conv)(x)
+    assert actual.dtype == expected.dtype == dtype
+    torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.02)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "bias_dtype", "amp_dtype"),
+    [
+        (torch.float16, torch.float32, None),
+        (torch.float32, torch.float16, None),
+        (torch.float32, torch.float64, torch.float16),
+        (torch.float64, torch.float32, torch.bfloat16),
+    ],
+)
+@pytest.mark.parametrize("kernel_size", [1, 3])
+def test_conv3d_as_conv2d_rejects_incompatible_bias_dtype(dtype, bias_dtype, amp_dtype, kernel_size):
+    conv = nn.Conv3d(2, 3, kernel_size, dtype=dtype)
+    conv.bias = nn.Parameter(conv.bias.to(bias_dtype))
+    x = torch.randn(1, 2, 5, 5, 5, dtype=dtype)
+    with torch.no_grad(), torch.autocast("cpu", dtype=amp_dtype, enabled=amp_dtype is not None):
+        with pytest.raises(RuntimeError, match="bias"):
+            conv(x)
+        with pytest.raises(RuntimeError, match="bias"):
+            Conv3dAs2d(conv)(x)
+
+
+@pytest.mark.parametrize("amp_dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("kernel_size", [1, 3])
+def test_conv3d_as_conv2d_accepts_castable_bias_dtype(bias_dtype, amp_dtype, kernel_size):
+    torch.manual_seed(0)
+    conv = nn.Conv3d(2, 3, kernel_size, dtype=torch.float16)
+    conv.bias = nn.Parameter(conv.bias.to(bias_dtype))
+    x = torch.randn(1, 2, 5, 5, 5, dtype=torch.float16)
+    with torch.no_grad(), torch.autocast("cpu", dtype=amp_dtype):
+        expected = conv(x)
+        actual = Conv3dAs2d(conv)(x)
+    assert actual.dtype == expected.dtype == amp_dtype
+    torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.02)
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["mps"] if torch.backends.mps.is_available() else []))
+@pytest.mark.parametrize(("amp_dtype", "bias"), [(torch.float16, 1.0004), (torch.bfloat16, 1.003)])
+@pytest.mark.parametrize("depth", [1, 3])
+def test_split_conv3d_casts_bias_before_autocast_addition(device, amp_dtype, bias, depth):
+    conv = nn.Conv3d(1, 1, (depth, 1, 1)).to(device)
+    x = torch.ones(1, 1, 4, 2, 2, device=device)
+    with torch.no_grad(), torch.autocast(device, dtype=amp_dtype):
+        conv.weight.zero_()
+        conv.weight[:, :, 0].fill_(-1)
+        conv.bias.fill_(bias)
+        torch.testing.assert_close(Conv3dAs2d(conv)(x), conv(x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "operand", "rounded_product"),
+    [(torch.float16, 1.01, 1.01953125), (torch.bfloat16, 1.01, 1.015625)],
+)
+def test_single_depth_tap_adds_bias_before_rounding(dtype, operand, rounded_product):
+    conv = nn.Conv3d(1, 1, 1)
+    with torch.no_grad():
+        conv.weight.fill_(operand)
+        conv.bias.fill_(-rounded_product)
+        x = torch.full((1, 1, 2, 2, 2), operand)
+        with torch.autocast("cpu", dtype=dtype):
+            expected = conv(x)
+            actual = Conv3dAs2d(conv)(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
