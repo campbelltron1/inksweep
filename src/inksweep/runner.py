@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from . import __version__
+from . import ensemble as ens
 from . import io as iox
 from .readers import builtin_readers, load_plugin
 from .readers import checkpoints as ck
@@ -130,6 +131,39 @@ def summarise_records(records: Sequence[dict]) -> dict:
     return per_reader
 
 
+def _ensemble_config(options: Optional[dict]) -> Optional[ens.EnsembleConfig]:
+    if not options or not options.get("models"):
+        return None
+    models = list(options["models"])
+    if len(set(models)) != len(models):
+        raise ValueError(f"duplicate ensemble model in {models}")
+    orientation = options.get("orientation", "reading")
+    try:
+        ens.parse_flip(orientation)
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"invalid ensemble orientation: {orientation!r}") from exc
+    return ens.EnsembleConfig(models=models, stat_depths=list(options["stat_depths"]),
+                              write_depths=list(options["write_depths"]), display_depth=int(options["display_depth"]),
+                              orientation=orientation, area=options.get("area"), grey=options.get("grey", True))
+
+
+def _check_preview(surface: iox.SurfaceVolume, cfg: ens.EnsembleConfig) -> None:
+    """Only the display and write depths need CT planes. Statistics use reader maps."""
+    mid = surface.n_layers // 2
+    for depth in [cfg.display_depth, *cfg.write_depths]:
+        if not -mid <= depth < surface.n_layers - mid:
+            raise ValueError(f"{surface.name}: CT depth {depth} outside [{-mid}, {surface.n_layers - mid - 1}]")
+    if cfg.area is not None:
+        try:
+            x0, y0, x1, y1 = cfg.area
+            left, right, _ = slice(x0, x1).indices(surface.width)
+            top, bottom, _ = slice(y0, y1).indices(surface.height)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"preview area {cfg.area} needs four integer coordinates") from exc
+        if left >= right or top >= bottom:
+            raise ValueError(f"preview area {cfg.area} is empty on a {surface.width}×{surface.height} surface")
+
+
 def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: SweepConfig, *,
         plugins: Sequence[str] = (), ckpt_dir: str = "checkpoints", download: bool = True,
         devices: Sequence[str] = ("cuda",), phase_mask_spec: Optional[str] = None,
@@ -160,10 +194,14 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         if len(indices) != len(parsed_devices):
             raise ValueError(f"duplicate CUDA sweep device in {list(devices)!r}")
     cfg.validate_backend(backend)
+    ecfg = _ensemble_config(ensemble_cfg)
     t_start = time.time()
     specs = make_specs(reader_names, plugins, overrides)
     out = Path(out_dir)
     surface = iox.open_surface(surface_path, voxel_size_um=voxel_um, name=name)
+    if ecfg is not None:
+        _check_preview(surface, ecfg)
+        ecfg.voxel_um = surface.voxel_size_um
     phase_mask = iox.load_phase_mask(phase_mask_spec, (surface.height, surface.width)) if phase_mask_spec else None
     out.mkdir(parents=True, exist_ok=True)
     paths, ck_records = resolve_checkpoints(specs, ckpt_dir, download, explicit_checkpoints)
@@ -195,15 +233,8 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
                software=software())
     ink["timings"]["per_reader"] = summarise_records(records)
     iox.write_json(out / "ink.json", ink)
-    if ensemble_cfg is not None and ensemble_cfg.get("models"):
-        from . import ensemble as ens
-
-        ecfg = ens.EnsembleConfig(models=list(ensemble_cfg["models"]), stat_depths=list(ensemble_cfg["stat_depths"]),
-                                  write_depths=list(ensemble_cfg["write_depths"]),
-                                  display_depth=int(ensemble_cfg["display_depth"]),
-                                  orientation=ensemble_cfg.get("orientation", "reading"),
-                                  area=ensemble_cfg.get("area"), voxel_um=surface.voxel_size_um,
-                                  bins=ens.ensemble_bins(ink), grey=ensemble_cfg.get("grey", True))
+    if ecfg is not None:
+        ecfg.bins = ens.ensemble_bins(ink)
         t_e = time.time()
         ink["ensemble"] = ens.compute(out, surface, ecfg)
         ink["ensemble_settings"] = asdict(ecfg)
