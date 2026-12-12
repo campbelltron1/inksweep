@@ -36,6 +36,7 @@ from .tiling import depth_tag
 P_LO, P_HI = 1.0, 99.5
 FINE = 65536
 SUB = 8
+DISPLAY_ROWS = 64
 # the recipe's short names in its stats.json / image names
 RECIPE_NAMES = {"dnative": "dnative", "hecate": "hecate", "ink9_s42": "ink9-42", "ink9_s43": "ink9-43"}
 STYLES = {"dimmed-ct": dict(color=(255, 235, 120), alpha=0.9, threshold=0.35, full=0.75, ct_dim=0.45),
@@ -57,19 +58,31 @@ def pct_hist(hist: np.ndarray, values: np.ndarray, qs: Sequence[float]) -> list[
     return out
 
 
+def _stretch8(m: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    return (np.clip((m - lo) / max(hi - lo, 1e-9), 0, 1) * 255).astype(np.uint8)
+
+
 def to8(m: np.ndarray, lo: float, hi: float, valid: np.ndarray, flip: tuple[bool, bool]) -> np.ndarray:
     """Recipe ``to8``: stretch, clip, 8 bit (truncating), invalid black, then the display flips (ud, lr)."""
-    b = (np.clip((m - lo) / max(hi - lo, 1e-9), 0, 1) * 255).astype(np.uint8)
-    b[~valid] = 0
-    return orient(b, flip)
+    out = np.empty(m.shape, np.uint8)
+    dest = _flip_view(out, flip)
+    for row in range(0, len(m), DISPLAY_ROWS):
+        rows = slice(row, row + DISPLAY_ROWS)
+        dest[rows] = _stretch8(m[rows], lo, hi)
+        dest[rows][~valid[rows]] = 0
+    return out
 
 
-def orient(a: np.ndarray, flip: tuple[bool, bool]) -> np.ndarray:
+def _flip_view(a: np.ndarray, flip: tuple[bool, bool]) -> np.ndarray:
     if flip[0]:
         a = a[::-1]
     if flip[1]:
         a = a[:, ::-1]
-    return np.ascontiguousarray(a)
+    return a
+
+
+def orient(a: np.ndarray, flip: tuple[bool, bool]) -> np.ndarray:
+    return np.ascontiguousarray(_flip_view(a, flip))
 
 
 def parse_flip(orientation: str) -> tuple[bool, bool]:
@@ -248,27 +261,25 @@ def overlay(ct: np.ndarray, ct_lo: float, ct_hi: float, e: np.ndarray, e_lo: flo
         ct = ct[y0:y1, x0:x1]
         e = e[y0:y1, x0:x1]
         valid = valid[y0:y1, x0:x1]
-    ct_u8 = (np.clip((ct - ct_lo) / max(ct_hi - ct_lo, 1e-9), 0, 1) * 255).astype(np.uint8)
-    ct_u8[~valid] = 0
-    ink_u8 = (np.clip((e - e_lo) / max(e_hi - e_lo, 1e-9), 0, 1) * 255).astype(np.uint8)
-    ink_u8[~valid] = 0
-    ct_r, ink_r, v_r = orient(ct_u8, flip), orient(ink_u8, flip), orient(valid, flip)
-    img = np.repeat(ct_r[..., None], 3, -1).astype(np.float32)
-    if st["ct_dim"] != 1.0:
-        img *= np.float32(st["ct_dim"])
-    u = ink_r.astype(np.float32) / 255.0
-    alpha = st["alpha"] * np.clip((u - st["threshold"]) / max(st["full"] - st["threshold"], 1e-6), 0, 1)
+    # Write raw rows through a flipped view of the panel. Keep the caption upright.
+    h, w = ct.shape
+    margin = 70
+    canvas = np.full((h + margin, w, 3), 24, np.uint8)
+    panel = _flip_view(canvas[:h], flip)
     r, g, b = st["color"]
-    col = np.broadcast_to(np.array([b, g, r], np.float32), img.shape)
-    img = img * (1 - alpha[..., None]) + col * alpha[..., None]
-    img[~v_r] = 0
-    panel = np.clip(np.rint(img), 0, 255).astype(np.uint8)
+    col = np.array([b, g, r], np.float32)
+    for row in range(0, h, DISPLAY_ROWS):
+        rows = slice(row, row + DISPLAY_ROWS)
+        grey = _stretch8(ct[rows], ct_lo, ct_hi).astype(np.float32)
+        grey *= np.float32(st["ct_dim"])
+        u = _stretch8(e[rows], e_lo, e_hi).astype(np.float32) / 255.0
+        alpha = st["alpha"] * np.clip((u - st["threshold"]) / max(st["full"] - st["threshold"], 1e-6), 0, 1)
+        img = (grey * (1 - alpha))[..., None] + col * alpha[..., None]
+        img[~valid[rows]] = 0
+        panel[rows] = np.clip(np.rint(img), 0, 255)
     # bottom margin with a 1 cm scale bar and a one-line caption
     vox = cfg.voxel_um or 0.0
-    margin = 70
-    canvas = np.full((panel.shape[0] + margin, panel.shape[1], 3), 24, np.uint8)
-    canvas[:panel.shape[0]] = panel
-    y = panel.shape[0] + 20
+    y = h + 20
     if vox > 0:
         bar = int(round(10000.0 / vox))
         x0b = 20
