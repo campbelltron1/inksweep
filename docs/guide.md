@@ -85,8 +85,8 @@ status is 1 when a check failed; `--json` prints the checks for a bug report.
    inksweep run sv --out results --recipe pherc0343 --ckpt-dir ckpt          # d = -15..+15, exact mode
    ```
 
-6. **Read the results** in `results/`: `ink/preview_d±NN.png` (the ensemble in yellow over the dimmed CT, 1 cm scale
-   bar, at each `--write-depths` depth), `ink/ensemble.tif`, each reader's maps `ink/<reader>/d±NN.tif` (and `blind/`,
+6. **Read the results** in `results/`: `ink/preview_d±NN.png` (the ensemble in yellow over the dimmed CT at each
+   `--write-depths` depth), `ink/ensemble.tif`, each reader's maps `ink/<reader>/d±NN.tif` (and `blind/`,
    the other orientation, as a control), `ink.json` (everything the run did).
    `inksweep ensemble results --surface sv --write-depths=-2..3` redraws the images at other depths without running
    the models again.
@@ -207,7 +207,7 @@ Output directory:
 | `ink/<reader>/raw/<side>/d±NN.tif` | the blended probability before calibration, on the reader's grid (`inksweep compare` uses it) |
 | `ink/ensemble.tif` | the stretched ensemble at the display depth, float32 [0, 1] |
 | `ink/ensemble/d±NN.tif`, `ink/ensemble/blind/` | the mean of per-model z-scores at each written depth |
-| `ink/preview_d±NN.png` | ensemble in yellow over the dimmed CT, reading orientation, 1 cm scale bar |
+| `ink/preview_d±NN.png` | ensemble in yellow over the dimmed CT, reading orientation, 1 cm scale bar if it fits, otherwise 1 mm. No bar without a voxel size or room for the bar and label. |
 | `ink/grey/*.png`, `ink/stats.json` | the recipe's grey images and statistics, under the recipe's names |
 | `ink/valid.tif` | pixels with CT data in every layer |
 | `ink.json` | readers, checkpoints (sha256), every setting, timings and GPU memory peaks per map and reader, software versions |

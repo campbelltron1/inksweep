@@ -17,7 +17,7 @@ the blind side is shown with the reading side's statistics, never its own.
 
 Outputs (the "ink outputs" contract plus extras): ``ink/ensemble.tif`` (the stretched ensemble at the display depth,
 float32 [0, 1]), ``ink/ensemble/dNN.tif`` (raw z-mean per depth; ``blind/`` for the blind side),
-``ink/preview_dNN.png`` (ensemble in yellow over the dimmed CT, 1 cm scale bar), ``ink/grey/*.png`` (the recipe's grey
+``ink/preview_dNN.png`` (ensemble in yellow over the dimmed CT, optional scale bar), ``ink/grey/*.png`` (the recipe's grey
 images, named as the recipe names them), ``ink/stats.json`` (the recipe's statistics file) and ``ink/valid.tif``.
 """
 from __future__ import annotations
@@ -229,7 +229,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
 
 def overlay(ct: np.ndarray, ct_lo: float, ct_hi: float, e: np.ndarray, e_lo: float, e_hi: float, valid: np.ndarray,
             flip: tuple[bool, bool], cfg: EnsembleConfig, d: int, n_models: int) -> np.ndarray:
-    """Ink in colour over the dimmed CT (the recipe's ``dimmed-ct`` overlay), with a 1 cm scale bar; BGR uint8."""
+    """Ink in colour over the dimmed CT (the recipe's ``dimmed-ct`` overlay), with an optional scale bar, BGR uint8."""
     import cv2
 
     st = STYLES[cfg.style]
@@ -253,19 +253,27 @@ def overlay(ct: np.ndarray, ct_lo: float, ct_hi: float, e: np.ndarray, e_lo: flo
     img[~v_r] = 0
     panel = np.clip(np.rint(img), 0, 255).astype(np.uint8)
     # bottom margin with a 1 cm scale bar and a one-line caption
+    xt = 20
     vox = cfg.voxel_um or 0.0
     margin = 70
     canvas = np.full((panel.shape[0] + margin, panel.shape[1], 3), 24, np.uint8)
     canvas[:panel.shape[0]] = panel
     y = panel.shape[0] + 20
     if vox > 0:
-        bar = int(round(10000.0 / vox))
-        x0b = 20
-        cv2.rectangle(canvas, (x0b, y), (min(canvas.shape[1] - 1, x0b + bar), y + 10), (255, 255, 255), -1)
-        cv2.putText(canvas, "1 cm", (x0b, y + 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
-        xt = x0b + bar + 40
-    else:
-        xt = 20
+        # A cropped bar would give a false scale. Try a shorter unit, then omit it.
+        for length_um, label in ((10000.0, "1 cm"), (1000.0, "1 mm")):
+            pixels = length_um / vox
+            if not 1 <= pixels < canvas.shape[1]:
+                continue
+            bar = round(pixels)
+            label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)[0][0]
+            width = max(bar, label_width)
+            if xt + width >= canvas.shape[1]:
+                continue
+            cv2.rectangle(canvas, (xt, y), (xt + bar, y + 10), (255, 255, 255), -1)
+            cv2.putText(canvas, label, (xt, y + 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
+            xt += width + 40
+            break
     text = f"ink: mean z-score of {n_models} models, d = {d:+d}, stretch {e_lo:.2f}..{e_hi:.2f}"
     cv2.putText(canvas, text, (xt, y + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (220, 220, 220), 2, cv2.LINE_AA)
     return canvas
