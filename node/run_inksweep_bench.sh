@@ -49,8 +49,10 @@ def timed(t):
 
 def complete_reference(ref):
     # Each reference job covers both orientations of one reader at one depth.
+    # Older timing.json files only recorded counts, without model/depth coverage.
     return (ref.get("depths") == [-15, 15] and timed(ref) and
             all(ref.get(p, {}).get("failed") == 0 and ref[p].get("jobs") == len(expected) // 2
+                and ref[p].get("complete", True) is True
                 for p in ("plain", "padded")))
 
 

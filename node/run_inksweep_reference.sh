@@ -26,6 +26,12 @@ mkdir -p "$REF" "$W/tmp"
 [[ -d $W/${N}_66_padded.zarr ]] || "$RPY" "$WINNER/ink/scripts/pad_render.py" "$Z" "$W/${N}_66_padded.zarr" \
     --pad-rows 40 --pad-cols 200
 export CKPT_DIR=$REFCKPT PY=$RPY HECATE_PY=$REFCKPT/hecate.py N_LAYERS=66 NATIVE_UM=8.64 TMPDIR=$W/tmp
+# The recipe skips cached maps and appends to timings.tsv. Count only jobs timed below.
+log_size() {
+    if [[ -f $1 ]]; then wc -c < "$1"; else echo 0; fi
+}
+plain_start=$(log_size "$REF/maps_plain/logs/timings.tsv")
+padded_start=$(log_size "$REF/maps_padded/logs/timings.tsv")
 t0=$(date +%s)
 pinned bash "$WINNER/ink/scripts/run_depth_sweep.sh" "$Z" "$REF/maps_plain" "$DMIN" "$DMAX"
 t1=$(date +%s)
@@ -49,16 +55,27 @@ M=$REF/maps
     --rows "$WINNER/inputs/${N}_rows.json" --letters "$WINNER/inputs/${N}_letter_boxes.json" --letter-markers off \
     --sizes-csv "$REF/image/${N}_letter_sizes.csv" --out-dir "$REF/image" --force
 t5=$(date +%s)
-"$PY" - "$REF" "$t0" "$t1" "$t2" "$t3" "$t4" "$t5" "$DMIN" "$DMAX" <<'EOF'
+"$PY" - "$REF" "$t0" "$t1" "$t2" "$t3" "$t4" "$t5" "$DMIN" "$DMAX" "$plain_start" "$padded_start" <<'EOF'
 import json, sys, csv, os
 ref, t0, t1, t2, t3, t4, t5, dmin, dmax = sys.argv[1], *map(int, sys.argv[2:8]), int(sys.argv[8]), int(sys.argv[9])
-def jobs(p):
-    rows = [r for r in csv.reader(open(p), delimiter="\t") if len(r) >= 4]
-    return dict(jobs=len(rows), failed=sum(r[3] != "0" for r in rows), job_seconds=sum(float(r[2]) for r in rows))
+models = ("dnative", "hybrid_3d2d-seed42", "hybrid_3d2d-seed43", "hecate")
+expected = {(m, str(d)) for m in models for d in range(dmin, dmax + 1)}
+
+
+def jobs(phase, start):
+    with open(f"{ref}/maps_{phase}/logs/timings.tsv") as f:
+        f.seek(start)
+        rows = list(csv.reader(f, delimiter="\t"))
+    valid = [r for r in rows if len(r) == 4]
+    complete = len(rows) == len(expected) and {(r[0], r[1]) for r in valid} == expected
+    return dict(jobs=len(rows), failed=sum(r[3] != "0" for r in valid), job_seconds=sum(float(r[2]) for r in valid),
+                complete=complete)
+
+
 t = dict(depths=[dmin, dmax], p_villa=int(os.environ["P_VILLA"]), p_hec=int(os.environ["P_HEC"]),
          sweep_plain_s=t1 - t0, sweep_padded_s=t2 - t1, sweep_wall_s=t2 - t0, merge_s=t3 - t2, ensemble_s=t4 - t3,
          image_s=t5 - t4, total_s=t5 - t0,
-         plain=jobs(f"{ref}/maps_plain/logs/timings.tsv"), padded=jobs(f"{ref}/maps_padded/logs/timings.tsv"))
+         plain=jobs("plain", int(sys.argv[10])), padded=jobs("padded", int(sys.argv[11])))
 json.dump(t, open(f"{ref}/timing.json", "w"), indent=1)
 print(f"REFERENCE: sweep wall {t['sweep_wall_s']} s (plain {t['sweep_plain_s']} s + padded {t['sweep_padded_s']} s), "
       f"total {t['total_s']} s; failed jobs {t['plain']['failed'] + t['padded']['failed']}")
