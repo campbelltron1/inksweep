@@ -26,6 +26,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from . import io as iox
+from ._paths import check_publication
 from .tiling import depth_tag
 
 #: inksweep reader name -> the recipe's model key in file names
@@ -192,12 +193,15 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     out, dest = Path(out_dir), Path(dest)
     storages = storages or {}
     maps = []
+    links = []
     for reader in readers:
         storage = storages.get(reader, "u8_round" if reader.startswith("hecate") else "u8_floor")
         for orientation in orientations:
             side = "reading" if orientation == reading else "blind"
             for d in depths:
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
+                if raw.is_symlink():
+                    links.append(raw)
                 if not raw.is_file():
                     continue
                 iox.require_published_map(out, reader, side, d, raw, raw=True)
@@ -207,6 +211,12 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     dest.mkdir(parents=True, exist_ok=True)
     if not maps:
         return 0
+
+    # Even a skipped, dangling input can start pointing at an exported map.
+    if links:
+        targets = [target for _, target, _ in maps]
+        for link in links:
+            check_publication(targets, link, "a raw map", operation="reference export", include_missing=True)
 
     # Finish every read and encode before replacing any existing reference.
     # Stage on the destination filesystem and hold only one map in memory.

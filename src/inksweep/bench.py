@@ -32,6 +32,7 @@ import numpy as np
 import torch
 
 from . import io as iox
+from ._paths import check_publication, future_entries_alias, resolve_path
 from .compare import REFERENCE_KEYS
 from .readers.spec import ReaderSpec
 from .runner import PEAK_KEYS, make_specs, resolve_checkpoints, validate_unique_reader_names
@@ -272,35 +273,9 @@ def _path_keys(path: Path) -> set[_OutputKey]:
     return {path, (info.st_dev, info.st_ino)}
 
 
-def _benchmark_path_keys(path: Path, *, entries: Optional[set[Path]] = None
-                         ) -> tuple[set[_OutputKey], set[_OutputKey]]:
+def _benchmark_path_keys(path: Path) -> tuple[set[_OutputKey], set[_OutputKey]]:
     parents: set[Path] = set()
-    following: set[Path] = set()
-
-    def resolve_parts(directory: Path, parts: tuple[str, ...]) -> Path:
-        for part in parts:
-            parents.add(directory)
-            if part == "..":
-                directory = directory.parent
-                continue
-            candidate = directory / part
-            if entries is not None:
-                entries.add(candidate)
-            if not candidate.is_symlink():
-                directory = candidate
-                continue
-            if candidate in following:
-                raise ValueError(f"symlink loop in benchmark path: {path}")
-            following.add(candidate)
-            target = directory / candidate.readlink()
-            directory = resolve_parts(Path(target.anchor), target.parts[1:])
-            following.remove(candidate)
-        return directory
-
-    # Record directories traversed inside symlink targets as well as the final
-    # ancestors. Cleanup of one of those directories can break another output.
-    absolute = path.absolute()
-    resolved = resolve_parts(Path(absolute.anchor), absolute.parts[1:])
+    resolved = resolve_path(path, parents=parents)
     parents.update(resolved.parents)
     ancestors = {key for parent in parents for key in _path_keys(parent)}
     return _path_keys(resolved), ancestors
@@ -311,51 +286,10 @@ def _input_path_keys(path: Path) -> set[_OutputKey]:
     return keys | parents
 
 
-def _future_entries_alias(entry: Path, destination: Path) -> bool:
-    # Mirror the missing suffixes on the destination filesystem. The existing
-    # directories can have different spellings or be reached through symlinks.
-    def split_missing(path: Path) -> tuple[Path, Path]:
-        directory = path.parent
-        while not directory.is_dir():
-            directory = directory.parent
-        return directory, path.relative_to(directory)
-
-    entry_base, entry_suffix = split_missing(entry)
-    dest_base, dest_suffix = split_missing(destination)
-    if len(entry_suffix.parts) != len(dest_suffix.parts) or not entry_base.samefile(dest_base):
-        return False
-    with TemporaryDirectory(prefix=".bench-report-", dir=dest_base) as probe:
-        (Path(probe) / entry_suffix).mkdir(parents=True)
-        return (Path(probe) / dest_suffix).is_dir()
-
-
 def _check_report_publication(reports: Sequence[Path], source: Path, description: str, *,
                               source_will_be_created: bool = False) -> None:
-    if not reports:
-        return
-    entries: set[Path] = set()
-    _benchmark_path_keys(source, entries=entries)
-    for report in reports:
-        # Atomic publication replaces the final entry itself, including a symlink.
-        destination = report.parent.resolve() / report.name
-        name = normalize("NFD", destination.name).casefold()
-        for entry in entries:
-            if normalize("NFD", entry.name).casefold() != name:
-                continue
-            try:
-                if entry.parent != destination.parent and not entry.parent.samefile(destination.parent):
-                    continue
-                if entry.name != destination.name:
-                    entry_info, destination_info = entry.lstat(), destination.lstat()
-                    if (entry_info.st_dev, entry_info.st_ino) != (destination_info.st_dev, destination_info.st_ino):
-                        continue
-                    names = {path.name for path in destination.parent.iterdir()}
-                    if entry.name in names and destination.name in names:
-                        continue  # Distinct hard links on a case-sensitive filesystem.
-            except FileNotFoundError:
-                if not source_will_be_created or not _future_entries_alias(entry, destination):
-                    continue
-            raise ValueError(f"benchmark report would replace {description}: {report}")
+    check_publication(reports, source, description, operation="benchmark report",
+                      include_missing=source_will_be_created)
 
 
 def _check_surface_cleanup(path: Path, output_keys: set[_OutputKey], surface_keys: set[_OutputKey]) -> None:
@@ -403,7 +337,7 @@ def _future_output_overlap(first: set[_OutputKey], second: set[_OutputKey]) -> b
             if not isinstance(other, Path) or normalize("NFD", other.name).casefold() != name:
                 continue
             # Existing aliases already share an inode; probe only planned entries.
-            if not entry.exists() and not other.exists() and _future_entries_alias(entry, other):
+            if not entry.exists() and not other.exists() and future_entries_alias(entry, other):
                 return True
     return False
 

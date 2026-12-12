@@ -154,3 +154,39 @@ def test_export_reference_stages_all_maps_before_replacing_any(tmp_path, monkeyp
     for orientation, expected in (("reverse", 255), ("forward", 0)):
         path = dest / compare.reference_name("seg", reader, orientation, 0)
         np.testing.assert_array_equal(compare.read_reference(path), np.full((4, 5), expected, np.uint8))
+
+
+@pytest.mark.parametrize("case", ["direct", "chain", "dangling", "external", "hardlink"])
+def test_export_reference_preserves_linked_raw_inputs(tmp_path, case):
+    from inksweep import compare
+
+    raw = tmp_path / "ink/dnative/raw"
+    values = np.full((4, 5), 0.5, np.float32)
+    io.write_tif(raw / "reading/d+00.tif", values)
+    other = raw / "blind/d+00.tif"
+    other.parent.mkdir()
+    dest = tmp_path / "refs"
+    target = dest / compare.reference_name("seg", "dnative", "reverse", 0)
+    external = io.write_tif(tmp_path / "external.tif", values)
+    dest.mkdir()
+    if case == "chain":
+        target.symlink_to(external)
+    elif case != "dangling":
+        io.write_tif(target, values)
+    if case == "hardlink":
+        other.hardlink_to(target)
+    else:
+        other.symlink_to(external if case == "external" else target)
+
+    args = (tmp_path, dest, "seg", ["dnative"], [0])
+    if case in ("direct", "chain", "dangling"):
+        with pytest.raises(ValueError, match="raw map"):
+            compare.export_reference(*args)
+        assert list(dest.iterdir()) == ([] if case == "dangling" else [target])
+        assert target.is_symlink() == (case == "chain")
+    else:
+        assert compare.export_reference(*args) == 2
+    if case == "dangling":
+        assert other.is_symlink() and not other.exists()
+    else:
+        assert other.read_bytes() == external.read_bytes()
