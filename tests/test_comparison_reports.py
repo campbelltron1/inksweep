@@ -176,3 +176,34 @@ def test_nonfinite_raw_values_cannot_match_or_replace_reference(tmp_path, reader
     with pytest.raises(ValueError, match="non-finite"):
         compare.export_reference(*args)
     assert target.read_bytes() == b"existing"
+
+
+@pytest.mark.parametrize("reading", ["reverse", "forward"])
+@pytest.mark.parametrize("selection", ["both", "reading", "forward,reverse"])
+def test_reference_cli_uses_the_requested_sides(tmp_path, reading, selection):
+    ref = tmp_path / "ref"
+    for side, value in [("reading", 1), ("blind", 0)]:
+        raw = tmp_path / "ink" / "dnative" / "raw" / side
+        raw.mkdir(parents=True)
+        tifffile.imwrite(raw / "d+00.tif", np.full((3, 4), value, np.float32))
+    args = [str(tmp_path), str(ref), "--name", "sample", "--readers", "dnative", "--depths", "0",
+            "--reading", reading, "--orientations", selection]
+    assert cli.main(["export-reference", *args]) == 0
+    expected = [reading] if selection == "reading" else ["forward", "reverse"]
+    assert len(list(ref.iterdir())) == len(expected)
+    for orientation in expected:
+        path = ref / compare.reference_name("sample", "dnative", orientation, 0)
+        assert np.all(tifffile.imread(path) == (255 if orientation == reading else 0))
+    assert cli.main(["compare", *args]) == 0
+    report = compare.load_json(tmp_path / "compare.json")
+    assert sorted(row["orientation"] for row in report["maps"]) == expected
+
+
+@pytest.mark.parametrize("command", ["compare", "export-reference"])
+@pytest.mark.parametrize("option, value", [
+    ("--reading", "foward"), ("--orientations", "forward,foward"), ("--orientations", "reverse,reverse"),
+])
+def test_invalid_reference_sides_fail_at_parse_time(command, option, value):
+    with pytest.raises(SystemExit) as ex:
+        cli.build_parser().parse_args([command, "run", "ref", "--name", "sample", option, value])
+    assert ex.value.code == 2

@@ -115,6 +115,12 @@ def add_ensemble_args(p: argparse.ArgumentParser, with_surface: bool = True) -> 
     p.add_argument("--no-grey", action="store_true", help="skip the recipe-style grey images")
 
 
+def _add_reference_sides(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--orientations", default="reverse,forward",
+                        choices=("both", "reading", "reverse", "forward", "reverse,forward", "forward,reverse"))
+    parser.add_argument("--reading", default="reverse", choices=("reverse", "forward"))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="inksweep", description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -137,8 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--name", required=True, help="the reference maps' name prefix")
     c.add_argument("--readers", default="dnative,hecate,ink9_s42,ink9_s43")
     c.add_argument("--depths", default="-15..15")
-    c.add_argument("--orientations", default="reverse,forward")
-    c.add_argument("--reading", default="reverse")
+    _add_reference_sides(c)
     c.add_argument("--r-min", type=float, default=0.9999)
     c.add_argument("--max-diff", type=float, default=1 / 255)
     c.add_argument("--layers", type=int, default=66)
@@ -151,8 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--name", required=True)
     x.add_argument("--readers", default="dnative,hecate,ink9_s42,ink9_s43")
     x.add_argument("--depths", default="-15..15")
-    x.add_argument("--orientations", default="reverse,forward")
-    x.add_argument("--reading", default="reverse")
+    _add_reference_sides(x)
     x.add_argument("--layers", type=int, default=66)
     b = sub.add_parser("bench", help="wall time and tiles/s per reader and mode")
     b.add_argument("surface")
@@ -291,8 +295,8 @@ def cmd_compare(a: argparse.Namespace) -> int:
     from . import compare as cmp
 
     report = cmp.compare(a.out, a.reference, a.name, _csv(a.readers), parse_depths(a.depths),
-                         orientations=_csv(a.orientations), reading=a.reading, r_min=a.r_min, max_diff=a.max_diff,
-                         n_layers=a.layers)
+                         orientations=_orientations(a.orientations, a.reading), reading=a.reading,
+                         r_min=a.r_min, max_diff=a.max_diff, n_layers=a.layers)
     if a.ref_stats:
         ours = Path(a.out) / "ink" / "stats.json"
         if ours.is_file():
@@ -312,7 +316,8 @@ def cmd_export(a: argparse.Namespace) -> int:
     from . import compare as cmp
 
     n = cmp.export_reference(a.out, a.dest, a.name, _csv(a.readers), parse_depths(a.depths),
-                             orientations=_csv(a.orientations), reading=a.reading, n_layers=a.layers)
+                             orientations=_orientations(a.orientations, a.reading), reading=a.reading,
+                             n_layers=a.layers)
     print(f"{n} maps written to {a.dest}")
     return 0 if n else 1
 
