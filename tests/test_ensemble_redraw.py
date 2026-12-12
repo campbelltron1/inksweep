@@ -155,3 +155,95 @@ def test_read_only_reader_map(tmp_path, monkeypatch, margin):
     np.testing.assert_array_equal(result, np.where(valid, pixels, 0))
     np.testing.assert_array_equal(decoded, pixels)
     assert np.shares_memory(result, decoded) == (not margin)
+
+
+@pytest.mark.parametrize("side", ["reading", "blind"])
+@pytest.mark.parametrize("grey", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+def test_late_invalid_map_preserves_entire_redraw(tmp_path, redraw, side, grey, existing):
+    source = ens.map_file(tmp_path, "other", side, 1)
+    original = source.read_bytes()
+    if existing:
+        redraw(grey)
+        (tmp_path / "ink" / "valid.tif").write_bytes(b"previous mask")
+    values = iox.read_tif(source)
+    values[4, 4] = np.nan
+    iox.write_tif(source, values)
+    before = snapshot(tmp_path)
+    entries = set(tmp_path.rglob("*"))
+    with pytest.raises(ValueError, match="finite probabilities"):
+        redraw(grey)
+    assert snapshot(tmp_path) == before
+    assert set(tmp_path.rglob("*")) == entries
+
+    source.write_bytes(original)
+    redraw(grey)
+    assert iox.read_tif(tmp_path / "ink" / "valid.tif").all()
+    assert ens.map_file(tmp_path, "ensemble", side, 1).is_file()
+
+
+def test_late_encoder_failure_cleans_partial_files(tmp_path, redraw, monkeypatch):
+    redraw()
+    (tmp_path / "ink" / "valid.tif").write_bytes(b"old mask")
+    before = snapshot(tmp_path)
+    entries = set(tmp_path.rglob("*"))
+
+    def fail(path, obj):
+        path.write_bytes(b"partial")
+        raise OSError("cannot write stats")
+
+    monkeypatch.setattr(iox, "write_json", fail)
+    with pytest.raises(OSError, match="cannot write stats"):
+        redraw()
+    assert snapshot(tmp_path) == before
+    assert set(tmp_path.rglob("*")) == entries
+
+
+def test_redraw_stages_on_each_destination_filesystem(tmp_path, redraw, monkeypatch):
+    from pathlib import Path
+
+    redraw()
+    before = snapshot(tmp_path)
+    entries = set(tmp_path.rglob("*"))
+    published = []
+    replace = Path.replace
+
+    def check_mount(self, target):
+        # Treat each existing output directory as a separate mount.
+        assert any(p.parent == target.parent and p.name.startswith(".redraw-") for p in self.parents)
+        published.append(target)
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", check_mount)
+    redraw()
+    assert published[-1] == tmp_path / "ink" / "stats.json"
+    assert len(published) == 23
+    assert snapshot(tmp_path) == before
+    assert set(tmp_path.rglob("*")) == entries
+
+
+@pytest.mark.parametrize("blocked", ["stats.json", "ensemble/blind"])
+def test_blocked_destination_preserves_redraw(tmp_path, redraw, blocked):
+    ink = tmp_path / "ink"
+    if blocked == "stats.json":
+        (ink / blocked).mkdir()
+    else:
+        (ink / "ensemble").mkdir()
+        (ink / blocked).write_bytes(b"not a directory")
+    before = snapshot(tmp_path)
+    with pytest.raises(OSError):
+        redraw()
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("surface_name, reader", [("group/crop", "other"), ("crop", "group/model")])
+def test_grey_names_stay_in_staging_directory(tmp_path, surface_name, reader):
+    surface = iox.SurfaceVolume(path=None, name=surface_name, layers=np.ones((3, 9, 11), np.uint8), kind="mem")
+    cfg = ens.EnsembleConfig([reader], [0], [0], display_depth=0)
+    iox.write_tif(ens.map_file(tmp_path, reader, "reading", 0), np.ones((9, 11), np.float32))
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="grey image"):
+        ens.compute(tmp_path, surface, cfg)
+    assert snapshot(tmp_path) == before
+    cfg.grey = False
+    assert ens.compute(tmp_path, surface, cfg)["surface"] == surface_name

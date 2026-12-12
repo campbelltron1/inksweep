@@ -31,6 +31,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from . import io as iox
+from ._redraw import staged_outputs
 from .tiling import depth_tag
 
 P_LO, P_HI = 1.0, 99.5
@@ -173,6 +174,11 @@ def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[i
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
     out = Path(out_dir)
+    with staged_outputs(out) as stage:
+        return _compute(out, surface, cfg, stage)
+
+
+def _compute(out: Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig, stage) -> dict:
     flip = parse_flip(cfg.orientation)
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
@@ -230,12 +236,20 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     stats["orientation"] = cfg.orientation
     output_depths = sorted(set(cfg.write_depths) | {cfg.display_depth})
     maps = _output_maps(out, cfg, stats, output_depths)
+    # Reader paths above point to the original files. Write each group to
+    # a temporary tree on the filesystem where it will be published.
+    out = stage("ink")
+    if cfg.grey:
+        for name in (surface.name, *ens["models"]):
+            if "/" in name or "\\" in name:
+                raise ValueError(f"expected a grey image name without path separators: {name!r}")
+        grey = stage("ink/grey") / "ink" / "grey"
     iox.write_tif(out / "ink" / "valid.tif", valid.astype(np.uint8))
 
     for d in output_depths:
         ct = ctx["ct"][d].astype(np.float32)
         if cfg.grey:
-            iox.write_png(out / "ink" / "grey" / f"{surface.name}__ct__d{d:+03d}.png",
+            iox.write_png(grey / f"{surface.name}__ct__d{d:+03d}.png",
                           to8(ct, ct_lo, ct_hi, valid, flip))
         for side, suffix in (("reading", ""), ("blind", "_blind")):
             acc, nmod = None, 0
@@ -244,7 +258,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
                 m = _reader_map(p, valid)
                 if cfg.grey:
                     short = RECIPE_NAMES.get(model, model)
-                    iox.write_png(out / "ink" / "grey" / f"{surface.name}__{short}{suffix}__d{d:+03d}.png",
+                    iox.write_png(grey / f"{surface.name}__{short}{suffix}__d{d:+03d}.png",
                                   to8(m, s["p1"], s["p99_5"], valid, flip))
                 if ens.get("p1") is not None:
                     zc = (m - s["mean"]) / s["sd"]
@@ -254,9 +268,10 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
                 continue
             e = (acc / nmod).astype(np.float32)
             e_store = np.where(valid, e, np.float32(0))
-            iox.write_tif(map_file(out, "ensemble", side, d), e_store)
+            maps_root = stage("ink/ensemble" if side == "reading" else "ink/ensemble/blind")
+            iox.write_tif(map_file(maps_root, "ensemble", side, d), e_store)
             if cfg.grey:
-                iox.write_png(out / "ink" / "grey" / f"{surface.name}__ensemble{suffix}__d{d:+03d}.png",
+                iox.write_png(grey / f"{surface.name}__ensemble{suffix}__d{d:+03d}.png",
                               to8(e, ens["p1"], ens["p99_5"], valid, flip))
             if side == "reading":
                 u = np.clip((e - ens["p1"]) / max(ens["p99_5"] - ens["p1"], 1e-9), 0, 1).astype(np.float32)

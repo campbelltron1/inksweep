@@ -198,6 +198,11 @@ normal, positive away from the scroll axis. On such renders the readers' **readi
 (the released readers read inward); `--reading forward` changes that for renders stacked the other way. The voxel size
 comes from `surface.json` (`voxel_size_um`) or `--voxel-um`, never from a file name.
 
+**Redrawing an ensemble.** Allow space for one new set of compressed outputs alongside the old files.
+InkSweep finishes reading the maps and encoding the new files before replacing any previous results.
+A bad map or encoding error leaves the previous results intact. Files are then replaced individually,
+with `stats.json` last. If publication is interrupted, rerun the redraw to finish replacing the set.
+
 Output directory:
 
 | Path | Content |
