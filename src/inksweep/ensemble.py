@@ -91,6 +91,7 @@ class EnsembleConfig:
     voxel_um: Optional[float] = None
     bins: dict[str, str] = field(default_factory=dict)      # model -> "villa129" | "fine"
     grey: bool = True
+    recorded_readers: Sequence[str] = ()  # Redraw input directories, independent of histogram selection.
 
 
 def map_file(out: Path, model: str, side: str, d: int) -> Path:
@@ -151,7 +152,7 @@ def _check_map_directories(out: Path, cfg: EnsembleConfig) -> None:
         raise ValueError(f"reading and blind ensemble directories overlap: {reading} and {blind}")
 
     # Runs record bins even for readers omitted from the ensemble.
-    for model in dict.fromkeys([*cfg.models, *cfg.bins]):
+    for model in dict.fromkeys([*cfg.models, *cfg.bins, *cfg.recorded_readers]):
         reader = ink / model
         sources = [reader, reader / "blind"]
         for side in ("reading", "blind"):

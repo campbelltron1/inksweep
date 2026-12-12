@@ -175,6 +175,7 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         t_e = time.time()
         ink["ensemble"] = ens.compute(out, surface, ecfg)
         ink["ensemble_settings"] = asdict(ecfg)
+        del ink["ensemble_settings"]["recorded_readers"]  # Already in ink["readers"], not a display setting.
         ink["timings"]["ensemble_s"] = round(time.time() - t_e, 2)
     ink["timings"]["total_s"] = round(time.time() - t_start, 2)
     iox.write_json(out / "ink.json", ink)

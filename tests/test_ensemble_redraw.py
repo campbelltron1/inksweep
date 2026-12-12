@@ -300,3 +300,20 @@ def test_aliased_map_protects_reader_outside_ensemble(tmp_path, redraw):
     with pytest.raises(ValueError, match="overlap"):
         ens.compute(tmp_path, surface, cfg)
     assert snapshot(tmp_path) == before
+
+
+def test_redraw_protects_unselected_reader_directory(tmp_path, redraw, monkeypatch):
+    from inksweep import cli
+
+    ink = tmp_path / "ink"
+    extra = ink / "extra"
+    extra.mkdir()
+    (extra / "d+00.tif").write_bytes(b"unselected reader")
+    (ink / "ensemble").symlink_to(extra, target_is_directory=True)
+    iox.write_json(tmp_path / "ink.json", {"readers": {"hecate": {}, "other": {}, "extra": {}}})
+    surface = iox.SurfaceVolume(path=None, name="test", layers=np.ones((3, 9, 11), np.uint8), kind="mem")
+    monkeypatch.setattr(iox, "open_surface", lambda *args, **kwargs: surface)
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="overlap"):
+        cli.main(["ensemble", str(tmp_path), "--surface", "unused", "--ensemble-models", "hecate,other"])
+    assert snapshot(tmp_path) == before
