@@ -340,10 +340,12 @@ def matches_receipt(out: Path, tiff: Path, rec: dict, *, verify_hash: bool) -> b
         size = sizes.get(key) if isinstance(sizes, dict) else None
         if type(size) is not int or size != info.st_size:
             return False
-    if verify_hash:
+    if verify_hash or "output_sha256" in rec:
         hashes = rec.get("output_sha256")
         expected = hashes.get(key) if isinstance(hashes, dict) else None
-        if not isinstance(expected, str) or len(expected) != 64 or sha256_file(tiff) != expected:
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            return False
+        if verify_hash and sha256_file(tiff) != expected:
             return False
     return True
 

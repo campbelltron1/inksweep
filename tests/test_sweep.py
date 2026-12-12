@@ -5,6 +5,8 @@ schedule the sliding grid, skip all-zero raw patches, add ``probability * weight
 float32 sums, divide where the weight exceeds 1e-6, clip. Tile phases are reproduced by physically padding the volume
 (``pad_render.py``) and cropping (``merge_tile_phase.py``).
 """
+import json
+
 import numpy as np
 import pytest
 import torch
@@ -545,4 +547,43 @@ def test_verified_resume_repairs_same_size_damage(tmp_path, monkeypatch, artifac
         cfg.keep_phases = True
     assert [r.depth for r in sweep.run_reader(spec, None)] == [0]
     assert path.read_bytes() == expected
+    assert sweep.run_reader(spec, None) == []
+
+
+@pytest.mark.parametrize("hashes", [None, [], {}, 42, "ab", "g" * 64, "F" * 64])
+def test_default_resume_rejects_invalid_digest(tmp_path, monkeypatch, hashes):
+    spec = fake_spec()
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), keep_raw=False)
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    sweep.run_reader(spec, None)
+    marker = sweep.done_path(spec, "reading", 0)
+    rec = json.loads(marker.read_bytes())
+    monkeypatch.setattr(iox, "sha256_file", lambda p: pytest.fail(f"unexpected hash of {p}"))
+    assert sweep.is_done(spec, "reverse", 0)  # no hashes recorded
+    if isinstance(hashes, (int, str)):
+        hashes = {rec["files"]["map"]: hashes}
+    rec["output_sha256"] = hashes
+    iox.write_json(marker, rec)
+    assert not sweep.is_done(spec, "reverse", 0)
+
+
+@pytest.mark.parametrize("artifact", ["map", "raw", "phase"])
+def test_default_resume_repairs_only_requested_digest(tmp_path, monkeypatch, artifact):
+    spec = fake_spec()
+    cfg = SweepConfig(depths=[0, 1], orientations=("reverse",), phases=((0, 0), (4, 4)),
+                      phase_merge="mean", keep_phases=True, verify_output_hashes=True)
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    sweep.run_reader(spec, None)
+    marker = sweep.done_path(spec, "reading", 1)
+    rec = json.loads(marker.read_bytes())
+    key = rec["phase_outputs"][-1] if artifact == "phase" else rec["files"][artifact]
+    del rec["output_sha256"][key]
+    iox.write_json(marker, rec)
+
+    cfg.verify_output_hashes = False
+    monkeypatch.setattr(iox, "sha256_file", lambda p: pytest.fail(f"unexpected hash of {p}"))
+    cfg.keep_raw = cfg.keep_phases = False
+    assert sweep.is_done(spec, "reverse", 1) == (artifact != "map")
+    cfg.keep_raw = cfg.keep_phases = True
+    assert [r.depth for r in sweep.run_reader(spec, None)] == [1]
     assert sweep.run_reader(spec, None) == []

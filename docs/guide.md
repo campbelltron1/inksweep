@@ -148,8 +148,9 @@ process per GPU on a shared job queue.
 
 Before writing a map, InkSweep marks that depth and side as pending. If the run stops, retry with the same
 inputs and settings. Resume rebuilds the unfinished map and checks the requested TIFFs against the paths
-and byte counts recorded at completion. Older markers lack byte counts. The default resume check
-cannot detect same-size changes.
+and byte counts recorded at completion. Older markers lack byte counts. If the marker contains a
+SHA-256 table, each requested TIFF must have a digest of 64 lowercase hexadecimal digits. Default
+resume checks the format without reading the TIFF contents, so it cannot detect same-size changes.
 
 Use `run --verify-output-hashes` to record SHA-256 digests and check them on subsequent runs with that
 flag. This reads each requested TIFF in full. A missing or incorrect digest causes that map to be
