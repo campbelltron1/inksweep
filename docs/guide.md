@@ -241,7 +241,9 @@ shows data stops the render.
 
 `inksweep compare-render A B` works on any two renders of one mesh (zarr, surface-volume folder or TIFF stack): it
 matches layers by depth label `d = i − L//2`, prints one row per depth, and with `--max-shift N` also correlates the
-d = +1 layer at every offset up to N pixels, which exposes a pixel-centre convention difference. `inksweep export-ct`
+d = +1 layer at every offset up to N pixels, which exposes a pixel-centre convention difference. Use `--shift-depth`
+to select another depth shared by both renders. A radius of zero disables the search. A positive radius must leave
+at least one pixel in each dimension after trimming N pixels from every edge of the common area. `inksweep export-ct`
 writes the CT chunks of an `inksweep render` cache as a local OME-Zarr (hard links for the uncompressed open-data
 volumes), for programs that read the CT from disk.
 

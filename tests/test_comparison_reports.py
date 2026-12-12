@@ -124,3 +124,32 @@ def test_shift_ties_prefer_more_shared_pixels_before_distance():
     assert report["at_zero"]["pearson_r"] == report["best"]["pearson_r"] == 1
     assert report["at_zero"]["n_px"] == 2
     assert report["best"] == dict(dy=0, dx=1, n_px=3, pearson_r=1)
+
+
+@pytest.mark.parametrize("radius, depth, error", [
+    (-1, 0, "max_shift must be nonnegative"),
+    (1, 2, "shift_depth 2"),
+    (1, -3, "shift_depth -3"),
+    (3, 0, "max_shift 3 does not fit a 9 x 6 layer"),
+])
+def test_invalid_shift_fails_before_layer_reads_or_report(tmp_path, monkeypatch, radius, depth, error):
+    a, b = tmp_path / "a.tif", tmp_path / "b.tif"
+    if radius >= 0:  # A negative radius can be rejected before even opening the files.
+        tifffile.imwrite(a, np.ones((7, 9, 12), np.uint8), photometric="minisblack")
+        tifffile.imwrite(b, np.ones((4, 10, 6), np.uint8), photometric="minisblack")
+    monkeypatch.setattr(compare.iox.SurfaceVolume, "read", lambda *args, **kw: pytest.fail("read a layer"))
+    report = tmp_path / "report.json"
+    with pytest.raises(ValueError, match=error):
+        cli.main(["compare-render", str(a), str(b), "--max-shift", str(radius),
+                  "--shift-depth", str(depth), "--report", str(report)])
+    assert not report.exists()
+    assert not report.with_suffix(".md").exists()
+
+
+def test_shift_disabled_or_at_shared_boundary(tmp_path):
+    path = tmp_path / "a.tif"
+    tifffile.imwrite(path, np.ones((4, 5, 6), np.uint8), photometric="minisblack")
+    assert "shift_search" not in compare.compare_renders(path, path, max_shift=0, shift_depth=2)
+    report = compare.compare_renders(path, path, max_shift=2, shift_depth=-2)
+    assert report["shift_search"]["depth"] == -2
+    assert len(report["shift_search"]["grid"]) == 25

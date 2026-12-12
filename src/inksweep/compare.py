@@ -291,13 +291,17 @@ def _shift_score(a: np.ndarray, b: np.ndarray) -> tuple[float, int]:
     return pearson_from_sums(n, sa, sb, saa, sbb, sab, equal), n
 
 
+def _check_shift_radius(s: int, h: int, w: int) -> None:
+    if s <= 0 or h <= 2 * s or w <= 2 * s:
+        raise ValueError(f"max_shift {s} does not fit a {h} x {w} layer")
+
+
 def shift_search(a: np.ndarray, b: np.ndarray, max_shift: int) -> dict:
     """Pearson r of ``a[y, x]`` against ``b[y + dy, x + dx]`` for every ``|dy|, |dx| <= max_shift``, over the interior
     pixels where both are non-zero. Break correlation ties by more shared pixels, then smaller displacement."""
     s = int(max_shift)
     h, w = a.shape
-    if s <= 0 or h <= 2 * s or w <= 2 * s:
-        raise ValueError(f"max_shift {s} does not fit a {h} x {w} layer")
+    _check_shift_radius(s, h, w)
     core_a = a[s:h - s, s:w - s]
     grid = []
     for dy in range(-s, s + 1):
@@ -326,6 +330,8 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
     rows = int(block_rows) if block_rows is not None else 0
     if rows < 0:
         raise ValueError("block_rows must be nonnegative (0 selects the default)")
+    if max_shift < 0:
+        raise ValueError("max_shift must be nonnegative (0 disables shift search)")
     name_a, name_b = (list(names) + ["a", "b"])[:2]
     sa, sb = iox.open_surface(path_a), iox.open_surface(path_b)
     la, lb = sa.n_layers, sb.n_layers
@@ -335,11 +341,15 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
     if not depths:
         raise ValueError("the two renders share no depth label")
     h, w = min(sa.height, sb.height), min(sa.width, sb.width)
+    keep = max_shift > 0
+    if keep:
+        if shift_depth not in depths:
+            raise ValueError(f"shift_depth {shift_depth} outside shared depth range {depths[0]}..{depths[-1]}")
+        _check_shift_radius(max_shift, h, w)
     rows = rows or _block_rows([sa.layers, sb.layers])
     keys = ("n", "sa", "sb", "saa", "sbb", "sab", "max", "sum_abs", "equal", "within1", "agree", "inter", "union")
     acc = {d: dict.fromkeys(keys, 0) for d in depths}
     valid = {k: dict(both=0, only_a=0, only_b=0, neither=0) for k in ("any", "all")}
-    keep = max_shift > 0 and shift_depth in index_a and shift_depth in index_b
     keep_a = np.zeros((h, w), np.uint8) if keep else None
     keep_b = np.zeros((h, w), np.uint8) if keep else None
     for r0 in range(0, h, rows):
