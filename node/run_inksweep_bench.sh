@@ -114,17 +114,29 @@ done
 import json, sys
 from pathlib import Path
 b = Path(sys.argv[1])
+
+
+def tps(row):
+    if row.get("oom") or "out of memory" in row.get("error", "").lower():
+        return "out of memory"
+    rate = row.get("tiles_per_s")
+    if rate is None:
+        return "-"
+    return f"{rate:.2g}" if 0 < rate < 0.01 else f"{rate:.2f}"
+
+
 print("| Hecate batch | fast tiles/s | fast-compile tiles/s | peak reserved GiB (fast) |")
 print("|---|---|---|---|")
 for bs in (32, 64, 128, 256):
     p = b / f"hecate_b{bs}" / "bench.json"
     if not p.is_file():
         continue
-    cells = {e["label"]: e["readers"].get("hecate", {}) for e in json.load(open(p))["configs"]}
-    f, c = cells.get("fast", {}), cells.get("fast-compile", {})
-    tps = lambda r: "out of memory" if r.get("oom") else (f"{r['tiles_per_s']:.0f}" if r.get("tiles_per_s") else "-")
+    report = json.load(open(p))
+    cells = {e["label"]: e if e.get("error") else e["readers"].get("hecate", {}) for e in report["configs"]}
+    f, c = cells.get("fast", report), cells.get("fast-compile", report)
     peak = f.get("gpu_peak_reserved_mb")
-    print(f"| {bs} | {tps(f)} | {tps(c)} | {peak / 1024:.1f} |" if peak else f"| {bs} | {tps(f)} | {tps(c)} | - |")
+    gib = "-" if peak is None else f"{peak / 1024:.1f}"
+    print(f"| {bs} | {tps(f)} | {tps(c)} | {gib} |")
 EOF
 fi
 
@@ -136,31 +148,56 @@ pinned "$IS" bench "$W/sv" --out "$B/mem_b16" --configs fast --batch 16 "${MEMAR
 pinned "$IS" bench "$W/sv" --out "$B/mem_cap" --configs exact,fast --max-gpu-mem-gb "$MEM_CAP_GB" "${MEMARGS[@]}"
 pinned "$IS" bench "$W/sv" --out "$B/mem_cap_b16" --configs fast --batch 16 --max-gpu-mem-gb "$MEM_CAP_GB" \
     "${MEMARGS[@]}"
-"$PY" - "$B" "$MEM_CAP_GB" <<'EOF'
+"$PY" - "$B" "$MEM_CAP_GB" "$READERS" <<'EOF'
 import json, sys
 from pathlib import Path
-b, cap = Path(sys.argv[1]), sys.argv[2]
+b, cap, readers = Path(sys.argv[1]), sys.argv[2], sys.argv[3].split(",")
+
+
 def load(name):
     p = b / name / "bench.json"
-    return json.load(open(p)) if p.is_file() else {"configs": []}
-def rows(report, suffix=""):
-    out = {}
-    for e in report["configs"]:
-        for reader, r in e.get("readers", {}).items():
-            out[(reader, e["label"] + suffix)] = r
-    return out
-free = {**rows(load("mem")), **rows(load("mem_b16"), " --batch 16")}
-capped = {**rows(load("mem_cap")), **rows(load("mem_cap_b16"), " --batch 16")}
-v = load("mem").get("shape")
-print(f"surface volume on the GPU: {v} = {v[0] * v[1] * v[2] / 2**30:.2f} GiB" if v else "no memory run found")
+    return json.load(open(p)) if p.is_file() else {}
+
+
+def result(report, label, reader):
+    # Loading the volume can fail before any reader (or even configuration) is recorded.
+    if report.get("error"):
+        return report
+    entry = next((e for e in report.get("configs", []) if e["label"] == label), {})
+    return entry if entry.get("error") else entry.get("readers", {}).get(reader, {})
+
+
+def status(report, label, reader):
+    row = result(report, label, reader)
+    if not row:
+        return "not run"
+    if report.get("max_gpu_mem_gb") != float(cap):
+        return "cap mismatch"
+    if row.get("oom") or "out of memory" in row.get("error", "").lower():
+        return "OUT OF MEMORY"
+    if row.get("error"):
+        return "error"
+    # One depth and one orientation. The two phases merge into a single map.
+    return "fits" if row.get("maps") == 1 else "incomplete"
+
+
+def gib(mb):
+    return "-" if mb is None else f"{mb / 1024:.2f}"
+
+
+free, capped = load("mem"), load("mem_cap")
+free16, capped16 = load("mem_b16"), load("mem_cap_b16")
+v = free.get("shape")
+print(f"surface volume on the GPU: {v} = {v[0] * v[1] * v[2] / 2**30:.2f} GiB" if v else free.get("error", "no volume shape recorded"))
 print(f"| reader | configuration | peak reserved GiB | peak allocated GiB | under a {cap} GiB cap |")
 print("|---|---|---|---|---|")
-for key in sorted(free):
-    r, c = free[key], capped.get(key, {})
-    res, alloc = r.get("gpu_peak_reserved_mb"), r.get("gpu_peak_allocated_mb")
-    fits = "OUT OF MEMORY" if c.get("oom") else ("fits" if c else "not run")
-    print(f"| {key[0]} | {key[1]} | {res / 1024 if res else float('nan'):.2f} | "
-          f"{alloc / 1024 if alloc else float('nan'):.2f} | {fits} |")
+for reader in readers:
+    for label, suffix, baseline, limited in [("exact", "", free, capped), ("fast", "", free, capped),
+                                            ("fast", " --batch 16", free16, capped16)]:
+        r = result(baseline, label, reader)
+        res, alloc = gib(r.get("gpu_peak_reserved_mb")), gib(r.get("gpu_peak_allocated_mb"))
+        fits = status(limited, label, reader)
+        print(f"| {reader} | {label}{suffix} | {res} | {alloc} | {fits} |")
 EOF
 fi
 durable_copy "$B" pherc0343/bench

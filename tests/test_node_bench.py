@@ -1,4 +1,4 @@
-"""Run the full-sweep reporting step on saved timings, without a GPU."""
+"""Run the node reporting steps on saved results, without a GPU."""
 import json
 import os
 from pathlib import Path
@@ -9,24 +9,31 @@ import sys
 import pytest
 
 
-@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="node scripts need bash")
-@pytest.mark.parametrize("case", [
-    "complete", "duplicate_job", "wrong_model", "wrong_depth", "cached", "resumed", "skipped",
-    "duplicate", "missing", "zero", "no_total", "mode", "phase",
-])
-def test_full_sweep_comparisons(tmp_path, case):
+pytestmark = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="node scripts need bash")
+
+
+@pytest.fixture
+def node(tmp_path):
     script = Path(__file__).resolve().parents[1] / "node" / "run_inksweep_bench.sh"
     venv = tmp_path / "venv-inksweep"
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").symlink_to(sys.executable)
     (venv / "READY").touch()
     (venv / "TESTS_OK").touch()
-    work = tmp_path / "data" / "pherc0343"
+    return script, tmp_path / "data" / "pherc0343"
 
-    def save(path, data):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data))
 
+def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("case", [
+    "complete", "duplicate_job", "wrong_model", "wrong_depth", "cached", "resumed", "skipped",
+    "duplicate", "missing", "zero", "no_total", "mode", "phase",
+])
+def test_full_sweep_comparisons(tmp_path, case, node):
+    script, work = node
     ref = dict(depths=[-15, 15], sweep_plain_s=10, sweep_padded_s=10, sweep_wall_s=20, total_s=30,
                p_villa=2, p_hec=2, plain=dict(jobs=124, failed=0), padded=dict(jobs=124, failed=0))
     # Exercise the reference script's timing summary with the recipe's append-only logs.
@@ -113,3 +120,57 @@ def reference_run(root, work, node, case):
         (out / "new.tsv").write_text("".join(f"{m}\t{d}\t1\t0\n" for m, d in reversed(jobs)))
     subprocess.run(["bash", str(node / "run_inksweep_reference.sh")], env=env, check=True)
     return json.loads((work / "reference/timing.json").read_text())
+
+
+def run_bench(tmp_path, script, steps):
+    # Replay saved bench.json files in place of the pinned GPU commands.
+    taskset = tmp_path / "taskset"
+    taskset.write_text("#!/bin/sh\nexit 0\n")
+    taskset.chmod(0o755)
+    env = dict(os.environ, INKSWEEP_ROOT=str(tmp_path), STEPS=steps, DURABLE_DIR="", MEM_CAP_GB="22",
+               PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
+    return subprocess.check_output(["bash", str(script)], env=env, text=True)
+
+
+def test_batch_rates(tmp_path, node):
+    script, work = node
+    for batch, rate in [(32, 25 / 87.04), (64, 0), (128, None), (256, 0.002)]:
+        fast = dict(label="fast", readers={"hecate": dict(tiles_per_s=rate, gpu_peak_reserved_mb=1024)})
+        compiled = dict(label="fast-compile", readers={"hecate": dict(oom=True)})
+        if batch == 128:
+            compiled = dict(label="fast-compile", readers={}, error="out of memory loading the surface volume")
+        save(work / f"bench/hecate_b{batch}/bench.json", dict(configs=[fast, compiled]))
+    output = run_bench(tmp_path, script, "4")
+    for batch, rate in [(32, "0.29"), (64, "0.00"), (128, "-"), (256, "0.002")]:
+        assert f"| {batch} | {rate} | out of memory | 1.0 |" in output
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("complete", "fits"), ("skipped", "incomplete"), ("absent", "not run"), ("wrong_cap", "cap mismatch"),
+    ("reader_oom", "OUT OF MEMORY"), ("volume_oom", "OUT OF MEMORY"), ("report_oom", "OUT OF MEMORY"),
+])
+def test_memory_summary(tmp_path, node, case, expected):
+    script, work = node
+    peak = dict(maps=1, gpu_peak_reserved_mb=1024, gpu_peak_allocated_mb=512)
+    free = dict(label="fast", readers={"hecate": peak})
+    save(work / "bench/mem/bench.json", dict(configs=[free]))
+    save(work / "bench/mem_b16/bench.json", dict(configs=[free]))
+    save(work / "bench/mem_cap_b16/bench.json", dict(max_gpu_mem_gb=22, configs=[free]))
+    entry = dict(label="fast", readers={"hecate": dict(maps=1)})
+    report = dict(max_gpu_mem_gb=22, configs=[entry])
+    if case == "skipped":
+        entry["readers"]["hecate"]["maps"] = 0
+    elif case == "absent":
+        entry["readers"].clear()
+    elif case == "wrong_cap":
+        report["max_gpu_mem_gb"] = 23
+    elif case == "reader_oom":
+        entry["readers"]["hecate"] = dict(maps=0, oom=True)
+    elif case == "volume_oom":
+        entry.update(readers={}, error="out of memory loading the surface volume")
+    elif case == "report_oom":
+        report.update(configs=[], error="out of memory preparing the surface volume")
+    save(work / "bench/mem_cap/bench.json", report)
+    output = run_bench(tmp_path, script, "5")
+    assert f"| hecate | fast | 1.00 | 0.50 | {expected} |" in output
+    assert "| hecate | fast --batch 16 | 1.00 | 0.50 | fits |" in output
