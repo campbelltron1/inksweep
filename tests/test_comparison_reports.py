@@ -296,3 +296,39 @@ def test_map_mask_must_cover_the_same_pixels():
         compare.compare_map(a, a, 0.999, 1.0, mask=np.ones(3, dtype=bool))
     with pytest.raises(ValueError, match="boolean or integer"):
         compare.compare_map(a, a, 0.999, 1.0, mask=np.full(a.shape, np.nan))
+
+
+@pytest.mark.parametrize("selection", ["all", "sparse", "dense"])
+def test_map_blocks_match_wide_reference(selection):
+    # More than one block, a sum of squares above 2**32, and zero-valued pixels
+    # with both signs of difference. The two views have different strides.
+    a = np.full((257, 1025), 255, dtype=np.uint8)[:, ::-1]
+    b = np.full(a.shape[::-1], 255, dtype=np.uint8).T
+    a[::7, ::3] = 0
+    b[1::5, ::4] = 0
+    b[-1, -1] = 254
+    mask = None
+    if selection != "all":
+        mask = np.full(a.shape, 255 if selection == "dense" else 0, dtype=np.uint8)
+        mask[0, 0] = mask[1, 0] = mask[-1, -1] = 255
+    expected = compare.compare_map(a.astype(np.int32), b.astype(np.int32), 0.9999, 1 / 255, mask)
+    actual = compare.compare_map(a, b, 0.9999, 1 / 255, mask)
+    assert actual.pop("pearson_r") == pytest.approx(expected.pop("pearson_r"), abs=1e-14)
+    assert actual == expected
+
+
+def test_quantised_map_comparison_avoids_full_float_layers(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("uint8 maps should use integer sums")
+
+    monkeypatch.setattr(compare, "pearson", unexpected)
+    a = np.arange(262145, dtype=np.int64).astype(np.uint8)
+    b = a.copy()
+    b[131071] -= 1
+    b[-1] += 1
+    row = compare.compare_map(a, b, 0.9999, 1 / 255)
+    assert row["passed"] and row["max_abs_diff"] == 1 / 255
+    assert row["mean_abs_diff"] == 2 / a.size / 255
+    b[-1] += 1
+    assert not compare.compare_map(a, b, 0.9999, 1 / 255)["passed"]
+    assert compare.compare_map(a, b, 0.999, 1.0)["passed"]

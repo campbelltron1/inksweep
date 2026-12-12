@@ -116,6 +116,42 @@ def pearson(a: np.ndarray, b: np.ndarray) -> float:
     return float((x * y).sum() / den) if den > 0 else (1.0 if np.array_equal(a, b) else 0.0)
 
 
+_PIXEL_KEYS = ("n", "sa", "sb", "saa", "sbb", "sab", "max", "sum_abs", "equal", "within1")
+
+
+def _accumulate_pixels(s: dict, x: np.ndarray, y: np.ndarray) -> None:
+    """Add one pair of uint8 blocks to the map or render statistics."""
+    if not x.size:
+        return
+    diff = np.subtract(x, y, dtype=np.int16)
+    np.abs(diff, out=diff)
+    s["n"] += int(x.size)
+    s["sa"] += int(x.sum())
+    s["sb"] += int(y.sum())
+    # A uint8 product fits in uint16. Its block sum can exceed 32 bits.
+    s["saa"] += int(np.multiply(x, x, dtype=np.uint16).sum(dtype=np.int64))
+    s["sbb"] += int(np.multiply(y, y, dtype=np.uint16).sum(dtype=np.int64))
+    s["sab"] += int(np.multiply(x, y, dtype=np.uint16).sum(dtype=np.int64))
+    s["max"] = max(s["max"], int(diff.max()))
+    s["sum_abs"] += int(diff.sum())
+    s["equal"] += int((diff == 0).sum())
+    s["within1"] += int((diff <= 1).sum())
+
+
+def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray]) -> dict:
+    # Iterate the views together, including zeros. Even a strided map or dense
+    # integer mask only needs temporary arrays for one block at a time.
+    s = dict.fromkeys(_PIXEL_KEYS, 0)
+    arrays = [ours, ref] if mask is None else [ours, ref, mask]
+    for block in np.nditer(arrays, flags=["external_loop", "buffered", "zerosize_ok"], buffersize=131072):
+        x, y = block[:2]
+        if mask is not None:
+            selected = block[2].astype(bool, copy=False)
+            x, y = x[selected], y[selected]
+        _accumulate_pixels(s, x, y)
+    return s
+
+
 def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float,
                 mask: Optional[np.ndarray] = None) -> dict:
     if ours.shape != ref.shape:
@@ -126,18 +162,28 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
             raise ValueError(f"mask shape {mask.shape} != map shape {ours.shape}")
         if mask.dtype.kind not in "bui":
             raise ValueError("expected a boolean or integer pixel mask")
-        # NumPy treats integer masks as row indices. Select nonzero pixels before widening.
-        selected = mask.astype(bool, copy=False)
-        ours, ref = ours[selected], ref[selected]
-    o = ours.astype(np.int32)
-    r = ref.astype(np.int32)
-    if not o.size:
+    res = None
+    if ours.dtype == ref.dtype == np.uint8:
+        s = _map_sums(ours, ref, mask)
+        n = s["n"]
+        if n:
+            res = dict(pearson_r=pearson_from_sums(n, s["sa"], s["sb"], s["saa"], s["sbb"], s["sab"], s["equal"]),
+                       max_abs_diff=s["max"] / 255.0, mean_abs_diff=s["sum_abs"] / n / 255.0,
+                       frac_equal=s["equal"] / n, frac_off_by_more_than_one=(n - s["within1"]) / n)
+    else:
+        if mask is not None:
+            selected = mask.astype(bool, copy=False)
+            ours, ref = ours[selected], ref[selected]
+        n = ours.size
+        if n:
+            o, r = ours.astype(np.int32), ref.astype(np.int32)
+            diff = np.abs(o - r)
+            res = dict(pearson_r=pearson(o, r), max_abs_diff=float(diff.max()) / 255.0,
+                       mean_abs_diff=float(diff.mean()) / 255.0, frac_equal=float((diff == 0).mean()),
+                       frac_off_by_more_than_one=float((diff > 1).mean()))
+    if res is None:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
                     frac_off_by_more_than_one=1.0, passed=False, note="no pixels to compare")
-    diff = np.abs(o - r)
-    res = dict(pearson_r=pearson(o, r), max_abs_diff=float(diff.max()) / 255.0,
-               mean_abs_diff=float(diff.mean()) / 255.0, frac_equal=float((diff == 0).mean()),
-               frac_off_by_more_than_one=float((diff > 1).mean()))
     res["passed"] = bool(res["pearson_r"] >= r_min and res["max_abs_diff"] <= max_diff + 1e-12)
     return res
 
@@ -383,7 +429,7 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
             raise ValueError(f"shift_depth {shift_depth} outside shared depth range {depths[0]}..{depths[-1]}")
         _check_shift_radius(max_shift, h, w)
     rows = rows or _block_rows([sa.layers, sb.layers])
-    keys = ("n", "sa", "sb", "saa", "sbb", "sab", "max", "sum_abs", "equal", "within1", "agree", "inter", "union")
+    keys = _PIXEL_KEYS + ("agree", "inter", "union")
     acc = {d: dict.fromkeys(keys, 0) for d in depths}
     valid = {k: dict(both=0, only_a=0, only_b=0, neither=0) for k in ("any", "all")}
     keep_a = np.zeros((h, w), np.uint8) if keep else None
@@ -408,23 +454,7 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
             s["agree"] += int((ma == mb).sum())
             s["inter"] += int((ma & mb).sum())
             s["union"] += int((ma | mb).sum())
-            x = A[ia][both]
-            y = B[ib][both]
-            if not x.size:
-                continue
-            diff = np.subtract(x, y, dtype=np.int16)
-            np.abs(diff, out=diff)
-            s["n"] += int(x.size)
-            s["sa"] += int(x.sum())
-            s["sb"] += int(y.sum())
-            # A uint8 product fits in uint16. Its block sum can exceed 32 bits.
-            s["saa"] += int(np.multiply(x, x, dtype=np.uint16).sum(dtype=np.int64))
-            s["sbb"] += int(np.multiply(y, y, dtype=np.uint16).sum(dtype=np.int64))
-            s["sab"] += int(np.multiply(x, y, dtype=np.uint16).sum(dtype=np.int64))
-            s["max"] = max(s["max"], int(diff.max()))
-            s["sum_abs"] += int(diff.sum())
-            s["equal"] += int((diff == 0).sum())
-            s["within1"] += int((diff <= 1).sum())
+            _accumulate_pixels(s, A[ia][both], B[ib][both])
         if keep:
             keep_a[r0:r1] = A[index_a[shift_depth]]
             keep_b[r0:r1] = B[index_b[shift_depth]]
