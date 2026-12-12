@@ -199,11 +199,14 @@ normal, positive away from the scroll axis. On such renders the readers' **readi
 comes from `surface.json` (`voxel_size_um`) or `--voxel-um`, never from a file name.
 
 **Redrawing an ensemble.** Allow space for one new set of compressed outputs alongside the old files.
+If the filesystem lacks hard links, allow space for a backup copy of the old files too.
 Keep the reading and blind ensemble directories separate from one another and from reader maps,
 including when using symbolic links. Links to separate storage are fine.
 InkSweep finishes reading the maps and encoding the new files before replacing any previous results.
 A bad map or encoding error leaves the previous results intact. Files are then replaced individually,
-with `stats.json` last. If publication is interrupted, rerun the redraw to finish replacing the set.
+with `stats.json` last. On a rename error or Ctrl-C, InkSweep tries to restore the previous files.
+If a restore fails, the error identifies the retained backup. Run only one writer per output directory.
+After a crash or forced termination, rerun the redraw before using the results.
 
 Output directory:
 

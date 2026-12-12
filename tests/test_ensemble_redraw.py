@@ -1,4 +1,6 @@
 """Output depths can differ from the reading depths used to collect statistics."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 import tifffile
@@ -200,8 +202,6 @@ def test_late_encoder_failure_cleans_partial_files(tmp_path, redraw, monkeypatch
 
 
 def test_redraw_stages_on_each_destination_filesystem(tmp_path, redraw, monkeypatch):
-    from pathlib import Path
-
     redraw()
     before = snapshot(tmp_path)
     entries = set(tmp_path.rglob("*"))
@@ -317,3 +317,109 @@ def test_redraw_protects_unselected_reader_directory(tmp_path, redraw, monkeypat
     with pytest.raises(ValueError, match="overlap"):
         cli.main(["ensemble", str(tmp_path), "--surface", "unused", "--ensemble-models", "hecate,other"])
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("failure", ["denied", "interrupt", "interrupt-after"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_publication_failure_restores_redraw(tmp_path, redraw, monkeypatch, failure, existing):
+    if existing and failure == "denied":
+        def no_links(*args):
+            raise OSError("hard links unavailable")
+
+        monkeypatch.setattr(Path, "hardlink_to", no_links)
+
+    ink = tmp_path / "ink"
+    if existing:
+        redraw()
+        (ink / "valid.tif").write_bytes(b"old mask")
+        (ink / "ensemble.tif").unlink()
+        (ink / "ensemble.tif").symlink_to("valid.tif")
+        (ink / "stats.json").write_bytes(b"old stats")
+    before = snapshot(tmp_path)
+    entries = set(tmp_path.rglob("*"))
+    replace = Path.replace
+
+    def fail_last(path, target):
+        if existing:
+            assert any(p.parent == target.parent and p.name.startswith(".redraw-") for p in path.parents)
+        if target == ink / "stats.json" and path.parent.name == "ink":
+            if failure == "denied":
+                raise PermissionError("cannot publish")
+            if failure == "interrupt-after":
+                replace(path, target)
+            raise KeyboardInterrupt
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_last)
+        with pytest.raises(PermissionError if failure == "denied" else KeyboardInterrupt):
+            redraw()
+    assert set(tmp_path.rglob("*")) == entries
+    assert snapshot(tmp_path) == before
+    if existing:
+        assert (ink / "ensemble.tif").readlink() == Path("valid.tif")
+    redraw()
+    assert iox.read_tif(ink / "valid.tif").all()
+
+
+@pytest.mark.parametrize("failure", ["restore", "changed"])
+def test_failed_restore_reports_recoverable_backup(tmp_path, redraw, monkeypatch, failure):
+    redraw()
+    ink = tmp_path / "ink"
+    mask = ink / "valid.tif"
+    mask.write_bytes(b"old mask")
+    display = ink / "ensemble.tif"
+    display.write_bytes(b"old display")
+    replace = Path.replace
+
+    def fail(path, target):
+        if target == ink / "stats.json":
+            if failure == "changed":
+                newer = tmp_path / "other.tif"
+                newer.write_bytes(b"another writer")
+                replace(newer, mask)
+            raise OSError("cannot publish")
+        if target == mask and path.read_bytes() == b"old mask":
+            raise PermissionError("cannot restore")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(OSError, match="cannot publish") as error:
+        redraw()
+    assert display.read_bytes() == b"old display"
+    if failure == "changed":
+        assert mask.read_bytes() == b"another writer"
+    backup, = (p for p in ink.rglob("valid.tif") if p != mask)
+    assert backup.read_bytes() == b"old mask"
+    assert any(str(mask) in note and str(backup) in note for note in error.value.__notes__)
+
+
+def test_backup_copy_failure_precedes_publication(tmp_path, redraw, monkeypatch):
+    import shutil
+
+    redraw()
+    (tmp_path / "ink" / "valid.tif").write_bytes(b"old mask")
+    before = snapshot(tmp_path)
+
+    def unavailable(*args):
+        raise OSError("hard links unavailable")
+
+    def full(*args):
+        raise OSError("no space for backup")
+
+    monkeypatch.setattr(Path, "hardlink_to", unavailable)
+    monkeypatch.setattr(shutil, "copy2", full)
+    with pytest.raises(OSError, match="no space for backup"):
+        redraw()
+    assert snapshot(tmp_path) == before
+    assert not list(tmp_path.rglob(".redraw-*"))
+
+
+def test_blind_only_output_creates_missing_parent(tmp_path, redraw):
+    # Statistics come from d0. Only the blind side has both maps at d1.
+    ens.map_file(tmp_path, "other", "reading", 1).unlink()
+    surface = iox.SurfaceVolume(path=None, name="test", layers=np.ones((3, 9, 11), np.uint8), kind="mem")
+    cfg = ens.EnsembleConfig(["hecate", "other"], [0], [1], display_depth=1)
+    ens.compute(tmp_path, surface, cfg)
+    assert ens.map_file(tmp_path, "ensemble", "blind", 1).is_file()
+    assert not ens.map_file(tmp_path, "ensemble", "reading", 1).exists()
