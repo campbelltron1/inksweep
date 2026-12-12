@@ -98,6 +98,19 @@ def test_resample_padded_canvas_equals_physical_padding():
     assert R.crop_offsets(ours.shape[1:], R.resampled_shape(100, 150, 8.64, 9.6), (40, 200), 0.9) == (36, 180)
 
 
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("native,pad", [(2.4, (0, 0)), (12.0, (3, 5))])
+def test_resample_readonly_strided_volume(threads, native, pad):
+    vol = np.random.default_rng(7).integers(0, 256, size=(17, 259, 74), dtype=np.uint8)[:, :, ::-2]
+    vol.flags.writeable = False
+    pos = window_positions(len(vol), 0, 5, 9.6 / native)
+    padded = np.pad(vol, ((0, 0), (pad[0], 0), (pad[1], 0)))
+    ref = hecate_prep(padded, 8, 5, native, 9.6)
+    ours = R.resample_window_cpu(vol, pos, native, 9.6, pad=pad, threads=threads)
+    assert ours.dtype == np.uint8
+    np.testing.assert_array_equal(ours, ref)
+
+
 @pytest.mark.parametrize("native", [8.64, 9.362])
 def test_resample_gpu_close_to_cpu(native):
     rng = np.random.default_rng(3)
