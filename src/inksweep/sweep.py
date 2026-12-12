@@ -409,6 +409,10 @@ class Sweep:
             if rec.get("batch") != batch:
                 raise RuntimeError(f"{p}: made with batch {rec.get('batch')}, requested {batch}; "
                                    "use a new output folder or delete the reader's maps")
+        recorded_plugin = rec.get("plugin_source_sha256")
+        if recorded_plugin is not None and recorded_plugin != spec._plugin_source_sha256:
+            raise RuntimeError(f"{p}: made with a different reader plugin; "
+                               "use a new output folder or delete the reader's maps")
         recorded_device = rec.get("device")
         if recorded_device is None:
             return None  # a legacy marker cannot establish which backend produced the map
@@ -437,6 +441,8 @@ class Sweep:
             if recorded_hashes != checkpoint_hashes:
                 raise RuntimeError(f"{p}: made with different checkpoints; "
                                    "use a new output folder or delete the reader's maps")
+        if spec._plugin_source_sha256 is not None and recorded_plugin is None:
+            return None  # a legacy marker cannot verify the reader plugin
         # Validate inputs above even for an interrupted write. A retry must use the same inputs.
         if rec.get("write_pending") or rec.get("pending"):
             return None
@@ -742,6 +748,8 @@ class Sweep:
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
+        if spec._plugin_source_sha256 is not None:
+            provenance["plugin_source_sha256"] = spec._plugin_source_sha256
         marker_path = self.done_path(spec, side, d)
         # An interrupted repair must not leave the previous receipt certifying a mix of old and new files.
         iox.write_json(marker_path, provenance | {"write_pending": True})

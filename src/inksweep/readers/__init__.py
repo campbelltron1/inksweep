@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import sys
+from hashlib import sha256
 from pathlib import Path
 from typing import Callable
 
@@ -51,6 +52,7 @@ def get_reader(name: str) -> ReaderSpec:
 
 def load_plugin(target: str) -> ReaderSpec:
     """Import a plugin module (``pkg.module`` or ``/path/reader.py``) and return its ``READER``."""
+    source_hash = None
     if target.endswith(".py") or Path(target).is_file():
         path = Path(target).resolve()
         name = f"inksweep_plugin_{path.stem}"
@@ -59,10 +61,15 @@ def load_plugin(target: str) -> ReaderSpec:
             raise ImportError(f"cannot import {path}")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
-        spec.loader.exec_module(module)
+        # Hash and compile the same bytes, even if a timestamp-based .pyc looks current.
+        source = path.read_bytes()
+        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+        source_hash = sha256(source).hexdigest()
     else:
         module = importlib.import_module(target)
     reader = getattr(module, "READER", None)
     if not isinstance(reader, ReaderSpec):
         raise TypeError(f"{target}: READER must be an inksweep.readers.ReaderSpec, got {type(reader).__name__}")
+    if source_hash is not None:
+        return reader.with_options(_plugin_source_sha256=source_hash)
     return reader

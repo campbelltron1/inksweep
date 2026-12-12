@@ -175,6 +175,7 @@ class ReaderSpec:
     licence: str = ""
     notes: str = ""
     options: dict[str, Any] = field(default_factory=dict)
+    _plugin_source_sha256: Optional[str] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.validate()

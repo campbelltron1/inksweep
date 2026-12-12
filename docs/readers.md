@@ -40,6 +40,11 @@ READER = ReaderSpec(
 inksweep run SURFACE --out OUT --plugin myreader.py --readers myreader --checkpoint myreader=/path/weights.pth
 ```
 
+For a `.py` plugin, each map receipt records the SHA-256 of the file InkSweep executed. If you edit the
+file, use a new output directory. Resuming with the same plugin rebuilds maps from older receipts without
+a source hash once. Use a new directory when changing imported helpers or dotted modules, since the file
+hash does not cover them.
+
 The engine owns the depth window (`s = L//2 + d − W//2`, model depth order applied), the tile grid, padding, blending,
 resampling and writing; `forward` runs under the mode's precision context, `postprocess` outside it. Optional fields
 (`batched`, `blend`, `grid`, `stitch`, `min_weight`, `zero_empty_columns`, `resample_tolerance`, `calibration`,
