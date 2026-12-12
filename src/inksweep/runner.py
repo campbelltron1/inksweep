@@ -163,9 +163,9 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
     t_start = time.time()
     specs = make_specs(reader_names, plugins, overrides)
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
     surface = iox.open_surface(surface_path, voxel_size_um=voxel_um, name=name)
     phase_mask = iox.load_phase_mask(phase_mask_spec, (surface.height, surface.width)) if phase_mask_spec else None
+    out.mkdir(parents=True, exist_ok=True)
     paths, ck_records = resolve_checkpoints(specs, ckpt_dir, download, explicit_checkpoints)
     checkpoint_hashes = {name: [entry["sha256"] for entry in entries] for name, entries in ck_records.items()}
     surface_args = dict(path=str(surface_path), voxel_size_um=voxel_um, name=name)

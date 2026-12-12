@@ -1713,6 +1713,7 @@ def test_select_runner_validates_mask_before_resolving_checkpoints(tmp_path, mon
         runner.run("surface.tif", str(tmp_path / "out"), ["fake"], cfg,
                    devices=["cpu"], phase_mask_spec=mask_spec)
     assert surface_loads == ([] if mask_spec is None else [True])
+    assert not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize("names", [("fake", "FAKE"), ("fake", "other")])
