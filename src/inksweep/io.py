@@ -86,8 +86,10 @@ def to_uint8(a: np.ndarray) -> np.ndarray:
     a = np.asarray(a)
     if a.dtype == np.uint8:
         return a
-    if a.dtype == np.uint16:
-        return (a >> 8).astype(np.uint8)
+    if a.dtype.newbyteorder("=") == np.uint16:
+        result = np.empty_like(a, dtype=np.uint8)
+        np.right_shift(a, 8, dtype=np.uint16, out=result)
+        return result
     raise TypeError(f"surface volumes must be uint8 (or uint16), got {a.dtype}")
 
 

@@ -47,6 +47,31 @@ def test_uint16_layers_reduced(tmp_path):
     assert np.array_equal(s.read()[0], (a >> 8).astype(np.uint8))
 
 
+@pytest.mark.parametrize("grouped", [False, True])
+def test_big_endian_uint16_zarr_surface(tmp_path, grouped):
+    import zarr
+
+    values = np.arange(65536, dtype=np.uint16).reshape(4, 128, 128)
+    expected = (values >> 8).astype(np.uint8)
+    path = tmp_path / "surface.zarr"
+    major = int(zarr.__version__.split(".")[0])
+    format_kw = {"zarr_format": 2} if major >= 3 else {"zarr_version": 2}
+    array_kw = {"shape": values.shape, "chunks": (2, 32, 48), "dtype": ">u2"}
+    if grouped:
+        group = zarr.open_group(str(path), mode="w", **format_kw)
+        create_array = group.create_array if major >= 3 else group.create_dataset
+        layers = create_array("0", **array_kw)
+    else:
+        layers = zarr.open_array(str(path), mode="w", **array_kw, **format_kw)
+    layers[:] = values
+    surface = iox.open_surface(path, voxel_size_um=1.0)
+    assert surface.layers.dtype == np.dtype(">u2")
+    np.testing.assert_array_equal(surface.read(), expected)
+    np.testing.assert_array_equal(
+        surface.read(rows=(25, 74), cols=(40, 115)), expected[:, 25:74, 40:115]
+    )
+
+
 def test_node_source_phase_mask(tmp_path):
     src = np.array([[0, 1], [4, 2]])
     np.savez(tmp_path / "ns.npz", source=src)
