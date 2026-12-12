@@ -58,6 +58,19 @@ def pct_hist(hist: np.ndarray, values: np.ndarray, qs: Sequence[float]) -> list[
     return out
 
 
+def _add_reader_histogram(hist: np.ndarray, values: np.ndarray, villa: bool) -> None:
+    """Bound the integer bin indices without splitting the floating-point sums."""
+    block = 65536
+    for start in range(0, values.size, block):
+        part = values[start:start + block]
+        if villa:
+            indices = np.rint(part * 128).astype(np.int64)
+        else:
+            indices = (part * FINE).astype(np.int64)
+            np.minimum(indices, FINE - 1, out=indices)
+        hist += np.bincount(indices, minlength=hist.size)[:hist.size]
+
+
 def _stretch8(m: np.ndarray, lo: float, hi: float) -> np.ndarray:
     return (np.clip((m - lo) / max(hi - lo, 1e-9), 0, 1) * 255).astype(np.uint8)
 
@@ -164,10 +177,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
             if m.shape != (h, w):
                 raise ValueError(f"{p}: shape {m.shape} != surface {(h, w)}")
             v = m[valid]
-            if villa:
-                hist += np.bincount(np.rint(v * 128).astype(np.int64), minlength=129)[:129]
-            else:
-                hist += np.bincount(np.minimum((v * FINE).astype(np.int64), FINE - 1), minlength=FINE)
+            _add_reader_histogram(hist, v, villa)
             s1 += float(v.sum(dtype=np.float64))
             s2 += float(np.square(v, dtype=np.float64).sum())
             n += v.size

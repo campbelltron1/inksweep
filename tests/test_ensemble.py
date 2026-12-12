@@ -141,6 +141,25 @@ def test_release_reader_maps_between_reads(tmp_path, monkeypatch, models):
         assert E.map_file(out, "ensemble", side, 0).exists() == (len(models) > 1)
 
 
+@pytest.mark.parametrize("bins", ["fine", "villa129"])
+def test_reader_histogram_blocks(tmp_path, monkeypatch, bins):
+    vol, out, maps = write_case(tmp_path, np.random.default_rng(42), ["reader"], [0], 262, 511, 3)
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem")
+    cfg = E.EnsembleConfig(["reader"], [0], [0], bins={"reader": bins}, grey=False)
+    v = maps["reader", "reading", 0][surface.valid_mask()]
+    values = np.rint(v * 128) / 128 if bins == "villa129" else np.minimum(np.floor(v * E.FINE), E.FINE - 1) / E.FINE
+    expected = np.percentile(values.astype(np.float64), [E.P_LO, E.P_HI])
+    bincount = np.bincount
+
+    def bounded(indices, **kwargs):
+        assert indices.size <= 65536
+        return bincount(indices, **kwargs)
+
+    monkeypatch.setattr(np, "bincount", bounded)
+    stats = E.compute(out, surface, cfg)["models"]["reader"]
+    np.testing.assert_allclose([stats["p1"], stats["p99_5"]], expected, rtol=0, atol=1e-12)
+
+
 def reference_stats(vol, maps, models, villa, stat_depths):
     """Transcription of ensemble_maps.py main() up to the ensemble stretch."""
     n66 = vol.shape[0]
