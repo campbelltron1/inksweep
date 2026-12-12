@@ -239,6 +239,9 @@ normals point both ways. The decision and the measured share are written to `sur
 once into a disk cache; a missing chunk is never cached as zeros, and a chunk missing where the volume's coarse level
 shows data stops the render.
 
+For `compare` and `compare-render`, `--report cmp.json` writes JSON to `cmp.json` and a Markdown table to `cmp.md`.
+The `.md` suffix is reserved for the table. Both files replace existing links without writing through them.
+
 `inksweep compare-render A B` works on any two renders of one mesh (zarr, surface-volume folder or TIFF stack): it
 matches layers by depth label `d = i − L//2`, prints one row per depth, and with `--max-shift N` also correlates the
 d = +1 layer at every offset up to N pixels, which exposes a pixel-centre convention difference. Use `--shift-depth`

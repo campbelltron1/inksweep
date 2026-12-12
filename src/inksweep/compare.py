@@ -20,6 +20,7 @@ import json
 import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional, Sequence
 
 import numpy as np
@@ -333,9 +334,27 @@ def markdown_table(report: dict, limit: int = 40) -> str:
     return "\n".join(lines)
 
 
+def _save_report(report: dict, path: Path, table: str) -> None:
+    if path.suffix.lower() == ".md":
+        raise ValueError("Choose a JSON report path such as report.json; .md is reserved for its table")
+    md = path.with_suffix(".md")
+    for dest in (path, md):
+        if not dest.is_symlink() and dest.is_dir():
+            raise IsADirectoryError(dest)
+
+    # Prepare both files before replacing either directory entry. Writing the
+    # table in place can truncate another file, including the JSON via a link.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as folder:
+        data = iox.write_json(Path(folder) / "report.json", report)
+        text = Path(folder) / "report.md"
+        text.write_text(table + "\n", encoding="utf-8")
+        data.replace(path)
+        text.replace(md)
+
+
 def save_report(report: dict, path: str | Path) -> None:
-    iox.write_json(path, report)
-    Path(path).with_suffix(".md").write_text(markdown_table(report) + "\n")
+    _save_report(report, Path(path), markdown_table(report))
 
 
 def load_json(path: str | Path) -> dict:
@@ -567,5 +586,4 @@ def render_table(report: dict) -> str:
 
 
 def save_render_report(report: dict, path: str | Path) -> None:
-    iox.write_json(path, report)
-    Path(path).with_suffix(".md").write_text(render_table(report) + "\n")
+    _save_report(report, Path(path), render_table(report))

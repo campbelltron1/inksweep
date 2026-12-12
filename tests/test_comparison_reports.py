@@ -414,3 +414,40 @@ def test_render_validity_uses_unmatched_layers_and_counts_zero_samples(tmp_path,
         assert layer["valid_iou"] == 3 / 10
         assert layer["frac_equal"] == 3 / 8
         assert layer["mean_abs_diff"] == 5 * 42 / 8
+
+
+@pytest.mark.parametrize("command", ["compare", "compare-render"])
+@pytest.mark.parametrize("target", ["symlink", "hardlink", "json", "directory", "md", "MD"])
+def test_comparison_report_destinations(tmp_path, command, target):
+    if command == "compare":
+        # Missing maps still produce both reports, with a failing acceptance status.
+        args = ["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--depths=0"]
+        table, status = compare.markdown_table, 1
+    else:
+        image = tmp_path / "stack.tif"
+        tifffile.imwrite(image, np.ones((2, 3, 4), np.uint8), photometric="minisblack")
+        args = ["compare-render", str(image), str(image)]
+        table, status = compare.render_table, 0
+
+    path = tmp_path / ("report." + (target if target.lower() == "md" else "json"))
+    path.write_text("previous report")
+    args.extend(["--report", str(path)])
+    md = path.with_suffix(".md")
+    if target.lower() == "md" or target == "directory":
+        if target == "directory":
+            md.mkdir()
+        with pytest.raises(IsADirectoryError if target == "directory" else ValueError):
+            cli.main(args)
+        assert path.read_text() == "previous report"
+        return
+
+    other = tmp_path / "notes"
+    other.write_text("keep")
+    if target == "hardlink":
+        md.hardlink_to(other)
+    else:
+        md.symlink_to(path.name if target == "json" else other.name)
+    assert cli.main(args) == status
+    assert other.read_text() == "keep"
+    assert not md.is_symlink()
+    assert md.read_text() == table(compare.load_json(path)) + "\n"
