@@ -109,7 +109,7 @@ def add_ensemble_args(p: argparse.ArgumentParser, with_surface: bool = True) -> 
     if with_surface:
         p.add_argument("--surface", required=True)
         p.add_argument("--voxel-um", type=float)
-    p.add_argument("--ensemble-models", help="comma list, in ensemble order (default: the readers)")
+    p.add_argument("--ensemble-models", help="unique names, comma-separated in order (default: the readers)")
     p.add_argument("--stat-depths", default=None)
     p.add_argument("--write-depths", default=None)
     p.add_argument("--display-depth", type=int, default=None)
@@ -220,7 +220,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _ensemble_cfg(a: argparse.Namespace, readers: Sequence[str], defaults: dict) -> dict:
+    from .ensemble import validate_models
+
     models = _csv(a.ensemble_models) or defaults.get("models") or list(readers)
+    validate_models(models)
     area = defaults.get("area")
     if a.area is not None:
         area = [int(v) for v in a.area.split(",")] if a.area else None

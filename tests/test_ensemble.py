@@ -323,3 +323,50 @@ def test_ensemble_cli_rejects_empty_crop_before_publication(tmp_path, monkeypatc
     with pytest.raises(ValueError, match=r"preview area.*80.*64"):
         main(invalid)
     assert files() == before
+
+
+@pytest.mark.parametrize("models", [["a", "a"], ["a", "b", "a"]])
+def test_duplicate_ensemble_models_leave_existing_outputs_untouched(tmp_path, models):
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(3), ["a", "b"], [0])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
+    (out / "ink" / "stats.json").write_text("{}")
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    cfg = E.EnsembleConfig(models, [0], [0], display_depth=0)
+    with pytest.raises(ValueError, match="duplicate ensemble model: 'a'"):
+        E.compute(out, surface, cfg)
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("source", ["saved", "explicit", "run"])
+def test_duplicate_ensemble_models_fail_before_open(tmp_path, monkeypatch, source):
+    opened = Mock(side_effect=AssertionError("opened surface"))
+    monkeypatch.setattr(iox, "open_surface", opened)
+    duplicate = ["hecate", "reader", "hecate"]
+    if source == "run":
+        argv = ["run", "unused", "--out", str(tmp_path / "out"), "--readers", "hecate"]
+    else:
+        argv = ["ensemble", str(tmp_path), "--surface", "unused"]
+    if source == "saved":
+        (tmp_path / "ink.json").write_text(json.dumps({"ensemble_settings": {"models": duplicate}}))
+    else:
+        argv.extend(["--ensemble-models", ",".join(duplicate)])
+    with pytest.raises(ValueError, match="duplicate ensemble model: 'hecate'"):
+        main(argv)
+    opened.assert_not_called()
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("depths", [[1, 0, 1], [1, -1, 0, 0]])
+def test_repeated_statistics_depths_keep_first_seen_order(tmp_path, depths):
+    models = ["a", "b"]
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(4), models, [0, 1])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
+    cfg = E.EnsembleConfig(models, [1, 0], [0], display_depth=0)
+    control = E.compute(out, surface, cfg)
+    path = E.map_file(out, "ensemble", "reading", 0)
+    reference = iox.read_tif(path)
+    cfg.stat_depths = depths
+    actual = E.compute(out, surface, cfg)
+    assert actual["models"]["a"]["depths"] == [1, 0]
+    assert actual == control
+    np.testing.assert_array_equal(iox.read_tif(path), reference)

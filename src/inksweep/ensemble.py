@@ -78,6 +78,15 @@ def parse_flip(orientation: str) -> tuple[bool, bool]:
             "ud": (True, False), "lr": (False, True)}[orientation]
 
 
+def validate_models(models: Sequence[str]) -> None:
+    """A repeated name would give the same reader extra weight in the average."""
+    seen: set[str] = set()
+    for model in models:
+        if model in seen:
+            raise ValueError(f"duplicate ensemble model: {model!r}")
+        seen.add(model)
+
+
 @dataclass
 class EnsembleConfig:
     models: list[str]
@@ -117,6 +126,7 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
 
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
+    validate_models(cfg.models)
     out = Path(out_dir)
     flip = parse_flip(cfg.orientation)
     h, w = surface.height, surface.width
@@ -135,13 +145,14 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     stats: dict = dict(surface=surface.name, H=h, W=w, valid_px=int(valid.sum()),
                        ct=dict(p1=ct_lo, p99_5=ct_hi, layers=ctx["layers"]), models={})
     subs: dict[str, np.ndarray] = {}
+    stat_depths = list(dict.fromkeys(cfg.stat_depths))
     for model in cfg.models:
         villa = cfg.bins.get(model, "fine") == "villa129"
         hist = np.zeros(129 if villa else FINE, np.int64)
         s1 = s2 = 0.0
         n = 0
         ds, sv = [], []
-        for d in cfg.stat_depths:
+        for d in stat_depths:
             p = map_file(out, model, "reading", d)
             if not p.is_file():
                 continue
