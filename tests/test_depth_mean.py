@@ -166,3 +166,21 @@ def test_publication_preserves_linked_inputs_of_incomplete_windows(tmp_path, sid
     assert source.readlink() == target
     E.depth_mean(tmp_path, "reader", [1, 3], [1, 0], "safe")
     np.testing.assert_array_equal(iox.read_tif(E.map_file(tmp_path, "safe", "reading", 1)), 0.75)
+
+
+def test_mean_window_owns_accumulator(monkeypatch):
+    # A decoder can return a view of the same scratch space on each call.
+    scratch = np.empty((3, 4), np.float32)
+    values = [0.125, 0.5, 0.875]
+
+    def decode(path):
+        scratch.fill(values[int(path.stem)])
+        view = scratch.view()
+        view.flags.writeable = False
+        return view
+
+    monkeypatch.setattr(iox, "read_tif", decode)
+    result = E._mean_window([Path(f"{i}.tif") for i in range(3)])
+    assert result.dtype == np.float32
+    np.testing.assert_array_equal(result, 0.5)
+    np.testing.assert_array_equal(scratch, 0.875)
