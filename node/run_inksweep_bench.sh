@@ -33,33 +33,60 @@ want() { [[ " $STEPS " == *" $1 "* ]]; }
 
 if want 1; then
 echo "-- 1 full sweep against the reference"
-"$PY" - "$W" <<'EOF'
-import json, sys
+"$PY" - "$W" "$READERS" <<'EOF'
+import json, math, sys
+from itertools import product
 from pathlib import Path
+
 w = Path(sys.argv[1])
-# every reference run: $W/reference (the author's defaults) and others timed beside it (REF_NAME=reference_*)
+expected = set(product(sys.argv[2].split(","), range(-15, 16), ("forward", "reverse")))
+
+
+def timed(t):
+    return all(type(v) in (int, float) and math.isfinite(v) and v > 0
+               for v in (t.get("sweep_wall_s"), t.get("total_s")))
+
+
+def complete_reference(ref):
+    # Each reference job covers both orientations of one reader at one depth.
+    return (ref.get("depths") == [-15, 15] and timed(ref) and
+            all(ref.get(p, {}).get("failed") == 0 and ref[p].get("jobs") == len(expected) // 2
+                for p in ("plain", "padded")))
+
+
 refs = {p.parent.name: json.load(open(p)) for p in sorted(w.glob("reference*/timing.json"))}
+for name, ref in refs.items():
+    failures = [ref.get(p, {}).get("failed") for p in ("plain", "padded")]
+    failed = sum(failures) if None not in failures else "unknown"
+    print(f"{name}: sweep wall {ref.get('sweep_wall_s')} s (plain {ref.get('sweep_plain_s')} s + padded "
+          f"{ref.get('sweep_padded_s')} s) for depths {ref.get('depths')} (P_VILLA={ref.get('p_villa')}, "
+          f"P_HEC={ref.get('p_hec')}), total with merge/ensemble/image {ref.get('total_s')} s, failed jobs {failed}")
+
 rows = []
 for mode in ("exact", "fast"):
     p = w / f"run_{mode}" / "ink.json"
-    if p.is_file():
-        j = json.load(open(p))
-        maps = sum(1 for m in j["maps"] if not m.get("skipped"))
-        tps = {r: round(v["tiles"] / max(v["seconds"], 1e-9)) for r, v in j["timings"]["per_reader"].items()}
-        rows.append((mode, j["timings"]["sweep_wall_s"], j["timings"].get("total_s"), maps, j["software"].get("gpu"),
-                     tps))
-for name, ref in refs.items():
-    print(f"{name}: sweep wall {ref['sweep_wall_s']} s (plain {ref['sweep_plain_s']} s + padded "
-          f"{ref['sweep_padded_s']} s) for depths {ref['depths']} (P_VILLA={ref['p_villa']}, P_HEC={ref['p_hec']}), "
-          f"total with merge/ensemble/image {ref['total_s']} s, failed jobs "
-          f"{ref['plain']['failed'] + ref['padded']['failed']}")
-for mode, sweep, total, maps, gpu, tps in rows:
-    print(f"inksweep {mode}: sweep wall {sweep:.0f} s, total {total:.0f} s, {maps} maps, gpu {gpu}, tiles/s {tps}")
+    if not p.is_file():
+        continue
+    j = json.load(open(p))
+    t, cfg = j["timings"], j.get("settings", {})
+    maps = [(m["reader"], m["depth"], m["orientation"]) for m in j["maps"]
+            if not m.get("skipped") and not m.get("resumed")]
+    tps = {r: v["tiles"] / v["seconds"] if v["seconds"] > 0 else None for r, v in t["per_reader"].items()}
+    sweep, total, gpu = t.get("sweep_wall_s"), t.get("total_s"), j["software"].get("gpu")
+    rows.append(dict(mode=mode, sweep_wall_s=sweep, total_s=total, maps=len(maps), gpu=gpu, tiles_per_s=tps))
+    print(f"inksweep {mode}: sweep wall {sweep} s, total {total} s, {len(maps)} computed maps, gpu {gpu}, tiles/s {tps}")
+    if (len(maps) != len(j["maps"]) or len(maps) != len(expected) or set(maps) != expected or
+            cfg.get("mode") != mode or cfg.get("phases") != [[0, 0], [40, 200]] or
+            cfg.get("phase_merge") != "select" or not timed(t)):
+        print("  No comparison: need a complete, freshly timed two-phase sweep")
+        continue
     for name, ref in refs.items():
+        if not complete_reference(ref):
+            print(f"  No comparison with {name}: check reference depths, jobs and timings")
+            continue
         print(f"  SPEEDUP vs {name}: sweep {ref['sweep_wall_s'] / sweep:.2f}x, total {ref['total_s'] / total:.2f}x")
-json.dump(dict(reference=refs.get("reference"), references=refs,
-               inksweep=[dict(mode=m, sweep_wall_s=s, total_s=t, maps=n, gpu=g, tiles_per_s=tp)
-                         for m, s, t, n, g, tp in rows]), open(w / "bench" / "full_sweep.json", "w"), indent=1)
+json.dump(dict(reference=refs.get("reference"), references=refs, inksweep=rows),
+          open(w / "bench" / "full_sweep.json", "w"), indent=1)
 EOF
 fi
 
