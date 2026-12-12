@@ -94,8 +94,9 @@ status is 1 when a check failed; `--json` prints the checks for a bug report.
    the defaults are reading orientation and grey images enabled.
    For the scale bar, `--voxel-um` takes priority over current surface metadata. If neither gives a size,
    the redraw uses the saved voxel size when the resolved surface path, type and dimensions match the run.
-   New runs record the absolute surface path in `ink.json`. For a moved render or an older relative path,
-   repeat `--voxel-um` if the render has no metadata.
+   A matching surface also keeps its saved segment name for grey images and statistics unless you pass
+   `--name`. New runs record the absolute surface path in `ink.json`. For a moved render or an older relative
+   path, repeat any custom `--name` and supply `--voxel-um` if the render has no metadata.
 7. **Other readers:** `--readers readerv3,d9v4c,dnative,hecate,v8in,ink9_s43_50-75k` (the `best9um` list);
    `inksweep readers` lists them all, and your own model fits in as a [plugin](readers.md#writing-a-reader-plugin).
 8. **A render you already have** (a VC3D zarr, a folder of `00.tif`, `01.tif`, …, or a multi-page TIFF) works as

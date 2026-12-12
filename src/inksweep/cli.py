@@ -302,17 +302,23 @@ def _validate_ensemble_defaults(a: argparse.Namespace, saved: dict) -> None:
         invalid("grey", "a boolean")
 
 
-def _redraw_voxel_um(out: str, surface, ink: dict) -> Optional[float]:
-    """Use the run's calibration only for the same surface without a current scale."""
-    if surface.voxel_size_um is not None:
-        return surface.voxel_size_um
+def _restore_redraw_surface(a: argparse.Namespace, surface, ink: dict) -> None:
+    """Apply saved image defaults only to a fresh opening of the original surface."""
     saved = ink.get("surface")
     if not isinstance(saved, dict) or saved.get("path") != str(surface.path.resolve()):
-        return None
+        return
     if saved.get("shape") != list(surface.shape) or saved.get("kind", surface.kind) != surface.kind:
-        return None
+        return
 
-    path = Path(out) / "ink.json"
+    path = Path(a.out) / "ink.json"
+    if a.name is None and (name := saved.get("name")) is not None:
+        # The name becomes a prefix in the grey image filenames.
+        if not isinstance(name, str) or not name.strip() or any(c in name for c in "/\\:\0"):
+            raise RuntimeError(f"{path}: invalid ensemble manifest: surface.name: expected a filename prefix")
+        surface.name = name
+
+    if surface.voxel_size_um is not None:
+        return
     voxel = None
     for field, value in (("surface.voxel_size_um", saved.get("voxel_size_um")),
                          ("ensemble_settings.voxel_um", ink.get("ensemble_settings", {}).get("voxel_um"))):
@@ -323,7 +329,7 @@ def _redraw_voxel_um(out: str, surface, ink: dict) -> Optional[float]:
         if voxel is not None and voxel != value:
             raise RuntimeError(f"{path}: surface.voxel_size_um and ensemble_settings.voxel_um disagree")
         voxel = float(value)
-    return voxel
+    surface.voxel_size_um = voxel
 
 
 def cmd_ensemble(a: argparse.Namespace) -> int:
@@ -335,10 +341,10 @@ def cmd_ensemble(a: argparse.Namespace) -> int:
     _validate_ensemble_defaults(a, defaults)
     cfgd = _ensemble_cfg(a, list(ink.get("readers", {})), defaults)
     surface = iox.open_surface(a.surface, voxel_size_um=a.voxel_um, name=a.name)
+    _restore_redraw_surface(a, surface, ink)
     cfg = ens.EnsembleConfig(models=cfgd["models"], stat_depths=cfgd["stat_depths"],
                              write_depths=cfgd["write_depths"], display_depth=cfgd["display_depth"],
-                             orientation=cfgd["orientation"], area=cfgd["area"],
-                             voxel_um=_redraw_voxel_um(a.out, surface, ink),
+                             orientation=cfgd["orientation"], area=cfgd["area"], voxel_um=surface.voxel_size_um,
                              bins=ens.ensemble_bins(ink), grey=cfgd["grey"])
     stats = ens.compute(a.out, surface, cfg)
     print(json.dumps(stats.get("ensemble", {}), indent=1))
