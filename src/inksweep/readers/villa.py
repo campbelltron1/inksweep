@@ -228,6 +228,22 @@ def villa_reader(name: str, checkpoints: Sequence[str], *, kind: str = "pth", me
     )
 
 
+def resize_villa_reader(spec: ReaderSpec, tile: int) -> ReaderSpec:
+    """Update the tile-dependent parts of villa_reader without replacing a plugin's callbacks."""
+    changes: dict[str, Any] = dict(tile=tile, stride=max(1, round(tile * 0.5)))
+    if isinstance(spec.load, partial) and spec.load.func is _load:
+        expect = dict(spec.load.keywords["expect"], crop_size=[spec.window_layers, tile, tile])
+        changes["load"] = partial(spec.load, expect=expect)
+    if isinstance(spec.preprocess, partial) and spec.preprocess.func is _preprocess:
+        normaliser = spec.preprocess.keywords["normaliser"]
+        if isinstance(normaliser, RobustMadGPU):
+            resized = RobustMadGPU(spec.window_layers * tile * tile, *normaliser.percentiles)
+            changes["preprocess"] = partial(spec.preprocess, normaliser=resized)
+    if isinstance(spec.postprocess, partial) and spec.postprocess.func is _postprocess:
+        changes["postprocess"] = partial(spec.postprocess, tile=tile)
+    return spec.with_options(**changes)
+
+
 INK9_CITE = "Vesuvius Challenge, ink_9um (huggingface.co/scrollprize/ink_9um), MIT"
 
 

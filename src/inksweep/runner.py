@@ -26,7 +26,14 @@ LOG = logging.getLogger("inksweep")
 def make_specs(names: Sequence[str], plugins: Sequence[str] = (), overrides: Optional[dict] = None) -> list[ReaderSpec]:
     """Reader specs in the requested order (picklable entry point for the GPU workers)."""
     builtin = builtin_readers()
-    plug = {s.name: s for s in (load_plugin(p) for p in plugins)}
+    plug: dict[str, ReaderSpec] = {}
+    targets: dict[str, str] = {}
+    for target in plugins:
+        spec = load_plugin(target)
+        if spec.name in plug:
+            raise ValueError(f"duplicate reader plugin name {spec.name!r}: {targets[spec.name]!r} and {target!r}")
+        plug[spec.name] = spec
+        targets[spec.name] = target
     out = []
     for n in names:
         if n in plug:
@@ -36,13 +43,10 @@ def make_specs(names: Sequence[str], plugins: Sequence[str] = (), overrides: Opt
         else:
             raise KeyError(f"unknown reader {n!r}; built-in: {', '.join(sorted(builtin))}; plugins: {sorted(plug)}")
         changes = dict((overrides or {}).get(n, {}))
-        if "tile" in changes and spec.family == "villa":    # rebuild: the normaliser depends on the tile size
-            from .readers.villa import villa_reader
+        if "tile" in changes and spec.family == "villa":
+            from .readers.villa import resize_villa_reader
 
-            o = spec.options
-            spec = villa_reader(spec.name, spec.checkpoints, kind=o["payload"], members=o["members"],
-                                tile=int(changes.pop("tile")), depth=spec.window_layers, tta_mirror=o["tta_mirror"],
-                                citation=spec.citation, notes=spec.notes, preprocessing=o["preprocessing"])
+            spec = resize_villa_reader(spec, int(changes.pop("tile")))
         if changes:
             spec = spec.with_options(**changes)
         out.append(spec)
