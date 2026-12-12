@@ -254,6 +254,14 @@ def read_tif(path: str | os.PathLike) -> np.ndarray:
     return tifffile.imread(str(path))
 
 
+def tif_shape(path: str | os.PathLike) -> tuple[int, ...]:
+    """Return the shape of the first TIFF series without decoding it."""
+    import tifffile
+
+    with tifffile.TiffFile(path) as tif:
+        return tif.series[0].shape
+
+
 def write_png(path: str | os.PathLike, image: np.ndarray, level: int = 3) -> Path:
     """Atomic PNG write with OpenCV (grey or BGR uint8)."""
     import cv2

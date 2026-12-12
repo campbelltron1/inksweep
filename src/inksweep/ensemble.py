@@ -99,6 +99,10 @@ def map_file(out: Path, model: str, side: str, d: int) -> Path:
 
 def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[np.ndarray, list, dict]:
     mid = surface.n_layers // 2
+    min_depth, max_depth = -mid, surface.n_layers - 1 - mid
+    for depth in write_depths:
+        if not min_depth <= depth <= max_depth:
+            raise ValueError(f"{surface.name}: CT depth {depth} outside [{min_depth}, {max_depth}]")
     lo_l, hi_l = max(0, mid - 15), min(surface.n_layers - 1, mid + 15)
     valid = np.zeros((surface.height, surface.width), bool)
     hist = np.zeros(256, np.int64)
@@ -113,6 +117,38 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
     ct_lo, ct_hi = pct_hist(hist, np.arange(256, dtype=float), [P_LO, P_HI])
     ct = {d: np.concatenate(v, axis=0) for d, v in layers.items()}
     return valid, [ct_lo, ct_hi], dict(ct=ct, layers=[lo_l, hi_l], mid=mid)
+
+
+def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[int]) -> dict:
+    """Check the maps needed at each output depth before replacing any ensemble files."""
+    ens = stats["ensemble"]
+    shape = (stats["H"], stats["W"])
+    maps = {}
+    for d in depths:
+        for side in ("reading", "blind"):
+            target = map_file(out, "ensemble", side, d)
+            label = f"{side} ensemble"
+            display = out / "ink" / "ensemble.tif"
+            if side == "reading" and d == cfg.display_depth and display.exists():
+                target, label = display, "display"
+            replacing = target.exists()
+            if replacing and "p1" not in ens:
+                raise ValueError(f"{target}: cannot regenerate {label} depth {d} without ensemble statistics")
+            inputs = []
+            for model in ens["models"]:
+                path = map_file(out, model, side, d)
+                if not path.is_file():
+                    if replacing:
+                        raise ValueError(f"{target}: cannot regenerate {label} depth {d}, missing {path}")
+                    continue
+                # The statistics pass already decoded and checked these reading maps.
+                if side != "reading" or d not in stats["models"][model]["depths"]:
+                    actual = iox.tif_shape(path)
+                    if actual != shape:
+                        raise ValueError(f"{path}: shape {actual} != surface {shape}")
+                inputs.append((model, path))
+            maps[d, side] = inputs
+    return maps
 
 
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
@@ -175,28 +211,27 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
         ens["n_grid"] = int(e.size)
     stats["ensemble"] = ens
     stats["orientation"] = cfg.orientation
+    output_depths = sorted(set(cfg.write_depths) | {cfg.display_depth})
+    maps = _output_maps(out, cfg, stats, output_depths)
     iox.write_tif(out / "ink" / "valid.tif", valid.astype(np.uint8))
 
-    for d in sorted(set(cfg.write_depths) | {cfg.display_depth}):
+    for d in output_depths:
         ct = ctx["ct"][d].astype(np.float32)
         if cfg.grey:
             iox.write_png(out / "ink" / "grey" / f"{surface.name}__ct__d{d:+03d}.png",
                           to8(ct, ct_lo, ct_hi, valid, flip))
         for side, suffix in (("reading", ""), ("blind", "_blind")):
             acc, nmod = None, 0
-            for model in cfg.models:
+            for model, p in maps[d, side]:
                 s = stats["models"][model]
-                if "p1" not in s:
-                    continue
-                p = map_file(out, model, side, d)
-                if not p.is_file():
-                    continue
                 m = iox.read_tif(p).astype(np.float32, copy=False)
+                if m.shape != valid.shape:
+                    raise ValueError(f"{p}: shape {m.shape} != surface {valid.shape}")
                 if cfg.grey:
                     short = RECIPE_NAMES.get(model, model)
                     iox.write_png(out / "ink" / "grey" / f"{surface.name}__{short}{suffix}__d{d:+03d}.png",
                                   to8(m, s["p1"], s["p99_5"], valid, flip))
-                if ens.get("p1") is not None and model in ens["models"]:
+                if ens.get("p1") is not None:
                     zc = (m - s["mean"]) / s["sd"]
                     acc = zc if acc is None else acc + zc
                     nmod += 1
@@ -204,8 +239,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
                 continue
             e = (acc / nmod).astype(np.float32)
             e_store = np.where(valid, e, np.float32(0))
-            edir = out / "ink" / "ensemble" if side == "reading" else out / "ink" / "ensemble" / "blind"
-            iox.write_tif(edir / f"{depth_tag(d)}.tif", e_store)
+            iox.write_tif(map_file(out, "ensemble", side, d), e_store)
             if cfg.grey:
                 iox.write_png(out / "ink" / "grey" / f"{surface.name}__ensemble{suffix}__d{d:+03d}.png",
                               to8(e, ens["p1"], ens["p99_5"], valid, flip))
