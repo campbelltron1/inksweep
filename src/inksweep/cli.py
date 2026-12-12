@@ -302,6 +302,30 @@ def _validate_ensemble_defaults(a: argparse.Namespace, saved: dict) -> None:
         invalid("grey", "a boolean")
 
 
+def _redraw_voxel_um(out: str, surface, ink: dict) -> Optional[float]:
+    """Use the run's calibration only for the same surface without a current scale."""
+    if surface.voxel_size_um is not None:
+        return surface.voxel_size_um
+    saved = ink.get("surface")
+    if not isinstance(saved, dict) or saved.get("path") != str(surface.path.resolve()):
+        return None
+    if saved.get("shape") != list(surface.shape) or saved.get("kind", surface.kind) != surface.kind:
+        return None
+
+    path = Path(out) / "ink.json"
+    voxel = None
+    for field, value in (("surface.voxel_size_um", saved.get("voxel_size_um")),
+                         ("ensemble_settings.voxel_um", ink.get("ensemble_settings", {}).get("voxel_um"))):
+        if value is None:
+            continue
+        if type(value) not in (float, int) or not 0 < value <= sys.float_info.max:
+            raise RuntimeError(f"{path}: invalid ensemble manifest: {field}: expected a finite positive number")
+        if voxel is not None and voxel != value:
+            raise RuntimeError(f"{path}: surface.voxel_size_um and ensemble_settings.voxel_um disagree")
+        voxel = float(value)
+    return voxel
+
+
 def cmd_ensemble(a: argparse.Namespace) -> int:
     from . import ensemble as ens
     from . import io as iox
@@ -313,7 +337,8 @@ def cmd_ensemble(a: argparse.Namespace) -> int:
     surface = iox.open_surface(a.surface, voxel_size_um=a.voxel_um, name=a.name)
     cfg = ens.EnsembleConfig(models=cfgd["models"], stat_depths=cfgd["stat_depths"],
                              write_depths=cfgd["write_depths"], display_depth=cfgd["display_depth"],
-                             orientation=cfgd["orientation"], area=cfgd["area"], voxel_um=surface.voxel_size_um,
+                             orientation=cfgd["orientation"], area=cfgd["area"],
+                             voxel_um=_redraw_voxel_um(a.out, surface, ink),
                              bins=ens.ensemble_bins(ink), grey=cfgd["grey"])
     stats = ens.compute(a.out, surface, cfg)
     print(json.dumps(stats.get("ensemble", {}), indent=1))

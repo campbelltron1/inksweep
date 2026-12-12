@@ -154,7 +154,8 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         del sweep
     sweep_s = time.time() - t_sweep
     ink = dict(schema="inksweep/ink/1", command=command,
-               surface=dict(path=str(surface_path), name=surface.name, kind=surface.kind, shape=list(surface.shape),
+               surface=dict(path=str(Path(surface_path).resolve()), name=surface.name, kind=surface.kind,
+                            shape=list(surface.shape),
                             voxel_size_um=surface.voxel_size_um, meta=surface.meta,
                             volume_mb=round(float(np.prod(surface.shape)) / 2**20, 1)),   # its size on the GPU
                readers={s.name: dict(spec=s.describe(), checkpoints=ck_records[s.name]) for s in specs},
