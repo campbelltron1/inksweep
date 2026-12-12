@@ -121,10 +121,16 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
     if ours.shape != ref.shape:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
                     frac_off_by_more_than_one=1.0, passed=False, note=f"shape {ours.shape} != {ref.shape}")
+    if mask is not None:
+        if mask.shape != ours.shape:
+            raise ValueError(f"mask shape {mask.shape} != map shape {ours.shape}")
+        if mask.dtype.kind not in "bui":
+            raise ValueError("expected a boolean or integer pixel mask")
+        # NumPy treats integer masks as row indices. Select nonzero pixels before widening.
+        selected = mask.astype(bool, copy=False)
+        ours, ref = ours[selected], ref[selected]
     o = ours.astype(np.int32)
     r = ref.astype(np.int32)
-    if mask is not None:
-        o, r = o[mask], r[mask]
     if not o.size:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
                     frac_off_by_more_than_one=1.0, passed=False, note="no pixels to compare")

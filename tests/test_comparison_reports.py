@@ -274,3 +274,25 @@ def test_equivalent_reference_encodings(tmp_path):
         np.testing.assert_array_equal(compare.read_reference(tmp_path / "ref.tif"), grey)
     assert cv2.imwrite(str(tmp_path / "ref.png"), np.repeat(grey[..., None], 3, axis=2))
     np.testing.assert_array_equal(compare.read_reference(tmp_path / "ref.png"), grey)
+
+
+@pytest.mark.parametrize("level", [1, 255])
+def test_integer_map_mask_selects_pixels_instead_of_rows(level):
+    ours = np.arange(30, dtype=np.uint8).reshape(5, 6)
+    ref = ours.copy()
+    ref[3, 1:4] = 255 - ref[3, 1:4]
+    mask = np.zeros_like(ours)
+    mask[3, 1:4] = level
+    row = compare.compare_map(ours, ref, 0.999, 1.0, mask)
+    assert row == compare.compare_map(ours, ref, 0.999, 1.0, mask.astype(bool))
+    assert not row["passed"]
+    assert row["frac_equal"] == 0
+    assert not compare.compare_map(ours, ref, 0.999, 1.0, np.zeros_like(mask))["passed"]
+
+
+def test_map_mask_must_cover_the_same_pixels():
+    a = np.ones((3, 4), np.uint8)
+    with pytest.raises(ValueError, match="mask shape"):
+        compare.compare_map(a, a, 0.999, 1.0, mask=np.ones(3, dtype=bool))
+    with pytest.raises(ValueError, match="boolean or integer"):
+        compare.compare_map(a, a, 0.999, 1.0, mask=np.full(a.shape, np.nan))
