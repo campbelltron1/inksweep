@@ -476,7 +476,7 @@ def test_bench_cli_reports_tiff_decode_oom(monkeypatch, tmp_path):
         raise MemoryError("could not allocate TIFF buffer")
 
     with monkeypatch.context() as patch:
-        patch.setattr(tifffile, "imread", decode_oom)
+        patch.setattr(tifffile.TiffFile, "asarray", decode_oom)
         assert cli.main(args) == 1
     report = json.loads((out / "bench.json").read_text())
     assert report["surface"] == source.name and report["shape"] is None
