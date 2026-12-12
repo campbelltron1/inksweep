@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -280,6 +281,80 @@ def write_png(path: str | os.PathLike, image: np.ndarray, level: int = 3) -> Pat
         if not cv2.imwrite(str(tmp), np.ascontiguousarray(image), [cv2.IMWRITE_PNG_COMPRESSION, int(level)]):
             raise OSError(f"could not write {path}")
     return path
+
+
+def receipt_path(out: Path, reader: str, side: str, depth: int) -> Path:
+    from .tiling import depth_tag
+
+    return out / "ink" / reader / ".done" / f"{side}_{depth_tag(depth)}.json"
+
+
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"duplicate field {key!r}")
+        fields[key] = value
+    return fields
+
+
+def read_receipt(path: Path, reader: str, side: str, depth: int) -> Optional[dict]:
+    """Missing markers are allowed for imported maps. A broken marker is not an import."""
+    try:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("expected a regular file")
+        rec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+        if not isinstance(rec, dict):
+            raise ValueError("expected a JSON object")
+        if rec.get("device") is not None and not isinstance(rec["device"], str):
+            raise ValueError("device must be a string")
+        for flag in ("pending", "write_pending"):
+            if flag in rec and not isinstance(rec[flag], bool):
+                raise ValueError(f"{flag} must be a boolean")
+        for key, value in (("reader", reader), ("side", side), ("depth", int(depth))):
+            if key in rec and (type(rec[key]) is not type(value) or rec[key] != value):
+                raise ValueError(f"expected {key} {value!r}, got {rec[key]!r}")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RuntimeError(f"{path}: invalid completion receipt ({exc}). "
+                           "Restore a valid receipt or use a new output folder") from exc
+    return rec
+
+
+def matches_receipt(out: Path, tiff: Path, rec: dict) -> bool:
+    """Check only the selected TIFF, without decoding the image on resume."""
+    try:
+        info = tiff.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        return False
+    if "file_sizes" not in rec:
+        return True
+    sizes = rec["file_sizes"]
+    size = sizes.get(str(tiff.relative_to(out))) if isinstance(sizes, dict) else None
+    return type(size) is int and size == info.st_size
+
+
+def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: Path, *, raw: bool = False) -> None:
+    """Check a sweep input before using it in derived maps or references."""
+    path = receipt_path(out, reader, side, depth)
+    rec = read_receipt(path, reader, side, depth)
+    if rec is None:
+        return
+    if rec.get("write_pending") or rec.get("pending"):
+        raise RuntimeError(f"{path}: map write is pending. Resume the original sweep before using this map")
+    files = rec.get("files")
+    key = "raw" if raw else "map"
+    if "files" in rec and (not isinstance(files, dict) or files.get(key) != str(tiff.relative_to(out))):
+        raise RuntimeError(f"{path}: no recorded {key} at {tiff}. Resume the original sweep")
+    if not matches_receipt(out, tiff, rec):
+        raise RuntimeError(f"{path}: missing or damaged output {tiff}. Resume the original sweep")
 
 
 def write_json(path: str | os.PathLike, obj: Any) -> Path:

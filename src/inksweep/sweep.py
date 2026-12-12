@@ -37,7 +37,6 @@ import json
 import logging
 import math
 import os
-import stat
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
@@ -382,7 +381,7 @@ class Sweep:
         return base / f"{depth_tag(d)}.tif"
 
     def done_path(self, spec: ReaderSpec, side: str, d: int) -> Path:
-        return self.out / "ink" / spec.name / ".done" / f"{side}_{depth_tag(d)}.json"
+        return iox.receipt_path(self.out, spec.name, side, d)
 
     def _batch_size(self, spec: ReaderSpec) -> int:
         return self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
@@ -394,9 +393,9 @@ class Sweep:
         cfg = self.cfg
         side = cfg.side(orientation)
         p = self.done_path(spec, side, d)
-        if not p.is_file():
+        rec = iox.read_receipt(p, spec.name, side, d)
+        if rec is None:
             return None
-        rec = json.loads(p.read_text())
         if rec.get("digest") != self.cfg.digest(spec):
             raise RuntimeError(f"{p}: made with other settings (digest {rec.get('digest')} != "
                                f"{self.cfg.digest(spec)}); use a new output folder or delete the reader's maps")
@@ -438,7 +437,7 @@ class Sweep:
                 raise RuntimeError(f"{p}: made with different checkpoints; "
                                    "use a new output folder or delete the reader's maps")
         # Validate inputs above even for an interrupted write. A retry must use the same inputs.
-        if rec.get("write_pending", False) is not False:
+        if rec.get("write_pending") or rec.get("pending"):
             return None
         files = rec.get("files")
         expected = {"map": self.map_path(spec, side, d)}
@@ -457,21 +456,7 @@ class Sweep:
             if cfg.phase_merge == "select" and not cfg.need_masks and rec.get("full_phase_maps") is not True:
                 return None
             paths.extend(phases)
-        sizes = rec.get("file_sizes", {})
-        if not isinstance(sizes, dict):
-            return None
-        for path in paths:
-            try:
-                info = path.stat()
-            except (FileNotFoundError, NotADirectoryError):
-                return None
-            if not stat.S_ISREG(info.st_mode) or not info.st_size:
-                return None
-            if "file_sizes" in rec:
-                size = sizes.get(str(path.relative_to(self.out)))
-                if type(size) is not int or size != info.st_size:
-                    return None
-        return rec
+        return rec if all(iox.matches_receipt(self.out, path, rec) for path in paths) else None
 
     # ------------------------------------------------------------------ geometry
     def model_shape(self, spec: ReaderSpec, pad: tuple[int, int] = (0, 0)) -> tuple[int, int]:
@@ -748,7 +733,8 @@ class Sweep:
         amp = autocast_dtype(spec, module, cfg)
         bs = self._batch_size(spec)
         forward = self._forward_fn(spec, module, bs, amp)
-        provenance = dict(digest=cfg.digest(spec), orientation=orientation, batch=bs, amp=str(amp),
+        provenance = dict(reader=spec.name, side=side, depth=int(d),
+                          digest=cfg.digest(spec), orientation=orientation, batch=bs, amp=str(amp),
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))

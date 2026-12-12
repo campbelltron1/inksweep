@@ -123,6 +123,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                                               float("nan"), 0.0, 1.0, False,
                                               "missing: " + ("ours" if not raw.is_file() else "reference")))
                     continue
+                iox.require_published_map(out, reader, side, d, raw, raw=True)
                 ours = quantise(iox.read_tif(raw), storage)
                 ref = read_reference(refp)
                 res = compare_map(ours, ref, r_min, max_diff)
@@ -188,9 +189,8 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     import cv2
 
     out, dest = Path(out_dir), Path(dest)
-    dest.mkdir(parents=True, exist_ok=True)
     storages = storages or {}
-    n = 0
+    maps = []
     for reader in readers:
         storage = storages.get(reader, "u8_round" if reader.startswith("hecate") else "u8_floor")
         for orientation in orientations:
@@ -199,15 +199,19 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
                 if not raw.is_file():
                     continue
-                q = quantise(iox.read_tif(raw), storage)
+                iox.require_published_map(out, reader, side, d, raw, raw=True)
                 target = dest / reference_name(name, reader, orientation, d, n_layers)
-                if target.suffix == ".png":
-                    if not cv2.imwrite(str(target), q):
-                        raise OSError(target)
-                else:
-                    iox.write_tif(target, q, compression="lzw")
-                n += 1
-    return n
+                maps.append((raw, target, storage))
+
+    dest.mkdir(parents=True, exist_ok=True)
+    for raw, target, storage in maps:
+        q = quantise(iox.read_tif(raw), storage)
+        if target.suffix == ".png":
+            if not cv2.imwrite(str(target), q):
+                raise OSError(target)
+        else:
+            iox.write_tif(target, q, compression="lzw")
+    return len(maps)
 
 
 def markdown_table(report: dict, limit: int = 40) -> str:
