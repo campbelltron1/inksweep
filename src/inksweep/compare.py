@@ -321,17 +321,36 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
 
 
 def markdown_table(report: dict, limit: int = 40) -> str:
+    # Saved reports use JSON null for an unavailable measurement.
+    def metric(value):
+        return math.nan if value is None else value
+
+    def order(row):
+        r = metric(row["pearson_r"])
+        return row["passed"], -1 if math.isnan(r) else r
+
     s = report["summary"]
+    criteria = s["criteria"]
     lines = [f"maps {s['maps']}, compared {s['compared']}, passed {s['passed']}, missing {s['missing']}; "
-             f"worst r {s['worst_r']:.6f}, worst max |diff| {s['worst_max_abs_diff'] * 255:.0f}/255; "
-             f"criteria r >= {s['criteria']['r_min']}, max |diff| <= {s['criteria']['max_abs_diff'] * 255:.0f}/255",
+             f"worst r {metric(s['worst_r']):.6f}, worst max |diff| {metric(s['worst_max_abs_diff']) * 255:.0f}/255; "
+             f"criteria r >= {metric(criteria['r_min'])}, max |diff| <= {metric(criteria['max_abs_diff']) * 255:.0f}/255",
              "", "| reader | side | d | r | max abs diff | equal px | pass |", "|---|---|---|---|---|---|---|"]
-    rows = sorted(report["maps"], key=lambda r: (r["passed"], r["pearson_r"] if r["pearson_r"] == r["pearson_r"]
-                                                  else -1))
+    rows = sorted(report["maps"], key=order)
     for r in rows[:limit]:
-        lines.append(f"| {r['reader']} | {r['side']} | {r['depth']:+d} | {r['pearson_r']:.6f} | "
-                     f"{r['max_abs_diff'] * 255:.0f}/255 | {r['frac_equal']:.4f} | {'yes' if r['passed'] else 'NO'} |")
+        lines.append(f"| {r['reader']} | {r['side']} | {r['depth']:+d} | {metric(r['pearson_r']):.6f} | "
+                     f"{metric(r['max_abs_diff']) * 255:.0f}/255 | {r['frac_equal']:.4f} | {'yes' if r['passed'] else 'NO'} |")
     return "\n".join(lines)
+
+
+def _json_metrics(value):
+    """Keep NaN in the numerical results, but never emit it as a JSON token."""
+    if isinstance(value, dict):
+        return {k: _json_metrics(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_metrics(v) for v in value]
+    if isinstance(value, (float, np.floating)) and not math.isfinite(value):
+        return None
+    return value
 
 
 def _save_report(report: dict, path: Path, table: str) -> None:
@@ -346,7 +365,7 @@ def _save_report(report: dict, path: Path, table: str) -> None:
     # table in place can truncate another file, including the JSON via a link.
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as folder:
-        data = iox.write_json(Path(folder) / "report.json", report)
+        data = iox.write_json(Path(folder) / "report.json", _json_metrics(report))
         text = Path(folder) / "report.md"
         text.write_text(table + "\n", encoding="utf-8")
         data.replace(path)

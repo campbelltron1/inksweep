@@ -1,3 +1,4 @@
+import json
 import math
 
 import numpy as np
@@ -451,3 +452,53 @@ def test_comparison_report_destinations(tmp_path, command, target):
     assert other.read_text() == "keep"
     assert not md.is_symlink()
     assert md.read_text() == table(compare.load_json(path)) + "\n"
+
+
+def _read_strict(path):
+    return json.loads(path.read_text(), parse_constant=lambda value: pytest.fail(f"invalid JSON number: {value}"))
+
+
+@pytest.mark.parametrize("depths", [[1], [0, 1, 2]])
+def test_map_report_json_round_trip(tmp_path, depths):
+    raw = tmp_path / "ink" / "studio" / "raw" / "reading"
+    raw.mkdir(parents=True)
+    pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    for d in (0, 2):
+        tifffile.imwrite(raw / f"{depth_tag(d)}.tif", pixels.astype(np.float32) / 255)
+        name = compare.reference_name("sample", "studio", "reverse", d)
+        tifffile.imwrite(tmp_path / name, pixels if d == 0 else pixels + 2)
+
+    report = compare.compare(tmp_path, tmp_path, "sample", ["studio"], depths, orientations=["reverse"])
+    table = compare.markdown_table(report)
+    path = tmp_path / "maps.json"
+    compare.save_report(report, path)
+    saved = _read_strict(path)
+    assert compare.markdown_table(compare.load_json(path)) == table
+    assert math.isnan(report["maps"][depths.index(1)]["pearson_r"])
+    missing = saved["maps"][depths.index(1)]
+    assert not missing["passed"] and missing["note"] == "missing: ours"
+    for key in ("pearson_r", "max_abs_diff", "mean_abs_diff"):
+        assert missing[key] is None
+    if depths == [1]:
+        for key in ("worst_r", "worst_max_abs_diff", "mean_frac_equal"):
+            assert saved["summary"][key] is None
+    else:
+        assert saved["summary"] == report["summary"]
+        assert saved["maps"][0]["max_abs_diff"] == 0
+        assert saved["maps"][2]["max_abs_diff"] == 2 / 255
+
+
+def test_render_report_json_without_overlap(tmp_path):
+    path = tmp_path / "renders.json"
+    empty = tmp_path / "empty.tif"
+    tifffile.imwrite(empty, np.zeros((3, 5, 5), np.uint8), photometric="minisblack")
+    report = compare.compare_renders(empty, empty, max_shift=1)
+    table = compare.render_table(report)
+    compare.save_render_report(report, path)
+    saved = _read_strict(path)
+    assert compare.render_table(compare.load_json(path)) == table
+    assert math.isnan(report["layers"][0]["pearson_r"])
+    assert saved["summary"]["d+1"]["pearson_r"] is None
+    assert all(layer["pearson_r"] is None for layer in saved["layers"])
+    assert saved["shift_search"]["at_zero"]["pearson_r"] is None
+    assert all(row["pearson_r"] is None for row in saved["shift_search"]["grid"])

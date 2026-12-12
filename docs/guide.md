@@ -241,6 +241,7 @@ shows data stops the render.
 
 For `compare` and `compare-render`, `--report cmp.json` writes JSON to `cmp.json` and a Markdown table to `cmp.md`.
 The `.md` suffix is reserved for the table. Both files replace existing links without writing through them.
+Unavailable measurements appear as JSON `null`, for example when a map is missing or two renders have no shared pixels.
 
 `inksweep compare-render A B` works on any two renders of one mesh (zarr, surface-volume folder or TIFF stack): it
 matches layers by depth label `d = i − L//2`, prints one row per depth, and with `--max-shift N` also correlates the
