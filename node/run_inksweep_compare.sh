@@ -19,19 +19,35 @@ W=$DATA/pherc0343
 REF=$W/reference
 DMIN=${DMIN:--15}; DMAX=${DMAX:-15}
 [[ -d $REF/maps ]] || { echo "reference maps missing: run node/run_inksweep_reference.sh"; exit 3; }
+if [[ ! -f $W/run_exact/ink.json && ! -f $W/run_fast/ink.json ]]; then
+  echo "no runs to compare: run node/run_inksweep_343.sh with MODE=exact or MODE=fast"
+  exit 3
+fi
 rc=0
 for MODE in exact fast; do
   RUN=$W/run_$MODE
   [[ -f $RUN/ink.json ]] || { echo "(no $MODE run: MODE=$MODE bash node/run_inksweep_343.sh)"; continue; }
   if [[ $MODE == exact ]]; then RMIN=0.9999; MAXD=$("$PY" -c "print(1/255)"); else RMIN=0.999; MAXD=1.0; fi
   echo "== $MODE"
+  # Both mismatches and CLI errors can exit 1. Only use reports from this invocation.
+  reports=$(mktemp -d "$RUN/.compare.XXXXXXXX")
   if "$IS" compare "$RUN" "$REF/maps" --name "$N" "--depths=$DMIN..$DMAX" --r-min "$RMIN" --max-diff "$MAXD" \
-        --report "$RUN/compare_reference.json" --ref-stats "$REF/images/${N}__stats.json" \
+        --report "$reports/compare_reference.json" --ref-stats "$REF/images/${N}__stats.json" \
         --ref-grey "$REF/images"; then
-    echo "ACCEPTANCE $MODE maps: PASS"
+    verdict=PASS
   else
-    echo "ACCEPTANCE $MODE maps: FAIL"; rc=1
+    verdict=FAIL
+    rc=1
   fi
+  if [[ ! -s $reports/compare_reference.json || ! -s $reports/compare_reference.md ]]; then
+    echo "ACCEPTANCE $MODE maps: FAIL (incomplete comparison report)"
+    rm -rf "$reports"
+    rc=1
+    continue
+  fi
+  mv "$reports/compare_reference.json" "$reports/compare_reference.md" "$RUN/"
+  rmdir "$reports"
+  echo "ACCEPTANCE $MODE maps: $verdict"
   "$PY" - "$RUN" "$REF" "$N" <<'EOF'
 import json, sys
 from pathlib import Path
