@@ -173,6 +173,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
             n += v.size
             sv.append(m[sub].astype(np.float32))
             ds.append(d)
+            del m, v
         if not ds:
             stats["models"][model] = dict(depths=[])
             continue
@@ -221,26 +222,38 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
                                   to8(m, s["p1"], s["p99_5"], valid, flip))
                 if ens.get("p1") is not None and model in ens["models"]:
                     zc = (m - s["mean"]) / s["sd"]
-                    acc = zc if acc is None else acc + zc
+                    if acc is None:
+                        acc = zc
+                    else:
+                        acc += zc
                     nmod += 1
+                    del zc
+                del m
             if ens.get("p1") is None or acc is None or nmod != len(ens["models"]):
                 continue
-            e = (acc / nmod).astype(np.float32)
+            # The first z-score owns its buffer, so the mean can reuse it.
+            e = acc
+            e /= nmod
+            del acc
             e_store = np.where(valid, e, np.float32(0))
             edir = out / "ink" / "ensemble" if side == "reading" else out / "ink" / "ensemble" / "blind"
             iox.write_tif(edir / f"{depth_tag(d)}.tif", e_store)
             if cfg.grey:
                 iox.write_png(out / "ink" / "grey" / f"{surface.name}__ensemble{suffix}__d{d:+03d}.png",
                               to8(e, ens["p1"], ens["p99_5"], valid, flip))
+            del e_store
             if side == "reading":
-                u = np.clip((e - ens["p1"]) / max(ens["p99_5"] - ens["p1"], 1e-9), 0, 1).astype(np.float32)
-                u[~valid] = 0
                 if d == cfg.display_depth:
+                    u = np.clip((e - ens["p1"]) / max(ens["p99_5"] - ens["p1"], 1e-9), 0, 1)
+                    u[~valid] = 0
                     iox.write_tif(out / "ink" / "ensemble.tif", u)
+                    del u
                 if d in cfg.write_depths or d == cfg.display_depth:
                     preview = overlay(ct, ct_lo, ct_hi, e, ens["p1"], ens["p99_5"], valid, flip, cfg, d,
                                       len(ens["models"]))
                     iox.write_png(out / "ink" / f"preview_{depth_tag(d)}.png", preview)
+                    del preview
+            del e
     # stats.json under the recipe's model names (dnative, hecate, ink9-42, ink9-43), so that the recipe's
     # make_submission_image.py can read it with --ink-stats
     out_stats = dict(stats)

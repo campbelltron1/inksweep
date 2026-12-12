@@ -116,6 +116,31 @@ def test_ct_planes_survive_reused_row_buffer(monkeypatch):
         np.testing.assert_array_equal(ctx["ct"][d], pixels[2 + d])
 
 
+@pytest.mark.parametrize("models", [["vA"], ["vA", "hB", "vC"]])
+def test_release_reader_maps_between_reads(tmp_path, monkeypatch, models):
+    import weakref
+
+    depths = [0, 1]
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(7), models, depths)
+    E.map_file(out, models[-1], "blind", 1).unlink()
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem")
+    read = iox.read_tif
+    decoded = []
+
+    def track(path):
+        assert all(ref() is None for ref in decoded)
+        plane = read(path)
+        decoded.append(weakref.ref(plane))
+        return plane
+
+    monkeypatch.setattr(iox, "read_tif", track)
+    E.compute(out, surface, E.EnsembleConfig(models, depths, depths, display_depth=0))
+    assert len(decoded) > 1
+    assert not E.map_file(out, "ensemble", "blind", 1).exists()
+    for side in ("reading", "blind"):
+        assert E.map_file(out, "ensemble", side, 0).exists() == (len(models) > 1)
+
+
 def reference_stats(vol, maps, models, villa, stat_depths):
     """Transcription of ensemble_maps.py main() up to the ensemble stretch."""
     n66 = vol.shape[0]
