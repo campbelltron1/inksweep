@@ -60,6 +60,17 @@ MPS_GROUP_BYTES = 1 << 27     # tile group cap on Apple GPUs (unified memory), s
 ORIENTATIONS = ("forward", "reverse")
 
 
+def tile_rate(tiles: int, seconds: float) -> Optional[float]:
+    """Map times are recorded to milliseconds and can round to zero."""
+    return tiles / seconds if seconds > 0 else None
+
+
+def format_tile_rate(rate: Optional[float]) -> str:
+    if rate is None:
+        return "-"
+    return f"{rate:.2g}" if 0 < rate < 0.01 else f"{rate:.2f}"
+
+
 def _validate_orientations(orientations: Sequence[str]) -> None:
     if not orientations:
         raise ValueError("a sweep requires at least one orientation")
@@ -859,8 +870,8 @@ class Sweep:
         with numerics(spec, self.cfg):
             for o, d in todo:
                 rec = self.run_map(spec, module, d, o)
-                LOG.info("%s %s %s: %d tiles in %.1fs (%.2f tiles/s)", spec.name, rec.side, depth_tag(d),
-                         rec.tiles, rec.seconds, rec.tiles / max(rec.seconds, 1e-9))
+                LOG.info("%s %s %s: %d tiles in %.1fs (%s tiles/s)", spec.name, rec.side, depth_tag(d),
+                         rec.tiles, rec.seconds, format_tile_rate(tile_rate(rec.tiles, rec.seconds)))
                 records.append(rec)
                 if on_map is not None:
                     on_map(rec)

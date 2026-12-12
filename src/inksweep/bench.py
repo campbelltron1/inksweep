@@ -35,7 +35,7 @@ from . import io as iox
 from .compare import REFERENCE_KEYS
 from .readers.spec import ReaderSpec
 from .runner import PEAK_KEYS, make_specs, resolve_checkpoints, validate_unique_reader_names
-from .sweep import MapRecord, StageTimer, Sweep, SweepConfig, empty_cache
+from .sweep import MapRecord, StageTimer, Sweep, SweepConfig, empty_cache, format_tile_rate, tile_rate
 from .tiling import centre_out
 
 
@@ -97,7 +97,7 @@ def summarise_reader(recs: Sequence[MapRecord], load_s: float) -> dict:
     out = dict(load_s=round(load_s, 2), maps=len(recs), first_map_s=secs[0] if secs else None,
                seconds_per_map=float(np.mean(steady)) if steady else None,
                tiles_per_map=float(np.mean(tiles)) if tiles else None,
-               tiles_per_s=(sum(steady_tiles) / max(sum(steady), 1e-9)) if steady else None,
+               tiles_per_s=tile_rate(sum(steady_tiles), sum(steady)),
                total_s=round(sum(secs) + load_s, 2))
     for k in PEAK_KEYS:
         vals = [getattr(r, k) for r in recs if getattr(r, k) is not None]
@@ -123,7 +123,7 @@ def summarise_profile(recs: Sequence[MapRecord]) -> Optional[dict]:
                 share={s: (seconds[s] / per_map if per_map > 0 else None) for s in StageTimer.STAGES},
                 other_s=per_map - sum(seconds.values()),
                 ms_per_forward=(1000.0 * seconds["forward"] / calls["forward"]) if calls["forward"] else None,
-                tiles_per_s=sum(r.tiles for r in steady) / max(sum(r.seconds for r in steady), 1e-9))
+                tiles_per_s=tile_rate(sum(r.tiles for r in steady), sum(r.seconds for r in steady)))
 
 
 def _benchmark_sweep_config(conf: dict, depths: Sequence[int], orientations: Sequence[str],
@@ -549,12 +549,12 @@ def markdown(report: dict) -> str:
             if r.get("oom") and not r.get("maps"):
                 lines.append(f"| {entry['label']} | {name} | out of memory | - | - | - | {r['load_s']:.1f} | "
                              "- | - |")
-            elif spm is not None and tps is not None:
+            elif spm is not None:
                 if r.get("oom"):
                     count = r["maps"]
                     name += f" (out of memory after {count} {'map' if count == 1 else 'maps'})"
                 lines.append(f"| {entry['label']} | {name} | {spm:.2f} | {r.get('tiles_per_map') or 0:.0f} | "
-                             f"{tps:.0f} | {r.get('first_map_s') or 0:.2f} | {r['load_s']:.1f} | "
+                             f"{format_tile_rate(tps)} | {r.get('first_map_s') or 0:.2f} | {r['load_s']:.1f} | "
                              f"{_gib(r.get('gpu_peak_reserved_mb'))} | {r.get('speedup_vs_reference', '-')} |")
             else:
                 lines.append(f"| {entry['label']} | {name} | - | - | - | - | {r['load_s']:.1f} | "
@@ -579,5 +579,6 @@ def profile_markdown(report: dict) -> str:
                  else f"{p['seconds'][s]:.3f}" for s in stages]
         ms = "-" if p.get("ms_per_forward") is None else f"{p['ms_per_forward']:.2f}"
         lines.append(f"| {label} | {name} | {p['seconds_per_map']:.3f} | " + " | ".join(cells) +
-                     f" | {p['other_s']:.3f} | {p['calls_per_map']['forward']:.0f} | {ms} | {p['tiles_per_s']:.0f} |")
+                     f" | {p['other_s']:.3f} | {p['calls_per_map']['forward']:.0f} | {ms} | "
+                     f"{format_tile_rate(p['tiles_per_s'])} |")
     return "\n".join(lines)

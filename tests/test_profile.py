@@ -96,3 +96,19 @@ def test_bench_profile_table(tmp_path):
                            depths=[0], device="cpu")
     assert "profile" not in plain["readers"]["fake"]
     assert "stage split" not in B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0], configs=[plain]))
+
+
+@pytest.mark.parametrize("seconds, display", [(87.04, "0.29"), (12500.0, "0.002"), (0.0, "-")])
+def test_bench_tile_rate_in_both_tables(seconds, display):
+    def record(duration):
+        return S.MapRecord("r", "reverse", "reading", 0, duration, 25, (10, 10),
+                           profile=dict(seconds={}, calls={}))
+
+    row = B.summarise_reader([record(90.0), record(seconds)], load_s=1.0)
+    rate = pytest.approx(25 / seconds) if seconds else None
+    assert row["tiles_per_s"] == row["profile"]["tiles_per_s"] == rate
+    entry = dict(label="exact", readers={"r": row})
+    md = B.markdown(dict(surface="syn", shape=[11, 70, 101], depths=[0, 1], configs=[entry]))
+    summary, profile = [line for line in md.splitlines() if line.startswith("| exact | r |")]
+    assert f"| 25 | {display} | 90.00 |" in summary
+    assert profile.endswith(f"| {display} |")

@@ -589,11 +589,12 @@ def test_default_resume_repairs_only_requested_digest(tmp_path, monkeypatch, art
     assert sweep.run_reader(spec, None) == []
 
 
-def test_slow_reader_logs_fractional_throughput(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("seconds, display", [(87.04, "0.29"), (12500.0, "0.002"), (0.0, "-")])
+def test_reader_logs_tile_rate(tmp_path, monkeypatch, caplog, seconds, display):
     cfg = SweepConfig(depths=[0], orientations=("reverse",))
     sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
-    rec = MapRecord("fake", "reverse", "reading", 0, seconds=87.04, tiles=25, shape_model=(70, 101))
+    rec = MapRecord("fake", "reverse", "reading", 0, seconds=seconds, tiles=25, shape_model=(70, 101))
     monkeypatch.setattr(sweep, "run_map", lambda *args: rec)
     with caplog.at_level("INFO", logger="inksweep"):
         sweep.run_reader(fake_spec(), None)
-    assert "0.29 tiles/s" in caplog.text
+    assert f"({display} tiles/s)" in caplog.text
