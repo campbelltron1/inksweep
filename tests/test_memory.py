@@ -311,7 +311,13 @@ def test_bench_discards_files_from_unfinished_map(monkeypatch, tmp_path, rerun, 
     if failure == "calibrate":
         monkeypatch.setattr(S.Sweep, "calibrate", fail_after_first(S.Sweep.calibrate))
     else:
-        monkeypatch.setattr(iox, "write_json", fail_after_first(iox.write_json))
+        write_json = iox.write_json
+        publish = fail_after_first(write_json)
+
+        def write_marker(path, record):
+            return write_json(path, record) if record.get("write_pending") else publish(path, record)
+
+        monkeypatch.setattr(iox, "write_json", write_marker)
 
     spec = fake_spec()
     entry = B.bench_config(surface(), [spec], {spec.name: []}, dict(mode="exact"),

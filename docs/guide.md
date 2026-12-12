@@ -146,6 +146,15 @@ maps made with other settings or a different surface. Surface compatibility uses
 and voxel size. Compatible older markers without a surface fingerprint are regenerated once. `--gpus` starts one
 process per GPU on a shared job queue.
 
+Before writing a map, InkSweep marks that depth and side as pending. If the run stops, retry with the same
+inputs and settings. Resume rebuilds the unfinished map and checks the requested TIFFs against the paths
+and byte counts recorded at completion. Older markers lack byte counts. These checks do not detect
+same-size changes to pixel data.
+
+Use distinct pads with `--keep-phases` because each pad determines one filename. Older runs without
+recorded phase paths rebuild once when phase TIFFs are requested. For a select merge, requesting
+`--keep-phases --no-need-masks` also rebuilds any phases saved with tile pruning.
+
 ## Exact and fast mode
 
 **Exact** (default) reproduces the reference numerics. Where the reference command is deterministic the maps are

@@ -37,6 +37,7 @@ import json
 import logging
 import math
 import os
+import stat
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
@@ -110,6 +111,8 @@ class SweepConfig:
         for phase in self.phases:
             if len(phase) != 2 or any(not isinstance(pad, Integral) or pad < 0 for pad in phase):
                 raise ValueError(f"phase {phase!r} must contain two nonnegative integers")
+        if self.keep_phases and len(set(map(tuple, self.phases))) != len(self.phases):
+            raise ValueError("per-phase TIFFs require distinct phase pads")
         if self.phase_merge not in ("none", "select", "mean"):
             raise ValueError("phase_merge must be none, select or mean")
         if self.phase_merge == "select" and len(self.phases) != 2:
@@ -434,12 +437,41 @@ class Sweep:
             if recorded_hashes != checkpoint_hashes:
                 raise RuntimeError(f"{p}: made with different checkpoints; "
                                    "use a new output folder or delete the reader's maps")
-        expected = [self.map_path(spec, side, d)]
+        # Validate inputs above even for an interrupted write. A retry must use the same inputs.
+        if rec.get("write_pending", False) is not False:
+            return None
+        files = rec.get("files")
+        expected = {"map": self.map_path(spec, side, d)}
         if cfg.keep_raw:
-            expected.append(self.raw_path(spec, side, d))
+            expected["raw"] = self.raw_path(spec, side, d)
+        if not isinstance(files, dict) or any(files.get(k) != str(path.relative_to(self.out))
+                                              for k, path in expected.items()):
+            return None
+        paths = list(expected.values())
         if cfg.keep_phases and len(cfg.phases) > 1:
-            expected.extend(self.raw_path(spec, side, d, tuple(pad)) for pad in cfg.phases)
-        return rec if all(path.is_file() for path in expected) else None
+            # A map-only repair can leave old phase TIFFs behind. Pruned phases are sufficient
+            # for the merged map but may omit tiles outside the selected pixels.
+            phases = [self.raw_path(spec, side, d, tuple(pad)) for pad in cfg.phases]
+            if rec.get("phase_outputs") != [str(path.relative_to(self.out)) for path in phases]:
+                return None
+            if cfg.phase_merge == "select" and not cfg.need_masks and rec.get("full_phase_maps") is not True:
+                return None
+            paths.extend(phases)
+        sizes = rec.get("file_sizes", {})
+        if not isinstance(sizes, dict):
+            return None
+        for path in paths:
+            try:
+                info = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return None
+            if "file_sizes" in rec:
+                size = sizes.get(str(path.relative_to(self.out)))
+                if type(size) is not int or size != info.st_size:
+                    return None
+        return rec
 
     # ------------------------------------------------------------------ geometry
     def model_shape(self, spec: ReaderSpec, pad: tuple[int, int] = (0, 0)) -> tuple[int, int]:
@@ -716,6 +748,14 @@ class Sweep:
         amp = autocast_dtype(spec, module, cfg)
         bs = self._batch_size(spec)
         forward = self._forward_fn(spec, module, bs, amp)
+        provenance = dict(digest=cfg.digest(spec), orientation=orientation, batch=bs, amp=str(amp),
+                          device=str(self.device), surface_digest=self._surface_digest,
+                          phase_mask_digest=self._phase_mask_digest,
+                          checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
+        marker_path = self.done_path(spec, side, d)
+        # An interrupted repair must not leave the previous receipt certifying a mix of old and new files.
+        iox.write_json(marker_path, provenance | {"write_pending": True})
+        phase_outputs = []
         maps, tiles, phase_recs = [], 0, []
         for i, pad in enumerate(cfg.phases):
             tp = time.time()
@@ -725,7 +765,8 @@ class Sweep:
             phase_recs.append(dict(pad=list(pad), tiles=n, seconds=round(time.time() - tp, 3)))
             if cfg.keep_phases and len(cfg.phases) > 1:
                 with self._stage("storage"):
-                    iox.write_tif(self.raw_path(spec, side, d, tuple(pad)), m.cpu().numpy())
+                    path = iox.write_tif(self.raw_path(spec, side, d, tuple(pad)), m.cpu().numpy())
+                    phase_outputs.append(str(path.relative_to(self.out)))
         with self._stage("blend"):
             merged_gpu = self.merge(spec, maps)
         with self._stage("storage"):
@@ -739,13 +780,16 @@ class Sweep:
         peak_allocated, peak_reserved = gpu_peaks(self.device)
         rec = MapRecord(reader=spec.name, orientation=orientation, side=side, depth=int(d),
                         seconds=round(time.time() - t0, 3), tiles=tiles, shape_model=tuple(merged.shape),
-                        files=files, phases=phase_recs, digest=cfg.digest(spec),
+                        files=files, phases=phase_recs, digest=provenance["digest"],
                         gpu_peak_allocated_mb=peak_allocated, gpu_peak_reserved_mb=peak_reserved,
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
-        marker = asdict(rec) | dict(batch=bs, amp=str(amp), device=str(self.device),
-                                    surface_digest=self._surface_digest, phase_mask_digest=self._phase_mask_digest,
-                                    checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
-        iox.write_json(self.done_path(spec, side, d), marker)
+        marker = asdict(rec) | provenance
+        marker["file_sizes"] = {name: (self.out / name).stat().st_size for name in (*files.values(), *phase_outputs)}
+        if phase_outputs:
+            marker["phase_outputs"] = phase_outputs
+            if cfg.phase_merge == "select" and not cfg.need_masks:
+                marker["full_phase_maps"] = True
+        iox.write_json(marker_path, marker)
         return rec
 
     def prepare_module(self, spec: ReaderSpec, module: torch.nn.Module) -> torch.nn.Module:

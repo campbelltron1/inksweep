@@ -416,3 +416,102 @@ def test_run_rejects_invalid_phases_before_preparation(tmp_path, monkeypatch, ph
     with pytest.raises(ValueError, match="at least one phase|two nonnegative integers"):
         run("unused", str(out), ["fake"], cfg, devices=("cpu",))
     assert not out.exists()
+
+
+@pytest.mark.parametrize("merge", ["mean", "select"])
+def test_repeated_pads_only_conflict_when_saving_phases(merge):
+    cfg = SweepConfig(depths=[0], phases=((0, 0), (0, 0)), phase_merge=merge)
+    cfg.validate()
+    cfg.keep_phases = True
+    with pytest.raises(ValueError, match="distinct phase pads"):
+        cfg.validate()
+
+
+def test_full_phase_request_rebuilds_pruned_tiffs(tmp_path):
+    vol = synthetic_volume(3)
+    mask = np.zeros(vol.shape[1:], bool)
+    mask[30:38, 40:50] = True
+    spec = fake_spec()
+    pad = (8, 20)
+
+    def sweep(folder, prune):
+        cfg = SweepConfig(depths=[0], orientations=("reverse",), phases=((0, 0), pad),
+                          phase_merge="select", need_masks=prune, keep_phases=True)
+        return Sweep(surface_of(vol), tmp_path / folder, cfg, device="cpu", phase_mask=mask)
+
+    pruned = sweep("resume", True)
+    pruned.run_reader(spec, None)
+    phase = pruned.raw_path(spec, "reading", 0, pad)
+    merged = pruned.map_path(spec, "reading", 0).read_bytes()
+    full = sweep("fresh", False)
+    full.run_reader(spec, None)
+    expected = full.raw_path(spec, "reading", 0, pad).read_bytes()
+    assert phase.read_bytes() != expected
+    assert full.map_path(spec, "reading", 0).read_bytes() == merged
+
+    resumed = sweep("resume", False)
+    assert len(resumed.run_reader(spec, None)) == 1
+    assert phase.read_bytes() == expected
+    assert resumed.run_reader(spec, None) == pruned.run_reader(spec, None) == []
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+@pytest.mark.parametrize("damage", ["orphan", "empty", "truncated", "interrupted", "first_write"])
+def test_repair_only_incomplete_depth(tmp_path, monkeypatch, device, damage):
+    vol = synthetic_volume(9)
+    spec = fake_spec()
+    phases = ((0, 0), (4, 4))
+
+    def sweep(keep=True, checkpoint="A"):
+        cfg = SweepConfig(depths=[0, 1], orientations=("reverse",), phases=phases, phase_merge="mean",
+                          keep_raw=keep, keep_phases=keep)
+        return Sweep(surface_of(vol), tmp_path, cfg, device=device, checkpoint_hashes={spec.name: [checkpoint]})
+
+    original = sweep()
+    original.run_reader(spec, None, depths=[0] if damage == "first_write" else [0, 1])
+
+    def outputs(depth):
+        return [original.map_path(spec, "reading", depth), original.raw_path(spec, "reading", depth),
+                *(original.raw_path(spec, "reading", depth, pad) for pad in phases)]
+
+    sibling = outputs(0) + [original.done_path(spec, "reading", 0)]
+    before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in sibling]
+    paths = outputs(1)
+    marker = original.done_path(spec, "reading", 1)
+    if damage != "first_write":
+        expected = [p.read_bytes() for p in paths]
+    if damage == "orphan":
+        paths[0].unlink()
+        assert [r.depth for r in sweep(keep=False).run_reader(spec, None)] == [1]
+        assert [p.read_bytes() for p in paths] == expected
+        assert sweep(keep=False).run_reader(spec, None) == []
+    elif damage == "empty":
+        paths[0].write_bytes(b"")
+    elif damage == "truncated":
+        paths[-1].write_bytes(expected[-1][:len(expected[-1]) // 2])
+    else:
+        if damage == "interrupted":
+            paths[1].unlink()
+        write = iox.write_json
+
+        def interrupt(path, record):
+            if path == marker and not record.get("write_pending"):
+                raise InterruptedError("before completion")
+            return write(path, record)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(iox, "write_json", interrupt)
+            with pytest.raises(InterruptedError, match="before completion"):
+                sweep().run_reader(spec, None)
+        if damage == "first_write":
+            expected = [p.read_bytes() for p in paths]
+        with pytest.raises(RuntimeError, match="different checkpoints"):
+            sweep(checkpoint="B").run_reader(spec, None, depths=[1])
+
+    assert [r.depth for r in sweep().run_reader(spec, None)] == [1]
+    assert [p.read_bytes() for p in paths] == expected
+    assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in sibling] == before
+    assert sweep().run_reader(spec, None) == []
