@@ -309,13 +309,17 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
     return name
 
 
-def ensemble_bins(ink_json: dict) -> dict[str, str]:
-    """Which histogram each model's stretch uses, from the readers recorded in ``ink.json``."""
+def ensemble_bins(ink_json: dict, models: Optional[Sequence[str]] = None) -> dict[str, str]:
+    """Choose the stretch histogram for each requested reader, or all readers during a run."""
+    readers = ink_json.get("readers", {})
+    storage = ink_json.get("settings", {}).get("reference_storage", False)
     bins = {}
-    for name, r in ink_json.get("readers", {}).items():
-        spec = r.get("spec", {})
-        emulated = ink_json.get("settings", {}).get("reference_storage") and spec.get("reference_storage") == "u8_floor"
-        bins[name] = "villa129" if emulated and spec.get("calibration") == "label_smoothing_0.5" else "fine"
+    for name in readers if models is None else models:
+        spec = readers.get(name, {}).get("spec", {})
+        villa = spec.get("reference_storage") == "u8_floor" and spec.get("calibration") == "label_smoothing_0.5"
+        if villa and not isinstance(storage, bool):
+            raise ValueError("settings.reference_storage: expected a boolean")
+        bins[name] = "villa129" if villa and storage else "fine"
     return bins
 
 

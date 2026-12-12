@@ -370,3 +370,35 @@ def test_repeated_statistics_depths_keep_first_seen_order(tmp_path, depths):
     assert actual["models"]["a"]["depths"] == [1, 0]
     assert actual == control
     np.testing.assert_array_equal(iox.read_tif(path), reference)
+
+
+@pytest.mark.parametrize("flag", ["false", 0, 1, None, [], {}])
+def test_redraw_checks_storage_only_for_selected_villa_readers(tmp_path, monkeypatch, flag):
+    from inksweep.readers import get_reader
+
+    manifest = tmp_path / "ink.json"
+    readers = {name: {"spec": get_reader(name).describe()} for name in ("readerv3", "hecate", "v8in")}
+    manifest.write_text(json.dumps({"readers": readers, "settings": {"reference_storage": flag}}))
+    opened = Mock(return_value=SimpleNamespace(voxel_size_um=9.0))
+    compute = Mock(return_value={})
+    monkeypatch.setattr(iox, "open_surface", opened)
+    monkeypatch.setattr(E, "compute", compute)
+    argv = ["ensemble", str(tmp_path), "--surface", "unused"]
+
+    with pytest.raises(RuntimeError, match=r"ink.json.*settings\.reference_storage.*boolean"):
+        main(argv)
+    opened.assert_not_called()
+    compute.assert_not_called()
+    assert main([*argv, "--ensemble-models=hecate,v8in"]) == 0
+    bins = compute.call_args.args[2].bins
+    assert bins["hecate"] == bins["v8in"] == "fine"
+
+
+@pytest.mark.parametrize(("settings", "expected"), [
+    ({}, "fine"), ({"reference_storage": False}, "fine"), ({"reference_storage": True}, "villa129"),
+])
+def test_ensemble_bins_preserve_storage_defaults(settings, expected):
+    from inksweep.readers import get_reader
+
+    readers = {name: {"spec": get_reader(name).describe()} for name in ("readerv3", "hecate")}
+    assert E.ensemble_bins({"readers": readers, "settings": settings}) == {"readerv3": expected, "hecate": "fine"}

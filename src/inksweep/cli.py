@@ -340,12 +340,16 @@ def cmd_ensemble(a: argparse.Namespace) -> int:
     defaults = ink.get("ensemble_settings", {})
     _validate_ensemble_defaults(a, defaults)
     cfgd = _ensemble_cfg(a, list(ink.get("readers", {})), defaults)
+    try:
+        bins = ens.ensemble_bins(ink, cfgd["models"])
+    except ValueError as exc:
+        raise RuntimeError(f"{Path(a.out) / 'ink.json'}: invalid ensemble manifest: {exc}") from exc
     surface = iox.open_surface(a.surface, voxel_size_um=a.voxel_um, name=a.name)
     _restore_redraw_surface(a, surface, ink)
     cfg = ens.EnsembleConfig(models=cfgd["models"], stat_depths=cfgd["stat_depths"],
                              write_depths=cfgd["write_depths"], display_depth=cfgd["display_depth"],
                              orientation=cfgd["orientation"], area=cfgd["area"], voxel_um=surface.voxel_size_um,
-                             bins=ens.ensemble_bins(ink), grey=cfgd["grey"])
+                             bins=bins, grey=cfgd["grey"])
     stats = ens.compute(a.out, surface, cfg)
     print(json.dumps(stats.get("ensemble", {}), indent=1))
     return 0

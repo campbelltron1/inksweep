@@ -224,6 +224,9 @@ their maps are `clip((p − 0.25) / 0.5, 0, 1)` (the model-card rescale). With `
 computed from the reference's own 8-bit value, `clip((trunc(255 p) − 64) / 128, 0, 1)`, which is exactly what the
 recipe's ensemble reads; Hecate maps are `round(255 p) / 255` on its 9.6 µm grid, resized bilinearly to the render
 grid. `--no-reference-storage` keeps full precision.
+When redrawing villa maps, `settings.reference_storage` in `ink.json` selects the 129-bin histogram (`true`)
+or the full-precision histogram (`false` or missing). Use JSON booleans. A quoted value such as `"false"`
+stops the redraw before it replaces any images.
 
 ## Rendering without VC3D
 
