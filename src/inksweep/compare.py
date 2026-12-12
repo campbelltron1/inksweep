@@ -228,6 +228,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 ref = read_reference(refp)
                 res = compare_map(ours, ref, r_min, max_diff)
                 rows.append(MapComparison(reader, side, orientation, d, refp.name, tuple(ours.shape), **res))
+                del ours, ref  # Release both maps before decoding the next float TIFF.
     compared = [r for r in rows if not r.note.startswith("missing")]
     measured = [r for r in compared if math.isfinite(r.max_abs_diff)]
     summary = dict(maps=len(rows), compared=len(compared), passed=sum(r.passed for r in rows),
@@ -242,29 +243,28 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
 
 def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str = "*.png") -> dict:
     """Pixel equality of same-named 8-bit images (e.g. the recipe's grey ensemble images)."""
+    ours = Path(ours_dir)
+    return dict(images=[_compare_image(ours / ref.name, ref) for ref in sorted(Path(reference_dir).glob(pattern))])
+
+
+def _compare_image(mine: Path, ref: Path) -> dict:
+    """Keep decoded arrays and any wide differences local to this pair."""
     import cv2
 
-    rows = []
-    for ref in sorted(Path(reference_dir).glob(pattern)):
-        mine = Path(ours_dir) / ref.name
-        if not mine.is_file():
-            rows.append(dict(image=ref.name, note="missing in ours"))
-            continue
-        a = cv2.imread(str(mine), cv2.IMREAD_UNCHANGED)
-        b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
-        if a is None or b is None or a.shape != b.shape:
-            rows.append(dict(image=ref.name, note="unreadable or shape differs"))
-            continue
-        if a.dtype == b.dtype == np.uint8:
-            # As before, count each channel as a sample, including alpha.
-            s = _map_sums(a, b)
-            rows.append(dict(image=ref.name, frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
-                             pearson_r=_pixel_pearson(s)))
-            continue
-        diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
-        rows.append(dict(image=ref.name, frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
-                         pearson_r=pearson(a, b)))
-    return dict(images=rows)
+    if not mine.is_file():
+        return dict(image=ref.name, note="missing in ours")
+    a = cv2.imread(str(mine), cv2.IMREAD_UNCHANGED)
+    b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
+    if a is None or b is None or a.shape != b.shape:
+        return dict(image=ref.name, note="unreadable or shape differs")
+    if a.dtype == b.dtype == np.uint8:
+        # As before, count each channel as a sample, including alpha.
+        s = _map_sums(a, b)
+        return dict(image=ref.name, frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
+                    pearson_r=_pixel_pearson(s))
+    diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
+    return dict(image=ref.name, frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
+                pearson_r=pearson(a, b))
 
 
 def compare_stats(ours: dict, ref: dict) -> dict:
@@ -459,26 +459,32 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
         r1 = min(h, r0 + rows)
         A = sa.read(rows=(r0, r1), cols=(0, w))                 # (La, rows, w) uint8
         B = sb.read(rows=(r0, r1), cols=(0, w))
-        pa, pb = A > 0, B > 0
-        any_a, any_b = pa.any(0), pb.any(0)
-        for key, x, y in (("any", any_a, any_b), ("all", pa.all(0), pb.all(0))):
+        # Reads are uint8, so nonzero is valid. Reduce over all depths
+        # directly and build only the pair of layer masks being compared.
+        any_a, any_b = A.any(0), B.any(0)
+        for key, x, y in (("any", any_a, any_b), ("all", A.all(0), B.all(0))):
             v = valid[key]
             v["both"] += int((x & y).sum())
             v["only_a"] += int((x & ~y).sum())
             v["only_b"] += int((~x & y).sum())
             v["neither"] += int((~x & ~y).sum())
         both = any_a & any_b                                    # pixels on the mesh in both renders
+        dense = both.all()
         for d in depths:
             ia, ib = index_a[d], index_b[d]
             s = acc[d]
-            ma, mb = pa[ia], pb[ib]
+            ma, mb = A[ia] > 0, B[ib] > 0
             s["agree"] += int((ma == mb).sum())
             s["inter"] += int((ma & mb).sum())
             s["union"] += int((ma | mb).sum())
-            _accumulate_pixels(s, A[ia][both], B[ib][both])
+            if dense:
+                _accumulate_pixels(s, A[ia], B[ib])
+            else:
+                _accumulate_pixels(s, A[ia][both], B[ib][both])
         if keep:
             keep_a[r0:r1] = A[index_a[shift_depth]]
             keep_b[r0:r1] = B[index_b[shift_depth]]
+        del A, B  # Drop both blocks before decoding the next pair.
     total = h * w
     layers = []
     for d in depths:

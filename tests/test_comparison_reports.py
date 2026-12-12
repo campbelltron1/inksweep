@@ -372,3 +372,45 @@ def test_compare_images_preserves_channel_statistics(tmp_path, shape, dtype):
     assert row["frac_equal"] == (a.size - 2) / a.size
     assert row["max_abs_diff"] == np.iinfo(dtype).max
     assert row["pearson_r"] == pytest.approx(-1 / (a.size - 1))
+
+
+def test_compare_images_keeps_diagnostics_in_reference_order(tmp_path):
+    import cv2
+
+    ours, ref = tmp_path / "ours", tmp_path / "ref"
+    ours.mkdir()
+    ref.mkdir()
+    pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    for name in ("d.png", "c.png", "b.png", "a.png"):
+        assert cv2.imwrite(str(ref / name), pixels)
+    assert cv2.imwrite(str(ours / "d.png"), pixels)
+    assert cv2.imwrite(str(ours / "b.png"), pixels[:1])
+    (ours / "a.png").touch()
+
+    rows = compare.compare_images(ours, ref)["images"]
+    assert [r["image"] for r in rows] == ["a.png", "b.png", "c.png", "d.png"]
+    assert rows[0]["note"] == rows[1]["note"] == "unreadable or shape differs"
+    assert rows[2]["note"] == "missing in ours"
+    assert rows[3]["frac_equal"] == 1
+
+
+@pytest.mark.parametrize("rows", [1, 3, 10])
+def test_render_validity_uses_unmatched_layers_and_counts_zero_samples(tmp_path, rows):
+    # Only the outer, unmatched layer of A covers column 0. Column 1
+    # alternates between shared and B-only coverage across row blocks.
+    a = np.zeros((6, 5, 2), np.uint8)
+    a[0, :, 0] = 255
+    a[:, ::2, 1] = 42
+    b = np.full((4, 5, 2), 42, np.uint8)
+    pa, pb = tmp_path / "a.tif", tmp_path / "b.tif"
+    tifffile.imwrite(pa, a, photometric="minisblack")
+    tifffile.imwrite(pb, b, photometric="minisblack")
+
+    report = compare.compare_renders(pa, pb, block_rows=rows)
+    assert report["valid"]["any"]["both"] == 8
+    assert report["valid"]["all"]["both"] == 3
+    assert report["summary"]["voxels"] == 4 * 8
+    for layer in report["layers"]:
+        assert layer["valid_iou"] == 3 / 10
+        assert layer["frac_equal"] == 3 / 8
+        assert layer["mean_abs_diff"] == 5 * 42 / 8
