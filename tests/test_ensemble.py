@@ -79,6 +79,21 @@ def test_ensemble_without_valid_pixels_fails_before_writing(tmp_path):
     assert not out.exists()
 
 
+def test_ct_histogram_uses_center_window_but_validity_uses_all_layers():
+    pixels = np.arange(1, 34, dtype=np.uint8)[:, None, None]
+    vol = np.broadcast_to(pixels, (33, 259, 5)).copy()
+    vol[0, 128:256] = 0  # An empty block, invalidated outside the histogram window.
+    vol[-1, 256:, 0] = 0
+    surface = iox.SurfaceVolume(path=None, name="window", layers=vol, kind="mem")
+
+    valid, stretch, ctx = E._ct_stats(surface, [0])
+    expected = (vol > 0).all(0)
+    np.testing.assert_array_equal(surface.valid_mask(block=128), expected)
+    np.testing.assert_array_equal(valid, expected)
+    np.testing.assert_allclose(stretch, np.percentile(vol[1:-1, expected], [E.P_LO, E.P_HI]))
+    np.testing.assert_array_equal(ctx["ct"][0], vol[16])
+
+
 def test_ct_planes_survive_reused_row_buffer(monkeypatch):
     rng = np.random.default_rng(19)
     vol = rng.integers(0, 65536, (5, 271, 13), dtype=np.uint16)

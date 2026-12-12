@@ -77,7 +77,9 @@ class SurfaceVolume:
         """Pixels with CT data in every layer (``all layers > 0``), the PHerc. 343 recipe's valid rule."""
         valid = np.zeros((self.height, self.width), bool)
         for r0, blk in self.iter_row_blocks(block):
-            valid[r0:r0 + blk.shape[1]] = (blk > 0).all(0)
+            # Blocks are uint8. Reduce directly into the mask without a 3D boolean copy.
+            blk.all(axis=0, out=valid[r0:r0 + blk.shape[1]])
+            del blk  # Release the decoded block before advancing the iterator.
         return valid
 
 

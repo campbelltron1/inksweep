@@ -104,14 +104,17 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
     hist = np.zeros(256, np.int64)
     ct = {d: np.empty(valid.shape, dtype=np.uint8) for d in write_depths}
     for r0, blk in surface.iter_row_blocks(128):
-        g = (blk > 0).all(0)
         r1 = r0 + blk.shape[1]
-        valid[r0:r1] = g
-        sel = blk[lo_l:hi_l + 1]
-        hist += np.bincount(sel[:, g].ravel(), minlength=256)
+        g = valid[r0:r1]
+        blk.all(axis=0, out=g)
+        # bincount widens its input to platform integers. Feed it one
+        # layer at a time instead of all 31 layers of the CT window.
+        dense = g.all()
+        for i in range(lo_l, hi_l + 1):
+            hist += np.bincount(blk[i].ravel() if dense else blk[i][g], minlength=256)
         for d, layer in ct.items():
             layer[r0:r1] = blk[mid + d]
-        del sel, blk  # Release the decoded block before reading the next one.
+        del blk  # Release the decoded block before reading the next one.
     if not valid.any():
         raise ValueError(f"{surface.name}: surface contains no valid pixels")
     ct_lo, ct_hi = pct_hist(hist, np.arange(256, dtype=float), [P_LO, P_HI])
