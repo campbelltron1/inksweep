@@ -243,3 +243,34 @@ def test_distinct_reference_keys_keep_plugin_names_and_order(tmp_path):
     assert report["summary"]["all_passed"]
     assert [row["reader"] for row in report["maps"]] == readers
     assert len({row["reference"] for row in report["maps"]}) == 3
+
+
+@pytest.mark.parametrize("kind", ["fractional", "wrapped", "nonfinite", "colour"])
+def test_reference_must_represent_grey_levels_losslessly(tmp_path, kind):
+    import cv2
+
+    reader = "hecate" if kind == "colour" else "dnative"
+    raw = tmp_path / "ink" / reader / "raw" / "reading"
+    raw.mkdir(parents=True)
+    tifffile.imwrite(raw / "d+00.tif", np.zeros((3, 4), np.float32))
+    ref = tmp_path / compare.reference_name("sample", reader, "reverse", 0)
+    if kind == "colour":
+        image = np.zeros((3, 4, 3), np.uint8)
+        image[..., 2] = 255  # Reading only OpenCV's blue channel gives an exact match.
+        assert cv2.imwrite(str(ref), image)
+    else:
+        value = {"fractional": 0.75, "wrapped": 2**32, "nonfinite": np.nan}[kind]
+        tifffile.imwrite(ref, np.full((3, 4), value))
+    with pytest.raises(ValueError, match="8-bit grey"):
+        compare.compare(tmp_path, tmp_path, "sample", [reader], [0], ["reverse"])
+
+
+def test_equivalent_reference_encodings(tmp_path):
+    import cv2
+
+    grey = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    for dtype in (np.uint8, np.uint16, np.float32):
+        tifffile.imwrite(tmp_path / "ref.tif", grey.astype(dtype))
+        np.testing.assert_array_equal(compare.read_reference(tmp_path / "ref.tif"), grey)
+    assert cv2.imwrite(str(tmp_path / "ref.png"), np.repeat(grey[..., None], 3, axis=2))
+    np.testing.assert_array_equal(compare.read_reference(tmp_path / "ref.png"), grey)

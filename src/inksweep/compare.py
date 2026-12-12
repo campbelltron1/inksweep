@@ -69,8 +69,22 @@ def read_reference(path: Path) -> np.ndarray:
         a = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
         if a is None:
             raise OSError(f"cannot read {path}")
-        return a[..., 0] if a.ndim == 3 else a
-    return iox.read_tif(path)
+        if a.ndim == 3:
+            # A grey PNG may have replicated BGR channels. Ignore alpha as before.
+            if not np.array_equal(a[..., 0], a[..., 1]) or not np.array_equal(a[..., 0], a[..., 2]):
+                raise ValueError(f"{path}: expected an 8-bit grey map, got different colour channels")
+            a = a[..., 0]
+    else:
+        a = iox.read_tif(path)
+    if a.dtype != np.uint8:
+        # Accept other containers only when conversion neither truncates nor wraps levels.
+        if a.dtype.kind in "buif":
+            with np.errstate(invalid="ignore"):
+                levels = a.astype(np.uint8)
+            if np.array_equal(a, levels):
+                return levels
+        raise ValueError(f"{path}: expected 8-bit grey levels, got incompatible {a.dtype} values")
+    return a
 
 
 @dataclass
