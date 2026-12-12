@@ -149,7 +149,11 @@ def _accumulate_pixels(s: dict, x: np.ndarray, y: np.ndarray) -> None:
     s["within1"] += int((diff <= 1).sum())
 
 
-def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray]) -> dict:
+def _pixel_pearson(s: dict) -> float:
+    return pearson_from_sums(s["n"], s["sa"], s["sb"], s["saa"], s["sbb"], s["sab"], s["equal"])
+
+
+def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray] = None) -> dict:
     # Iterate the views together, including zeros. Even a strided map or dense
     # integer mask only needs temporary arrays for one block at a time.
     s = dict.fromkeys(_PIXEL_KEYS, 0)
@@ -178,7 +182,7 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
         s = _map_sums(ours, ref, mask)
         n = s["n"]
         if n:
-            res = dict(pearson_r=pearson_from_sums(n, s["sa"], s["sb"], s["saa"], s["sbb"], s["sab"], s["equal"]),
+            res = dict(pearson_r=_pixel_pearson(s),
                        max_abs_diff=s["max"] / 255.0, mean_abs_diff=s["sum_abs"] / n / 255.0,
                        frac_equal=s["equal"] / n, frac_off_by_more_than_one=(n - s["within1"]) / n)
     else:
@@ -250,6 +254,12 @@ def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str
         b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
         if a is None or b is None or a.shape != b.shape:
             rows.append(dict(image=ref.name, note="unreadable or shape differs"))
+            continue
+        if a.dtype == b.dtype == np.uint8:
+            # As before, count each channel as a sample, including alpha.
+            s = _map_sums(a, b)
+            rows.append(dict(image=ref.name, frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
+                             pearson_r=_pixel_pearson(s)))
             continue
         diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
         rows.append(dict(image=ref.name, frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
@@ -476,7 +486,7 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
         n = s["n"]
         layers.append(dict(
             depth=d, layer_a=index_a[d], layer_b=index_b[d], n_px=n,
-            pearson_r=pearson_from_sums(n, s["sa"], s["sb"], s["saa"], s["sbb"], s["sab"], s["equal"]),
+            pearson_r=_pixel_pearson(s),
             max_abs_diff=s["max"] if n else None, mean_abs_diff=s["sum_abs"] / n if n else None,
             frac_equal=s["equal"] / n if n else None, frac_within_1=s["within1"] / n if n else None,
             valid_agreement=s["agree"] / total if total else None,

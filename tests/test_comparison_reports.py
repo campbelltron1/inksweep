@@ -351,3 +351,24 @@ def test_quantise_preserves_half_levels_and_read_only_views(storage):
     broken[-1, -1] = np.inf
     with pytest.raises(ValueError, match="non-finite"):
         compare.quantise(broken, storage)
+
+
+@pytest.mark.parametrize("shape,dtype", [((257, 513), np.uint8), ((257, 513, 4), np.uint8), ((5, 7), np.uint16)])
+def test_compare_images_preserves_channel_statistics(tmp_path, shape, dtype):
+    import cv2
+
+    ours = tmp_path / "ours"
+    ref = tmp_path / "ref"
+    ours.mkdir()
+    ref.mkdir()
+    a = np.zeros(shape, dtype=dtype)
+    b = a.copy()
+    a.flat[0] = b.flat[-1] = np.iinfo(dtype).max
+    assert cv2.imwrite(str(ours / "map.png"), a)
+    assert cv2.imwrite(str(ref / "map.png"), b)
+
+    row, = compare.compare_images(ours, ref)["images"]
+    assert row["image"] == "map.png"
+    assert row["frac_equal"] == (a.size - 2) / a.size
+    assert row["max_abs_diff"] == np.iinfo(dtype).max
+    assert row["pearson_r"] == pytest.approx(-1 / (a.size - 1))
