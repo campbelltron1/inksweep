@@ -66,6 +66,16 @@ def test_map_records_carry_peaks(tmp_path):
     assert rec.gpu_peak_allocated_mb is None and rec.gpu_peak_reserved_mb is None      # not measured off CUDA
 
 
+def test_per_reader_summary_rounds_only_the_total():
+    recs = [dict(reader="a", tiles=2, seconds=s) for s in (0.004, 0.004, 0.038, 0.005)]
+    recs.insert(1, dict(reader="b", tiles=1, seconds=0.006))
+    recs.append(dict(reader="a", tiles=0, seconds=1.0, skipped="window outside the stack"))
+    summary = summarise_records(recs)
+    assert summary == summarise_records(recs[::-1])
+    assert summary["a"]["seconds"] == 0.05
+    assert summary["b"]["seconds"] == 0.01
+
+
 def test_per_reader_summary_takes_the_largest_peak():
     recs = [dict(reader="a", tiles=10, seconds=1.0, gpu_peak_allocated_mb=100.0, gpu_peak_reserved_mb=200.0),
             dict(reader="a", tiles=5, seconds=0.5, gpu_peak_allocated_mb=150.0, gpu_peak_reserved_mb=180.0),

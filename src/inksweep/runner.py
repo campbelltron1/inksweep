@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import platform
 import sys
@@ -114,14 +115,16 @@ def summarise_records(records: Sequence[dict]) -> dict:
     for r in records:
         if r.get("skipped"):
             continue
-        d = per_reader.setdefault(r["reader"], dict(maps=0, tiles=0, seconds=0.0, **{k: None for k in PEAK_KEYS}))
+        d = per_reader.setdefault(r["reader"], dict(maps=0, tiles=0, seconds=[], **{k: None for k in PEAK_KEYS}))
         d["maps"] += 1
         d["tiles"] += r["tiles"]
-        d["seconds"] = round(d["seconds"] + r["seconds"], 2)
+        d["seconds"].append(r["seconds"])
         for k in PEAK_KEYS:
             v = r.get(k)
             if v is not None:
                 d[k] = v if d[k] is None else max(d[k], v)
+    for d in per_reader.values():
+        d["seconds"] = round(math.fsum(d["seconds"]), 2)
     return per_reader
 
 
