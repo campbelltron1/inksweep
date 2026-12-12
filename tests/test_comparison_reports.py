@@ -61,3 +61,21 @@ def test_render_differences_are_signed_and_products_have_wide_sums(tmp_path, row
     assert layer["max_abs_diff"] == 255
     assert layer["mean_abs_diff"] == 127.5
     assert layer["frac_equal"] == 0.5
+
+
+@pytest.mark.parametrize("a, b, expected", [(0, 255, 0), (42, 43, 0), (42, 42, 1)])
+def test_constant_map_comparison(a, b, expected):
+    ours = np.full((4, 5), a, dtype=np.uint8)
+    ref = np.full_like(ours, b)
+    # Fast mode relies on correlation alone. Exact mode allows a one-level difference.
+    for r_min, limit in [(0.999, 1.0), (0.9999, 1 / 255)]:
+        row = compare.compare_map(ours, ref, r_min, limit)
+        assert row["pearson_r"] == expected
+        assert row["passed"] == (a == b)
+
+
+def test_empty_mask_has_no_comparable_pixels():
+    a = np.arange(6, dtype=np.uint8).reshape(2, 3)
+    row = compare.compare_map(a, a, 0.999, 1.0, mask=np.zeros_like(a, dtype=bool))
+    assert not row["passed"]
+    assert math.isnan(row["pearson_r"]) and math.isnan(row["max_abs_diff"])

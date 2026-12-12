@@ -77,12 +77,15 @@ class MapComparison:
 
 
 def pearson(a: np.ndarray, b: np.ndarray) -> float:
-    a = a.astype(np.float64).ravel()
-    b = b.astype(np.float64).ravel()
-    a -= a.mean()
-    b -= b.mean()
-    den = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
-    return float((a * b).sum() / den) if den > 0 else (1.0 if np.array_equal(a, b) else 0.0)
+    if a.size == 0:
+        return float("nan")
+    x = a.astype(np.float64).ravel()
+    y = b.astype(np.float64).ravel()
+    x -= x.mean()
+    y -= y.mean()
+    den = math.sqrt(float((x * x).sum()) * float((y * y).sum()))
+    # Centering erases the levels of constant maps. Compare the original pixels.
+    return float((x * y).sum() / den) if den > 0 else (1.0 if np.array_equal(a, b) else 0.0)
 
 
 def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float,
@@ -94,11 +97,13 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
     r = ref.astype(np.int32)
     if mask is not None:
         o, r = o[mask], r[mask]
+    if not o.size:
+        return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
+                    frac_off_by_more_than_one=1.0, passed=False, note="no pixels to compare")
     diff = np.abs(o - r)
-    res = dict(pearson_r=pearson(o, r), max_abs_diff=float(diff.max()) / 255.0 if diff.size else 0.0,
-               mean_abs_diff=float(diff.mean()) / 255.0 if diff.size else 0.0,
-               frac_equal=float((diff == 0).mean()) if diff.size else 1.0,
-               frac_off_by_more_than_one=float((diff > 1).mean()) if diff.size else 0.0)
+    res = dict(pearson_r=pearson(o, r), max_abs_diff=float(diff.max()) / 255.0,
+               mean_abs_diff=float(diff.mean()) / 255.0, frac_equal=float((diff == 0).mean()),
+               frac_off_by_more_than_one=float((diff > 1).mean()))
     res["passed"] = bool(res["pearson_r"] >= r_min and res["max_abs_diff"] <= max_diff + 1e-12)
     return res
 
