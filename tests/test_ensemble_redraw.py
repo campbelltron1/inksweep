@@ -137,3 +137,21 @@ def test_check_probability_before_float32_conversion(tmp_path, redraw, bad):
     with pytest.raises(ValueError, match="finite probabilities"):
         redraw()
     assert not (tmp_path / "ink" / "valid.tif").exists()
+
+
+@pytest.mark.parametrize("margin", [False, True])
+def test_read_only_reader_map(tmp_path, monkeypatch, margin):
+    path = tmp_path / "map.tif"
+    pixels = np.full((260, 11), 0.5, np.float32)
+    valid = np.ones(pixels.shape, bool)
+    if margin:
+        valid[128, 0] = valid[-1, -1] = False
+        pixels[~valid] = np.nan
+    tifffile.imwrite(path, pixels)
+    decoded = tifffile.memmap(path, mode="r")
+    monkeypatch.setattr(iox, "read_tif", lambda p: decoded)
+
+    result = ens._reader_map(path, valid)
+    np.testing.assert_array_equal(result, np.where(valid, pixels, 0))
+    np.testing.assert_array_equal(decoded, pixels)
+    assert np.shares_memory(result, decoded) == (not margin)

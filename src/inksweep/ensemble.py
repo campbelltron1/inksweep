@@ -127,6 +127,10 @@ def _reader_map(path: Path, valid: np.ndarray) -> np.ndarray:
     # Clear margins in the decoded array before any arithmetic. Bound the temporary mask by rows.
     for row in range(0, len(m), 128):
         rows = slice(row, row + 128)
+        if valid[rows].all():
+            continue
+        if not m.flags.writeable:
+            m = m.copy()  # Only read-only maps with margins need a writable copy.
         m[rows][~valid[rows]] = 0
     # Both comparisons must succeed, so NaNs also fail the range check.
     if m.dtype.kind not in "buif" or not (m.min(initial=0) >= 0 and m.max(initial=1) <= 1):
