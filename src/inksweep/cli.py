@@ -368,9 +368,15 @@ def cmd_readers(a: argparse.Namespace) -> int:
 
 
 def cmd_depth_mean(a: argparse.Namespace) -> int:
-    from .ensemble import depth_mean
+    from .ensemble import DepthMeanInputError, depth_mean
 
-    name = depth_mean(a.out, a.model, [int(v) for v in a.offsets.split(",")], parse_depths(a.depths), a.name)
+    try:
+        name = depth_mean(a.out, a.model, [int(v) for v in a.offsets.split(",")], parse_depths(a.depths), a.name)
+    except DepthMeanInputError as exc:
+        print(f"inksweep depth-mean: {exc}", file=sys.stderr)
+        for note in getattr(exc, "__notes__", ()):
+            print(note, file=sys.stderr)
+        return 1
     print(name)
     return 0
 
