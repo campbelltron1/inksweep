@@ -20,6 +20,7 @@ import json
 import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional, Sequence
 
 import numpy as np
@@ -204,15 +205,30 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
                 maps.append((raw, target, storage))
 
     dest.mkdir(parents=True, exist_ok=True)
-    for raw, target, storage in maps:
-        q = quantise(iox.read_tif(raw), storage)
-        if target.suffix == ".png":
-            with iox.atomic_path(target) as tmp:
+    if not maps:
+        return 0
+
+    # Finish every read and encode before replacing any existing reference.
+    # Stage on the destination filesystem and hold only one map in memory.
+    with TemporaryDirectory(dir=dest) as folder:
+        staged = []
+        for i, (raw, target, storage) in enumerate(maps):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_dir() and not target.is_symlink():
+                raise IsADirectoryError(target)
+            q = quantise(iox.read_tif(raw), storage)
+            tmp = Path(folder) / f"{i}{target.suffix}"
+            if target.suffix == ".png":
                 if not cv2.imwrite(str(tmp), q):
                     raise OSError(target)
-        else:
-            iox.write_tif(target, q, compression="lzw")
-        del q  # Release the encoded map before reading the next float TIFF.
+            else:
+                iox.write_tif(tmp, q, compression="lzw")
+            del q
+            staged.append((tmp, target))
+
+        # Each rename is atomic, but the set of renames is not.
+        for tmp, target in staged:
+            tmp.replace(target)
     return len(maps)
 
 

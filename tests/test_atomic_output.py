@@ -98,3 +98,59 @@ def test_export_reference_png_replaces_the_file_only_on_success(tmp_path, monkey
     assert list(dest.iterdir()) == [png]
     ok, expected = cv2.imencode(".png", np.arange(256, dtype=np.uint8).reshape(16, 16))
     assert ok and png.read_bytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("reader", ["dnative", "hecate"])
+@pytest.mark.parametrize("failure", ["quantise", "encode", "directory"])
+def test_export_reference_stages_all_maps_before_replacing_any(tmp_path, monkeypatch, reader, failure):
+    import cv2
+    import tifffile
+    from inksweep import compare
+
+    dest = tmp_path / "refs"
+    args = (tmp_path, dest, "seg", [reader], [0, 1])
+    raw = tmp_path / "ink" / reader / "raw"
+    for side in ("reading", "blind"):
+        io.write_tif(raw / side / "d+00.tif", np.ones((4, 5), np.float32))
+    # Only the reverse reference exists from an earlier export. Both +1 inputs are missing.
+    assert compare.export_reference(*args, orientations=["reverse"]) == 1
+    (previous,) = dest.iterdir()
+    previous.write_bytes(b"previous")
+
+    def fail_second(path, image, **kwargs):
+        if image[0, 0] == 0:
+            Path(path).write_bytes(b"partial")
+            if reader == "hecate":
+                return False
+            raise OSError("encoder failed")
+        return encode(path, image, **kwargs)
+
+    def fail_quantise(image, storage):
+        if image[0, 0] == 0:
+            raise ValueError("quantisation failed")
+        return quantise(image, storage)
+
+    io.write_tif(raw / "blind/d+00.tif", np.zeros((4, 5), np.float32))
+    second = dest / compare.reference_name("seg", reader, "forward", 0)
+    if failure == "directory":
+        second.mkdir()
+    with monkeypatch.context() as patch:
+        if failure == "quantise":
+            quantise = compare.quantise
+            patch.setattr(compare, "quantise", fail_quantise)
+        elif failure == "encode":
+            codec = cv2 if reader == "hecate" else tifffile
+            encode = codec.imwrite
+            patch.setattr(codec, "imwrite", fail_second)
+        with pytest.raises(ValueError if failure == "quantise" else OSError):
+            compare.export_reference(*args)
+    if failure == "directory":
+        second.rmdir()
+    assert list(dest.iterdir()) == [previous]
+    assert previous.read_bytes() == b"previous"
+
+    assert compare.export_reference(*args) == 2
+    assert len(list(dest.iterdir())) == 2
+    for orientation, expected in (("reverse", 255), ("forward", 0)):
+        path = dest / compare.reference_name("seg", reader, orientation, 0)
+        np.testing.assert_array_equal(compare.read_reference(path), np.full((4, 5), expected, np.uint8))
