@@ -207,3 +207,39 @@ def test_invalid_reference_sides_fail_at_parse_time(command, option, value):
     with pytest.raises(SystemExit) as ex:
         cli.build_parser().parse_args([command, "run", "ref", "--name", "sample", option, value])
     assert ex.value.code == 2
+
+
+@pytest.mark.parametrize("readers", [
+    ["dnative", "dnative"], ["ink9_s42", "hybrid_3d2d-seed42"], ["hybrid_3d2d-seed43", "ink9_s43"],
+])
+@pytest.mark.parametrize("command", ["compare", "export-reference"])
+def test_reference_reader_collisions_fail_before_writes(tmp_path, readers, command):
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    target = ref / compare.reference_name("sample", readers[0], "reverse", 0)
+    tifffile.imwrite(target, np.ones((3, 4), np.uint8))
+    original = target.read_bytes()
+    for reader in readers:
+        raw = tmp_path / "ink" / reader / "raw" / "reading"
+        raw.mkdir(parents=True, exist_ok=True)
+        tifffile.imwrite(raw / "d+00.tif", np.zeros((3, 4), np.float32))
+    with pytest.raises(ValueError, match="reference key"):
+        cli.main([command, str(tmp_path), str(ref), "--name", "sample", "--readers", ",".join(readers),
+                  "--depths", "0", "--orientations", "reading"])
+    assert target.read_bytes() == original
+    assert not (tmp_path / "compare.json").exists()
+    assert not (tmp_path / "compare.md").exists()
+
+
+def test_distinct_reference_keys_keep_plugin_names_and_order(tmp_path):
+    readers = ["studio-v2", "ink9_s43", "hybrid_3d2d-seed42"]
+    for i, reader in enumerate(readers):
+        raw = tmp_path / "ink" / reader / "raw" / "reading"
+        raw.mkdir(parents=True)
+        tifffile.imwrite(raw / "d+00.tif", np.full((3, 4), i / 2, np.float32))
+    args = (tmp_path, tmp_path / "ref", "sample", readers, [0], ["reverse"])
+    assert compare.export_reference(*args) == 3
+    report = compare.compare(*args)
+    assert report["summary"]["all_passed"]
+    assert [row["reader"] for row in report["maps"]] == readers
+    assert len({row["reference"] for row in report["maps"]}) == 3

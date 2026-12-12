@@ -32,6 +32,16 @@ REFERENCE_KEYS = {"dnative": "dnative", "ink9_s42": "hybrid_3d2d-seed42", "ink9_
                   "hecate": "hecate", "readerv2": "readerv2", "readerv3": "readerv3", "d9v4c": "d9v4c"}
 
 
+def _validate_reference_readers(readers: Sequence[str]) -> None:
+    """A plugin can use a recipe key directly, so distinct reader names may target the same files."""
+    seen: dict[str, str] = {}
+    for reader in readers:
+        key = REFERENCE_KEYS.get(reader, reader)
+        if key in seen:
+            raise ValueError(f"readers {seen[key]!r} and {reader!r} share reference key {key!r}")
+        seen[key] = reader
+
+
 def reference_name(name: str, reader: str, orientation: str, d: int, n_layers: int = 66) -> str:
     rev = "_reverse" if orientation == "reverse" else ""
     key = REFERENCE_KEYS.get(reader, reader)
@@ -117,6 +127,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             r_min: float = 0.9999, max_diff: float = 1 / 255, n_layers: int = 66,
             storages: Optional[dict] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
+    _validate_reference_readers(readers)
     out, ref_dir = Path(out_dir), Path(reference_dir)
     storages = storages or {}
     rows: list[MapComparison] = []
@@ -197,6 +208,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     """Write inksweep raw maps as the recipe's files (names and 8-bit encodings). Returns the number written."""
     import cv2
 
+    _validate_reference_readers(readers)
     out, dest = Path(out_dir), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     storages = storages or {}
