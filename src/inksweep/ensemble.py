@@ -120,6 +120,14 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     out = Path(out_dir)
     flip = parse_flip(cfg.orientation)
     h, w = surface.height, surface.width
+    if cfg.area is not None:
+        if len(cfg.area) != 4:
+            raise ValueError(f"{out}: preview area {cfg.area} needs four coordinates for a {w}×{h} surface")
+        x0, y0, x1, y1 = cfg.area
+        left, right, _ = slice(x0, x1).indices(w)
+        top, bottom, _ = slice(y0, y1).indices(h)
+        if left >= right or top >= bottom:
+            raise ValueError(f"{out}: preview area {cfg.area} is empty on a {w}×{h} surface")
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
     sub = np.zeros_like(valid)
     sub[SUB // 2::SUB, SUB // 2::SUB] = True
@@ -302,4 +310,22 @@ def ensemble_bins(ink_json: dict) -> dict[str, str]:
 
 def load_ink_json(out_dir: str | Path) -> dict:
     p = Path(out_dir) / "ink.json"
-    return json.loads(p.read_text()) if p.is_file() else {}
+    if not p.is_file():
+        return {}
+    try:
+        manifest = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise RuntimeError(f"{p}: invalid ensemble manifest: {exc}") from exc
+
+    def require_object(value: object, field: str) -> None:
+        if not isinstance(value, dict):
+            location = f"{field}: " if field else ""
+            raise RuntimeError(f"{p}: invalid ensemble manifest: {location}expected a JSON object")
+
+    require_object(manifest, "")
+    for field in ("readers", "settings", "ensemble_settings"):
+        require_object(manifest.get(field, {}), field)
+    for name, reader in manifest.get("readers", {}).items():
+        require_object(reader, f"readers.{name}")
+        require_object(reader.get("spec", {}), f"readers.{name}.spec")
+    return manifest

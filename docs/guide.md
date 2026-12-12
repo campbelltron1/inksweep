@@ -89,7 +89,9 @@ status is 1 when a check failed; `--json` prints the checks for a bug report.
    bar, at each `--write-depths` depth), `ink/ensemble.tif`, each reader's maps `ink/<reader>/d±NN.tif` (and `blind/`,
    the other orientation, as a control), `ink.json` (everything the run did).
    `inksweep ensemble results --surface sv --write-depths=-2..3` redraws the images at other depths without running
-   the models again.
+   the models again. It uses the saved display orientation and grey-image setting from `ink.json`.
+   Override them with `--display-orientation` and `--grey` or `--no-grey`. Without saved settings,
+   the defaults are reading orientation and grey images enabled.
 7. **Other readers:** `--readers readerv3,d9v4c,dnative,hecate,v8in,ink9_s43_50-75k` (the `best9um` list);
    `inksweep readers` lists them all, and your own model fits in as a [plugin](readers.md#writing-a-reader-plugin).
 8. **A render you already have** (a VC3D zarr, a folder of `00.tif`, `01.tif`, …, or a multi-page TIFF) works as

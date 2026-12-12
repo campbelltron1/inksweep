@@ -1,11 +1,16 @@
 """The ensemble statistics and images against a transcription of the PHerc. 343 ensemble_maps.py arithmetic."""
+import json
 import math
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+import cv2
 import numpy as np
 import pytest
 
 from inksweep import ensemble as E
 from inksweep import io as iox
+from inksweep.cli import main
 from inksweep.tiling import depth_tag
 
 
@@ -102,8 +107,6 @@ def test_ensemble_matches_transcription(tmp_path):
     e = acc / len(models)
     b = (np.clip((e - ens[0]) / max(ens[1] - ens[0], 1e-9), 0, 1) * 255).astype(np.uint8)
     b[~valid] = 0
-    import cv2
-
     img = cv2.imread(str(out / "ink" / "grey" / "syn__ensemble__d+01.png"), cv2.IMREAD_UNCHANGED)
     assert np.array_equal(img, b[::-1, ::-1])
     # stored z-mean and the stretched contract ensemble
@@ -126,8 +129,6 @@ def test_blind_side_uses_reading_statistics(tmp_path):
     valid = (vol > 0).all(0)
     b = (np.clip((maps[("vA", "blind", 0)] - s["p1"]) / max(s["p99_5"] - s["p1"], 1e-9), 0, 1) * 255).astype(np.uint8)
     b[~valid] = 0
-    import cv2
-
     img = cv2.imread(str(out / "ink" / "grey" / "syn__vA_blind__d+00.png"), cv2.IMREAD_UNCHANGED)
     assert np.array_equal(img, b[::-1, ::-1])
 
@@ -146,3 +147,179 @@ def test_orientation_flags():
     assert np.array_equal(E.orient(a, E.parse_flip("reading")), a[::-1, ::-1])
     assert np.array_equal(E.orient(a, E.parse_flip("raw")), a)
     assert np.array_equal(E.orient(a, E.parse_flip("lr")), a[:, ::-1])
+
+
+@pytest.mark.parametrize(
+    ("invalid", "field"),
+    [
+        (b'{"readers":', None),
+        (b"null", None),
+        (b"[]", None),
+        (b"\xff", None),
+        (b'{"ensemble_settings": ["hecate"]}', "ensemble_settings"),
+        (b'{"ensemble_settings": null}', "ensemble_settings"),
+        (b'{"readers": ["hecate"]}', "readers"),
+        (b'{"settings": [], "readers": {"hecate": {}}}', "settings"),
+        (b'{"readers": {"hecate": false}}', "readers.hecate"),
+        (b'{"readers": {"hecate": {"spec": null}}}', "readers.hecate.spec"),
+    ],
+)
+def test_ensemble_cli_reports_invalid_ink_manifest(tmp_path, monkeypatch, invalid, field):
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(8), ["hecate", "reader"], [0])
+    manifest = out / "ink.json"
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=9.0)
+    monkeypatch.setattr(iox, "open_surface", lambda *args, **kwargs: surface)
+    argv = ["ensemble", str(out), "--surface", "unused", "--ensemble-models", "hecate,reader", "--no-grey"]
+
+    assert main(argv) == 0  # explicit models still work without a manifest
+    stats = out / "ink" / "stats.json"
+    ensemble = out / "ink" / "ensemble.tif"
+    before = (stats.read_bytes(), ensemble.read_bytes())
+
+    manifest.write_bytes(invalid)
+    with pytest.raises(RuntimeError, match="invalid ensemble manifest") as error:
+        main(argv)
+    assert str(manifest) in str(error.value)
+    if field is not None:
+        assert f"{field}: expected a JSON object" in str(error.value)
+    assert manifest.read_bytes() == invalid
+    assert (stats.read_bytes(), ensemble.read_bytes()) == before
+
+    manifest.write_bytes(
+        b'{"readers": {"hecate": {"spec": {}}}, "settings": {}, "ensemble_settings": {"stat_depths": [0]}}'
+    )
+    assert main(argv) == 0
+    assert (stats.read_bytes(), ensemble.read_bytes()) == before
+
+
+@pytest.mark.parametrize(("field", "value", "override", "expected"), [
+    *(("models", bad, "--ensemble-models=hB", ["hB"])
+      for bad in ("hecate", None, {"hecate": 1}, [7], [" "], ["hecate,hB"])),
+    *(("area", bad, "--area=1,2,3,4", (1, 2, 3, 4))
+      for bad in ("1234", dict.fromkeys("1234"), [], [1, 2, 3], ["1", 2, 3, 4], [True, 2, 3, 4], [1.5, 2, 3, 4], 0)),
+    *((field, bad, flag, [-3, -2, -1])
+      for field, flag in (("stat_depths", "--stat-depths=-3..-1"), ("write_depths", "--write-depths=-3..-1"))
+      for bad in ("12", {"1": 0}, [True], ["1"], [1.5], 0, None)),
+    *(("display_depth", bad, "--display-depth=0", 0) for bad in ("1", True, 1.5, None)),
+    ("orientation", "sideways", "--display-orientation=raw", "raw"),
+    ("orientation", [], "--display-orientation=raw", "raw"),
+    ("grey", "false", "--no-grey", False),
+    ("grey", 0, "--grey", True),
+])
+def test_saved_setting_fails_before_open_unless_overridden(tmp_path, monkeypatch, field, value, override, expected):
+    manifest = tmp_path / "ink.json"
+    saved = {"readers": {"hecate": {}, "hB": {}}, "ensemble_settings": {field: value}}
+    original = json.dumps(saved)
+    manifest.write_text(original)
+    opened = Mock(return_value=SimpleNamespace(voxel_size_um=9.0))
+    compute = Mock(return_value={})
+    monkeypatch.setattr(iox, "open_surface", opened)
+    monkeypatch.setattr(E, "compute", compute)
+    argv = ["ensemble", str(tmp_path), "--surface", "unused"]
+
+    with pytest.raises(RuntimeError, match=rf"ensemble_settings\.{field}") as error:
+        main(argv)
+    assert str(manifest) in str(error.value)
+    opened.assert_not_called()
+    compute.assert_not_called()
+    assert main([*argv, override]) == 0
+    assert getattr(compute.call_args.args[2], field) == expected
+    assert manifest.read_text() == original
+
+
+def test_saved_settings_preserve_reader_order_and_depth_semantics(tmp_path, monkeypatch):
+    manifest = tmp_path / "ink.json"
+    monkeypatch.setattr(iox, "open_surface", Mock(return_value=SimpleNamespace(voxel_size_um=9.0)))
+    compute = Mock(return_value={})
+    monkeypatch.setattr(E, "compute", compute)
+
+    def redraw(**settings):
+        manifest.write_text(json.dumps({"readers": {"hecate": {}, "hB": {}}, "ensemble_settings": settings}))
+        assert main(["ensemble", str(tmp_path), "--surface", "unused"]) == 0
+        return compute.call_args.args[2]
+
+    cfg = redraw(models=["hB", "hecate"], stat_depths=[2, -1, 2], write_depths=[-1, 0], display_depth=-1,
+                 area=[-20, 0, 80, 45])
+    assert cfg.models == ["hB", "hecate"]
+    assert (cfg.stat_depths, cfg.write_depths, cfg.display_depth) == ([-1, 2], [-1, 0], -1)
+    assert cfg.area == (-20, 0, 80, 45)
+    cfg = redraw(models=[], stat_depths=[], write_depths=[], area=None)
+    assert cfg.models == ["hecate", "hB"]
+    assert (cfg.stat_depths, cfg.write_depths, cfg.display_depth, cfg.area) == ([0], [0], 0, None)
+
+
+def test_ensemble_cli_replays_image_settings(tmp_path, monkeypatch):
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(3), ["hecate", "hB"], [0])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=8.64)
+    monkeypatch.setattr(iox, "open_surface", lambda *args, **kwargs: surface)
+    manifest = out / "ink.json"
+    manifest.write_text(json.dumps({
+        "readers": {"hecate": {}, "hB": {}},
+        "ensemble_settings": {"orientation": "raw", "grey": False},
+    }))
+    original = manifest.read_bytes()
+    argv = ["ensemble", str(out), "--surface", "unused"]
+    stats = out / "ink" / "stats.json"
+    grey = out / "ink" / "grey" / "syn__ensemble__d+00.png"
+
+    assert main(argv) == 0
+    assert json.loads(stats.read_text())["orientation"] == "raw"
+    assert not grey.exists()
+    stored = (out / "ink" / "ensemble.tif").read_bytes()
+
+    assert main([*argv, "--grey"]) == 0
+    raw = cv2.imread(str(grey), cv2.IMREAD_UNCHANGED)
+    assert raw is not None
+
+    assert main([*argv, "--grey", "--display-orientation", "reading"]) == 0
+    reading = cv2.imread(str(grey), cv2.IMREAD_UNCHANGED)
+    assert not np.array_equal(raw, reading)
+    assert np.array_equal(raw[::-1, ::-1], reading)
+    assert (out / "ink" / "ensemble.tif").read_bytes() == stored
+    assert manifest.read_bytes() == original
+
+    manifest.write_text(json.dumps({"readers": {"hecate": {}, "hB": {}}}))
+    prior_grey = grey.read_bytes()
+    assert main([*argv, "--no-grey", "--display-orientation", "raw"]) == 0
+    assert grey.read_bytes() == prior_grey
+    assert main(argv) == 0
+    assert json.loads(stats.read_text())["orientation"] == "reading"
+    assert grey.read_bytes() == prior_grey
+
+
+@pytest.mark.parametrize(("area", "explicit"), [
+    ((4, 3, 4, 12), False),
+    ((4, 12, 18, 3), False),
+    ((80, 3, 90, 12), False),
+    ((-100, 3, -90, 12), True),
+    ((4, 3, 4, 12), True),
+    ((4, 3, 18), True),
+])
+def test_ensemble_cli_rejects_empty_crop_before_publication(tmp_path, monkeypatch, area, explicit):
+    vol, out, _ = write_case(tmp_path, np.random.default_rng(8), ["hecate", "hB"], [0])
+    surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem", voxel_size_um=8.64)
+    monkeypatch.setattr(iox, "open_surface", lambda *args, **kwargs: surface)
+    manifest = out / "ink.json"
+    saved = {"readers": {"hecate": {}, "hB": {}}, "ensemble_settings": {"area": area}}
+    manifest.write_text(json.dumps(saved))
+    argv = ["ensemble", str(out), "--surface", "unused"]
+    invalid = [*argv, "--area=" + ",".join(map(str, area))] if explicit else argv
+
+    def files():
+        return {path: path.read_bytes() for path in out.rglob("*") if path.is_file()}
+
+    before = files()
+    with pytest.raises(ValueError, match=r"preview area.*80.*64"):
+        main(invalid)
+    assert files() == before
+
+    # Existing slice semantics permit negative starts and clip overlarge stops.
+    valid = [*argv, "--area=-16,10,100,20"]
+    assert main(valid) == 0
+    preview = out / "ink" / f"preview_{depth_tag(0)}.png"
+    assert cv2.imread(str(preview)).shape[1] == 16
+
+    before = files()
+    with pytest.raises(ValueError, match=r"preview area.*80.*64"):
+        main(invalid)
+    assert files() == before

@@ -17,7 +17,7 @@ from typing import Optional, Sequence
 from . import __version__
 
 
-def parse_depths(spec: str | Sequence[str]) -> list[int]:
+def parse_depths(spec: str | Sequence[str] | Sequence[int]) -> list[int]:
     """:func:`inksweep.tiling.parse_depths`, imported on first use (``inksweep.tiling`` imports torch)."""
     from .tiling import parse_depths as parse
 
@@ -102,6 +102,9 @@ def add_run_args(p: argparse.ArgumentParser) -> None:
     add_ensemble_args(p, with_surface=False)
 
 
+DISPLAY_ORIENTATIONS = ("reading", "raw", "ud", "lr")
+
+
 def add_ensemble_args(p: argparse.ArgumentParser, with_surface: bool = True) -> None:
     if with_surface:
         p.add_argument("--surface", required=True)
@@ -110,9 +113,10 @@ def add_ensemble_args(p: argparse.ArgumentParser, with_surface: bool = True) -> 
     p.add_argument("--stat-depths", default=None)
     p.add_argument("--write-depths", default=None)
     p.add_argument("--display-depth", type=int, default=None)
-    p.add_argument("--display-orientation", default="reading", choices=("reading", "raw", "ud", "lr"))
+    p.add_argument("--display-orientation", choices=DISPLAY_ORIENTATIONS)
     p.add_argument("--area", help="preview area x0,y0,x1,y1 (raw render pixels, exclusive)")
-    p.add_argument("--no-grey", action="store_true", help="skip the recipe-style grey images")
+    p.add_argument("--grey", action=argparse.BooleanOptionalAction,
+                   help="write recipe-style grey images (use --no-grey to skip them)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -124,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     e = sub.add_parser("ensemble", help="(re)compute the ensemble and images from existing maps")
     e.add_argument("out")
     e.add_argument("--name")
+    e.set_defaults(depths=None)
     add_ensemble_args(e)
     dm = sub.add_parser("depth-mean", help="derived maps: mean of a model over depth offsets (e.g. Hecate +-1)")
     dm.add_argument("out")
@@ -215,13 +220,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _ensemble_cfg(a: argparse.Namespace, readers: Sequence[str], defaults: dict) -> dict:
-    models = _csv(a.ensemble_models) or list(readers)
+    models = _csv(a.ensemble_models) or defaults.get("models") or list(readers)
+    area = defaults.get("area")
+    if a.area is not None:
+        area = [int(v) for v in a.area.split(",")] if a.area else None
     return dict(models=models,
                 stat_depths=parse_depths(a.stat_depths or defaults.get("stat_depths") or a.depths or "0"),
                 write_depths=parse_depths(a.write_depths or defaults.get("write_depths") or "0"),
                 display_depth=a.display_depth if a.display_depth is not None else defaults.get("display_depth", 0),
-                orientation=a.display_orientation,
-                area=tuple(int(v) for v in a.area.split(",")) if a.area else None, grey=not a.no_grey)
+                orientation=a.display_orientation or defaults.get("orientation", "reading"),
+                area=tuple(area) if area is not None else None,
+                grey=a.grey if a.grey is not None else defaults.get("grey", True))
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -261,22 +270,43 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_ensemble_defaults(a: argparse.Namespace, saved: dict) -> None:
+    """Validate only the settings the redraw will inherit. CLI flags take precedence."""
+    def invalid(field: str, expected: str) -> None:
+        path = Path(a.out) / "ink.json"
+        raise RuntimeError(f"{path}: invalid ensemble manifest: ensemble_settings.{field}: expected {expected}")
+
+    if not _csv(a.ensemble_models):
+        models = saved.get("models", [])
+        if not isinstance(models, list) or any(
+            not isinstance(m, str) or not m.strip() or "," in m for m in models
+        ):
+            invalid("models", "an array of nonempty model names without commas")
+    if a.area is None and (area := saved.get("area")) is not None:
+        if not isinstance(area, list) or len(area) != 4 or any(type(v) is not int for v in area):
+            invalid("area", "four integer coordinates or null")
+    for field in ("stat_depths", "write_depths"):
+        if not getattr(a, field):
+            depths = saved.get(field, [])
+            if not isinstance(depths, list) or any(type(d) is not int for d in depths):
+                invalid(field, "an array of integer depths")
+    if a.display_depth is None and type(saved.get("display_depth", 0)) is not int:
+        invalid("display_depth", "an integer depth")
+    orientation = saved.get("orientation", "reading")
+    if a.display_orientation is None and orientation not in (*DISPLAY_ORIENTATIONS, "both", "none"):
+        invalid("orientation", "a supported display orientation")
+    if a.grey is None and not isinstance(saved.get("grey", True), bool):
+        invalid("grey", "a boolean")
+
+
 def cmd_ensemble(a: argparse.Namespace) -> int:
     from . import ensemble as ens
     from . import io as iox
 
     ink = ens.load_ink_json(a.out)
-    readers = list(ink.get("readers", {})) or _csv(a.ensemble_models)
-    a.depths = None
-    prev = ink.get("ensemble_settings", {})                 # defaults: the run's own ensemble settings
-    if prev and not a.ensemble_models:
-        a.ensemble_models = ",".join(prev.get("models", []))
-    if prev and a.area is None and prev.get("area"):
-        a.area = ",".join(str(v) for v in prev["area"])
-    defaults = dict(stat_depths=",".join(str(d) for d in prev.get("stat_depths", [])) or None,
-                    write_depths=",".join(str(d) for d in prev.get("write_depths", [])) or None,
-                    display_depth=prev.get("display_depth", 0))
-    cfgd = _ensemble_cfg(a, readers, defaults)
+    defaults = ink.get("ensemble_settings", {})
+    _validate_ensemble_defaults(a, defaults)
+    cfgd = _ensemble_cfg(a, list(ink.get("readers", {})), defaults)
     surface = iox.open_surface(a.surface, voxel_size_um=a.voxel_um, name=a.name)
     cfg = ens.EnsembleConfig(models=cfgd["models"], stat_depths=cfgd["stat_depths"],
                              write_depths=cfgd["write_depths"], display_depth=cfgd["display_depth"],
