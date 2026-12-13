@@ -423,6 +423,9 @@ class Sweep:
             if len(grid) == 0:
                 return []
         if scheduled_on_window or spec.skip_empty == "none":
+            if need is None:
+                # No further filtering in either mode. Keep views, including the partial last batch.
+                return [grid[i:i + batch_size] for i in range(0, len(grid), batch_size)]
             nonempty = np.ones(len(grid), bool)
         else:
             nonempty = self._box_counts(canvas.any(0).bool(), grid, tile) > 0

@@ -239,6 +239,23 @@ def test_native_occupancy_reuses_unpadded_mask(tmp_path, monkeypatch, pad):
     assert [b.tolist() for b in batches] == [expected[i:i + 3] for i in range(0, len(expected), 3)]
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_unfiltered_batches_slice_the_grid(tmp_path, monkeypatch, mode):
+    spec = fake_spec()
+    spec.schedule = "grid"
+    spec.skip_empty = "none"
+    vol = np.zeros((W_LAYERS, TILE, TILE * 3), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0], mode=mode), device="cpu")
+    canvas = sweep.canvas(spec, 0, "forward", (0, 0))
+    grid = np.array([[0, x] for x in range(0, TILE * 2 + 1, STRIDE)], dtype=np.int64)
+    monkeypatch.setattr("inksweep.sweep.sliding_grid", lambda *args: grid)
+
+    batches = sweep.tile_batches(spec, canvas, None, (0, 0), batch_size=3)
+    assert [len(b) for b in batches] == [3, 2]
+    np.testing.assert_array_equal(np.concatenate(batches), grid)
+    assert all(np.shares_memory(b, grid) for b in batches)
+
+
 def test_resampled_occupancy_scans_window_once(tmp_path, monkeypatch):
     spec = fake_spec()
     spec.voxel_size_um = 18.0
