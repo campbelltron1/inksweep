@@ -508,18 +508,26 @@ class Sweep:
                 return torch.zeros(self.model_shape(spec), dtype=torch.float32, device=self.device), 0
             batches = self.tile_batches(spec, canvas, need, pad, batch_size)
         p = spec.tile
-        hb, wb = max(hc, p), max(wc, p)                              # canvases smaller than a tile: zero-pad
-        if (hb, wb) != (hc, wc):
-            canvas = torch.nn.functional.pad(canvas, (0, wb - wc, 0, hb - hc))
+        if not batches:
+            # Every pixel has zero contributions. Blend one pixel to preserve the reader's weight checks,
+            # then expand only to the unpadded shape after checking the crop.
+            del canvas
+            hb = wb = 1
+        else:
+            hb, wb = max(hc, p), max(wc, p)                              # canvases smaller than a tile: zero-pad
+            if (hb, wb) != (hc, wc):
+                canvas = torch.nn.functional.pad(canvas, (0, wb - wc, 0, hb - hc))
         num = torch.zeros((hb, wb), dtype=torch.float32, device=self.device)
         den = torch.zeros_like(num)
-        w = blend_window(spec.blend, p, spec.blend_floor).to(self.device)
-        wden = torch.ones_like(w) if spec.stitch == "count" else w
-        ar = torch.arange(p, device=self.device)
-        exact = self.cfg.mode == "exact"
+        w = blend_window(spec.blend, p, spec.blend_floor)
         if not batches:
             n = 0
         else:
+            w = w.to(self.device)
+            wden = torch.ones_like(w) if spec.stitch == "count" else w
+            ar = torch.arange(p, device=self.device)
+            exact = self.cfg.mode == "exact"
+
             # All origins go to the GPU once; tiles are gathered and preprocessed in groups of whole batches (the
             # preprocessing is per tile, so grouping changes no value) and the forward passes then run batch by batch
             # in the reference's composition, with no host synchronisation inside a group.
@@ -575,6 +583,8 @@ class Sweep:
         plain = self.model_shape(spec)
         scale = xy_scale(self.voxel_um, spec.voxel_size_um) if spec.needs_resampling(self.voxel_um) else 1.0
         dr, dc = crop_offsets((hc, wc), plain, pad, scale) if pad != (0, 0) else (0, 0)
+        if not batches:
+            return m.expand(plain).contiguous(), 0
         return m[dr:dr + plain[0], dc:dc + plain[1]], n
 
     # ------------------------------------------------------------------ calibration and writing

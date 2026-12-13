@@ -182,6 +182,35 @@ def test_unselected_phase_skips_scheduling(tmp_path, monkeypatch, mode, selected
     assert sweep.is_done(spec, "reverse", 0)
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_empty_window_returns_compact_phase(tmp_path, mode):
+    vol = np.zeros((11, 17, 19), dtype=np.uint8)
+    vol[0] = 255  # occupied surface, but no tile has data at depth zero
+    cfg = SweepConfig(depths=[0], mode=mode)
+    sweep = Sweep(surface_of(vol), tmp_path, cfg, device="cpu")
+    spec = fake_spec()
+    phase, tiles = sweep.phase_map(spec, None, 0, "reverse", (3, 8), 1, pytest.fail, 3)
+    assert tiles == 0 and tuple(phase.shape) == vol.shape[1:]
+    assert phase.dtype == torch.float32 and not phase.any()
+    assert phase.untyped_storage().nbytes() == phase.numel() * phase.element_size()
+
+
+def test_empty_window_checks_blend_weight(tmp_path):
+    vol = np.zeros((11, 17, 19), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    spec = fake_spec(stitch="clamp", min_weight=1e100)
+    with pytest.raises(RuntimeError, match="overflow"):
+        sweep.phase_map(spec, None, 0, "reverse", (0, 0), 0, pytest.fail, 3)
+
+
+def test_empty_window_checks_crop_without_mask(tmp_path):
+    vol = np.zeros((11, 16, 19), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    spec = fake_spec().with_options(voxel_size_um=13.5)
+    with pytest.raises(ValueError, match="offset"):
+        sweep.phase_map(spec, None, 0, "reverse", (1, 0), 1, pytest.fail, 3)
+
+
 @pytest.mark.parametrize("pad", [(0, 0), (3, 11)])
 def test_need_mask_preserves_source_and_padding(tmp_path, pad):
     vol = synthetic_volume()
