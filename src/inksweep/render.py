@@ -68,9 +68,16 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
 def vertex_normals(p: np.ndarray) -> np.ndarray:
     """``(P[r, c+1] - P[r, c-1]) x (P[r+1, c] - P[r-1, c])``; NaN on the border and next to missing nodes."""
     n = np.full(p.shape, np.nan, np.float32)
-    xv = p[1:-1, 2:] - p[1:-1, :-2]
-    yv = p[2:, 1:-1] - p[:-2, 1:-1]
-    n[1:-1, 1:-1] = np.cross(xv, yv)
+    h, w = p.shape[:2]
+    if h < 3 or w < 3:
+        return n
+    # Limit the differences and cross-product temporaries to 64K nodes or one wide row.
+    rows = max(1, 65536 // (w - 2))
+    for start in range(1, h - 1, rows):
+        stop = min(start + rows, h - 1)
+        xv = p[start:stop, 2:] - p[start:stop, :-2]
+        yv = p[start + 1:stop + 1, 1:-1] - p[start - 1:stop - 1, 1:-1]
+        n[start:stop, 1:-1] = np.cross(xv, yv)
     return n
 
 
