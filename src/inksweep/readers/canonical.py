@@ -18,8 +18,9 @@ by ``node/setup_inksweep.sh``; set ``INKSWEEP_VILLA_DIR`` to use another checkou
 """
 from __future__ import annotations
 
+import builtins
+import importlib.util
 import os
-import sys
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -49,10 +50,23 @@ def _import_decoder_module() -> Any:
     folder = villa_root() / "ink-detection" / "optimized_inference"
     if not (folder / "model_resnet3d_3d_decoder.py").is_file():
         raise FileNotFoundError(f"{folder}: villa optimized_inference not found (sparse checkout needs ink-detection)")
-    if str(folder) not in sys.path:
-        sys.path.insert(0, str(folder))
-    import model_resnet3d_3d_decoder as module  # noqa: E402
 
+    # Villa uses an absolute import for its local backbone. Resolve that one
+    # import inside the decoder without changing sys.path or sys.modules.
+    def local_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "models.resnetall" and fromlist and not level:
+            return backbone
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
+    backbone = _load_source("models.resnetall", folder / "models/resnetall.py")
+    return _load_source("model_resnet3d_3d_decoder", folder / "model_resnet3d_3d_decoder.py", local_import)
+
+
+def _load_source(name: str, path: Path, importer=builtins.__import__) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    module.__builtins__ = dict(vars(builtins), __import__=importer)
+    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)
     return module
 
 
