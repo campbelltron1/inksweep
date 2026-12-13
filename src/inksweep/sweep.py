@@ -411,6 +411,11 @@ class Sweep:
     def _batch_size(self, spec: ReaderSpec) -> int:
         return self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
 
+    def _group_tiles(self, spec: ReaderSpec, batch_size: int) -> int:
+        # Apple GPUs share system memory. Always fit at least one forward batch.
+        budget = min(self.cfg.group_bytes, MPS_GROUP_BYTES) if self.device.type == "mps" else self.cfg.group_bytes
+        return max(batch_size, int(budget // max(1, spec.window_layers * spec.tile * spec.tile * 4)))
+
     def is_done(self, spec: ReaderSpec, orientation: str, d: int) -> bool:
         return self._completed_record(spec, orientation, d) is not None
 
@@ -468,6 +473,14 @@ class Sweep:
                                    "use a new output folder or delete the reader's maps")
         if spec._plugin_source_sha256 is not None and recorded_plugin is None:
             return None  # a legacy marker cannot verify the reader plugin
+        # Grouping can change tensor strides and thus floating-point reductions in the model.
+        recorded_limit = rec.get("group_tiles")
+        if recorded_limit is None:
+            return None  # a legacy marker cannot verify the preprocessing group limit
+        limit = self._group_tiles(spec, self._batch_size(spec))
+        if type(recorded_limit) is not int or recorded_limit != limit:
+            raise RuntimeError(f"{p}: made with tile group limit {recorded_limit!r}, requested {limit}. "
+                               "Use a new output folder or restore the original group budget.")
         # Validate inputs above even for an interrupted write. A retry must use the same inputs.
         if rec.get("write_pending") or rec.get("pending"):
             return None
@@ -692,15 +705,13 @@ class Sweep:
             n = 0
         else:
             # All origins go to the GPU once; tiles are gathered and preprocessed in groups of whole batches (the
-            # preprocessing is per tile, so grouping changes no value) and the forward passes then run batch by batch
+            # group size can affect tensor strides). Forward passes then run batch by batch
             # in the reference's composition, with no host synchronisation inside a group.
             sizes = [len(b) for b in batches]
             bounds = np.cumsum([0] + sizes)
             n = int(bounds[-1])
             origins = torch.from_numpy(np.concatenate(batches)).to(self.device)
-            # Apple GPUs share the host's RAM: smaller groups keep a full-segment sweep out of swap (no value changes).
-            group_bytes = min(self.cfg.group_bytes, MPS_GROUP_BYTES) if self.device.type == "mps" else self.cfg.group_bytes
-            group_tiles = max(batch_size, int(group_bytes // max(1, spec.window_layers * p * p * 4)))
+            group_tiles = self._group_tiles(spec, batch_size)
             bi = 0
             while bi < len(batches):
                 bj, count = bi, 0
@@ -804,6 +815,7 @@ class Sweep:
         forward = self._forward_fn(spec, module, bs, amp)
         provenance = dict(reader=spec.name, side=side, depth=int(d),
                           digest=cfg.digest(spec), orientation=orientation, batch=bs, amp=str(amp),
+                          group_tiles=self._group_tiles(spec, bs),
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))

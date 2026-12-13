@@ -555,6 +555,34 @@ def test_fast_resume_checks_effective_batch(tmp_path, device):
     assert old_marker.read_bytes() == saved_marker
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_resume_checks_tile_group_limit(tmp_path, mode):
+    spec = fake_spec()
+    surf = surface_of(synthetic_volume())
+    tile_bytes = W_LAYERS * TILE * TILE * 4
+
+    def sweep(budget):
+        cfg = SweepConfig(depths=[0], orientations=("reverse",), mode=mode, precision="fp32",
+                          batch=2, group_bytes=budget)
+        return Sweep(surf, tmp_path, cfg, device="cpu")
+
+    first = sweep(1)
+    assert len(first.run_reader(spec, None)) == 1
+    marker = first.done_path(spec, "reading", 0)
+    raw = first.raw_path(spec, "reading", 0)
+    saved = marker.read_bytes(), raw.read_bytes()
+    assert sweep(2 * tile_bytes + 1).run_reader(spec, None) == []  # same two-tile minimum
+    with pytest.raises(RuntimeError, match="group limit 2, requested 4"):
+        sweep(4 * tile_bytes).run_reader(spec, None)
+    assert (marker.read_bytes(), raw.read_bytes()) == saved
+
+    legacy = json.loads(marker.read_bytes())
+    assert legacy.pop("group_tiles") == 2
+    iox.write_json(marker, legacy)
+    assert len(first.run_reader(spec, None)) == 1
+    assert first.run_reader(spec, None) == []
+
+
 @pytest.mark.parametrize("phases", [(), ((1,),), ((1, -1),), ((1, 0.5),)])
 def test_run_rejects_invalid_phases_before_preparation(tmp_path, monkeypatch, phases):
     from inksweep.runner import run

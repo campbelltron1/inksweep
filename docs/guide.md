@@ -143,8 +143,11 @@ Write negative depth ranges as `--depths=-15..15` (with `=`), so that the shell 
 
 Runs are resumable: each map has a marker (`ink/<reader>/.done/`); re-running skips finished maps and refuses to mix
 maps made with other settings or a different surface. Surface compatibility uses the loaded voxels, volume shape,
-and voxel size. Compatible older markers without a surface fingerprint are regenerated once. `--gpus` starts one
-process per GPU on a shared job queue.
+and voxel size. Resume also checks the tile limit for each preprocessing group. Changing `group_bytes`
+can change tensor strides and floating-point results even at the same batch size. Budgets that give the
+same tile limit are compatible, including after the Apple GPU memory cap. Maps with older markers
+that lack a surface fingerprint or group limit are recomputed once. `--gpus` starts one process per GPU
+on a shared job queue.
 
 Before writing a map, InkSweep marks that depth and side as pending. If the run stops, retry with the same
 inputs and settings. Resume rebuilds the unfinished map and checks the requested TIFFs against the paths
