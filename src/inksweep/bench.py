@@ -176,12 +176,14 @@ def _check_reader_output_aliases(specs: Sequence[ReaderSpec], directory: Path) -
 
 
 def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], paths: dict, conf: dict,
-                      out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
+                      out: Path, cfg: SweepConfig, device: torch.device, profile: bool,
+                      *, borrow_surface: bool = False) -> dict:
     reader_checkpoints = [(spec, paths[spec.name]) for spec in specs]
     existing = _existing_output_directory(out)
     _check_reader_output_aliases(specs, out.parent)
     if not existing:
-        return _measure_bench_config(surface, reader_checkpoints, conf, out, cfg, device, profile)
+        return _measure_bench_config(surface, reader_checkpoints, conf, out, cfg, device, profile,
+                                      borrow_surface=borrow_surface)
 
     # Stage on the same filesystem and keep the prior output until a map completes.
     staging = Path(mkdtemp(prefix=".bench-", dir=out.parent))
@@ -189,7 +191,8 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
     previous = staging / "previous"
     published = False
     try:
-        entry = _measure_bench_config(surface, reader_checkpoints, conf, fresh, cfg, device, profile)
+        entry = _measure_bench_config(surface, reader_checkpoints, conf, fresh, cfg, device, profile,
+                                     borrow_surface=borrow_surface)
         if any(row["maps"] for row in entry["readers"].values()):
             out.rename(previous)
             try:
@@ -206,12 +209,13 @@ def _run_bench_config(surface: iox.SurfaceVolume, specs: Sequence[ReaderSpec], p
 
 
 def _measure_bench_config(surface: iox.SurfaceVolume, reader_checkpoints: Sequence[tuple[ReaderSpec, object]],
-                          conf: dict, out: Path, cfg: SweepConfig, device: torch.device, profile: bool) -> dict:
+                          conf: dict, out: Path, cfg: SweepConfig, device: torch.device, profile: bool,
+                          *, borrow_surface: bool) -> dict:
     label = conf.get("label") or conf["mode"]
     t0 = time.time()
     entry: dict = dict(label=label, config=conf, readers={})
     try:
-        sweep = Sweep(surface, out, cfg, device=device, profile=profile)
+        sweep = Sweep(surface, out, cfg, device=device, profile=profile, _borrow_surface=borrow_surface)
     except Exception as exc:
         if not is_out_of_memory(exc):
             raise
@@ -430,7 +434,8 @@ def bench(surface_path: str, readers: Sequence[str], depths: Sequence[int], conf
         _check_reference_cleanup(config_dir, keys, reference_keys)
         _check_checkpoint_cleanup(config_dir, keys, checkpoint_keys)
         report["configs"].append(
-            _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile)
+            _run_bench_config(surface, specs, paths, conf, config_dir, cfg, sweep_device, profile,
+                              borrow_surface=True)
         )
         keys, parents = _benchmark_path_keys(config_dir)
         output_keys.update(keys)

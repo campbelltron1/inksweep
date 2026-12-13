@@ -350,7 +350,7 @@ class Sweep:
     def __init__(self, surface: iox.SurfaceVolume, out_dir: str | os.PathLike, cfg: SweepConfig,
                  device: str | torch.device = "cuda", phase_mask: Optional[np.ndarray] = None,
                  profile: bool = False, *,
-                 checkpoint_hashes: Optional[dict[str, list[str]]] = None) -> None:
+                 checkpoint_hashes: Optional[dict[str, list[str]]] = None, _borrow_surface: bool = False) -> None:
         cfg.validate()
         if surface.voxel_size_um is None:
             raise ValueError("the surface volume's voxel size is unknown: pass --voxel-um or a surface.json")
@@ -391,6 +391,11 @@ class Sweep:
         self.profiler: Optional[StageTimer] = StageTimer(self.device) if profile else None
         t0 = time.time()
         self.vol_cpu = surface.read()                                   # (L, H, W) uint8, kept for exact resampling
+        # The digest, CPU tensor and exact resampler must see the same bytes even if
+        # the caller reuses its input buffer. File runners own their layers already.
+        if (not _borrow_surface and isinstance(surface.layers, (np.ndarray, torch.Tensor))
+                and np.shares_memory(self.vol_cpu, surface.layers)):
+            self.vol_cpu = self.vol_cpu.copy()
         self.vol = torch.from_numpy(self.vol_cpu).to(self.device)       # GPU-resident for the whole sweep
         self.load_seconds = time.time() - t0
         self.L, self.H, self.W = (int(v) for v in self.vol.shape)
@@ -979,7 +984,7 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
         specs = {s.name: s for s in specs_factory()}
         surface = iox.open_surface(**surface_args)
         sweep = Sweep(surface, out_dir, cfg, device=device, phase_mask=phase_mask,
-                      checkpoint_hashes=checkpoint_hashes)
+                      checkpoint_hashes=checkpoint_hashes, _borrow_surface=True)
         current, module = None, None
         while True:
             job = jobs.get()

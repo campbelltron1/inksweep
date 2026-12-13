@@ -973,7 +973,8 @@ def test_bench_preflights_future_outputs_with_symlinked_roots(monkeypatch, tmp_p
     if not case_insensitive:
         error = None
 
-    def sweep(surface, out, cfg, *, device, profile):
+    def sweep(surface, out, cfg, *, device, profile, _borrow_surface):
+        assert _borrow_surface
         out.mkdir(parents=True)
         (out / "map.tiff").write_text(str(out))
         return SimpleNamespace(device=device, load_seconds=0.0)
@@ -1459,6 +1460,55 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel, device
     assert not manifest.exists()
     assert marker.read_bytes() == saved_marker
     assert retained.read_bytes() == saved
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
+])
+@pytest.mark.parametrize("voxel_um", [9.0, 13.5])
+def test_sweep_snapshots_caller_layers_for_resume(tmp_path, device, voxel_um):
+    spec = fake_spec().with_options(voxel_size_um=voxel_um)
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",), mode="exact", verify_output_hashes=True)
+    source = surface()
+    sweep = S.Sweep(source, tmp_path, cfg, device=device)
+    source.layers.fill(0)
+    assert len(sweep.run_reader(spec, None)) == 1
+
+    # A retry with the original input trusts the digest recorded at construction.
+    retry = S.Sweep(surface(), tmp_path, cfg, device=device)
+    assert retry.run_reader(spec, None) == []
+    cold = S.Sweep(surface(), tmp_path / "cold", cfg, device=device)
+    assert len(cold.run_reader(spec, None)) == 1
+    for actual, expected in ((retry.raw_path, cold.raw_path), (retry.map_path, cold.map_path)):
+        np.testing.assert_array_equal(iox.read_tif(actual(spec, "reading", 0)),
+                                      iox.read_tif(expected(spec, "reading", 0)))
+
+
+@pytest.mark.parametrize("layout", ["view", "readonly", "tensor", "fortran", "uint16", "tiff"])
+def test_sweep_snapshots_only_shared_layers(tmp_path, monkeypatch, layout):
+    source = surface()
+    if layout == "view":
+        source.layers = source.layers[1:-1]
+    elif layout == "readonly":
+        source.layers = source.layers.view()
+        source.layers.flags.writeable = False
+    elif layout == "tensor":
+        source.layers = torch.from_numpy(source.layers)
+    elif layout == "fortran":
+        source.layers = np.asfortranarray(source.layers)
+    elif layout == "uint16":
+        source.layers = source.layers.astype(np.uint16) << 8
+    else:
+        path = tmp_path / "volume.tif"
+        tifffile.imwrite(path, source.layers, photometric="minisblack")
+        source = iox.open_surface(path, voxel_size_um=9.0)
+    data = source.read()
+    monkeypatch.setattr(source, "read", lambda: data)
+    sweep = S.Sweep(source, tmp_path, S.SweepConfig(depths=[0]), device="cpu")
+    np.testing.assert_array_equal(sweep.vol_cpu, data)
+    assert not np.shares_memory(sweep.vol_cpu, source.layers)
+    assert np.shares_memory(sweep.vol_cpu, data) == (layout in ("fortran", "uint16"))
 
 
 @pytest.mark.parametrize("device", [

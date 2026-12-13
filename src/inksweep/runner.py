@@ -215,7 +215,7 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         load_s = None
     else:
         sweep = Sweep(surface, out, cfg, device=devices[0], phase_mask=phase_mask,
-                      checkpoint_hashes=checkpoint_hashes)
+                      checkpoint_hashes=checkpoint_hashes, _borrow_surface=True)
         load_s = sweep.load_seconds
         records = []
         for s in specs:
