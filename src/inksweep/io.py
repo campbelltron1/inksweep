@@ -117,6 +117,16 @@ def _layer_files(folder: Path) -> list[Path]:
     return [path for _, path in indexed_files]
 
 
+def _reject_palette(path: Path, tif: Any) -> None:
+    import tifffile
+
+    # A later page can have its own palette even in a single grayscale-looking series.
+    # Frames inherit keyframe metadata, so check each physical page's own tags.
+    for page in tif.pages:
+        if not page.is_virtual and page.aspage().photometric == tifffile.PHOTOMETRIC.PALETTE:
+            raise ValueError(f"{path}: TIFF palette indices cannot be used as grayscale intensities")
+
+
 def _read_tiff_layer(path: Path) -> np.ndarray:
     import tifffile
 
@@ -129,6 +139,7 @@ def _read_tiff_layer(path: Path) -> np.ndarray:
             raise ValueError(f"{path}: expected a single 2D layer, got {len(tif.series)} TIFF series")
         if tif.series[0].shape != page.shape:
             raise ValueError(f"{path}: expected a single 2D layer, got TIFF shape {tif.series[0].shape}")
+        _reject_palette(path, tif)
         if page.axes == "YX":
             return page.asarray()
         if page.axes in ("YXS", "SYX"):
@@ -216,6 +227,7 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
                     f"got TIFF axes {series.axes}, shape {series.shape}, "
                     f"{series.keyframe.samplesperpixel} sample(s) per pixel"
                 )
+            _reject_palette(p, tif)
             layers = series.asarray()
         kind = "tiff"
         layers = to_uint8(layers)

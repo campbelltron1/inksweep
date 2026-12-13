@@ -153,3 +153,43 @@ def test_planar_rgb_cannot_be_labeled_as_depth(tmp_path):
                      planarconfig="separate", metadata={"axes": "ZYX"})
     with pytest.raises(ValueError, match="expected a multi-page"):
         open_surface(path)
+
+
+def _inverse_palette():
+    return np.tile(np.arange(255, -1, -1, dtype=np.uint16) * 257, (3, 1))
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_numbered_palette_indices_are_not_intensities(tmp_path, monkeypatch, index):
+    plane = np.arange(35, dtype=np.uint8).reshape(5, 7)
+    if index:
+        tifffile.imwrite(tmp_path / "0.tif", plane, photometric="minisblack")
+    tifffile.imwrite(tmp_path / f"{index}.tif", plane, photometric="palette", colormap=_inverse_palette())
+    if index:
+        stack = open_surface(tmp_path).layers
+        np.testing.assert_array_equal(stack[0], plane)
+
+    monkeypatch.setattr(tifffile.TiffPage, "asarray", lambda *a, **kw: pytest.fail("decoded palette"))
+    with pytest.raises(ValueError, match=rf"{index}\.tif: .*palette"):
+        if index:
+            stack[index]
+        else:
+            open_surface(tmp_path)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_palette_depth_stack_fails_before_decode(tmp_path, monkeypatch, mixed):
+    path = tmp_path / "depth.tif"
+    data = np.arange(105, dtype=np.uint8).reshape(3, 5, 7)
+    if mixed:
+        # ImageJ groups all three pages as ZYX even with a palette on the last page.
+        with tifffile.TiffWriter(path) as tif:
+            tif.write(data[0], metadata=None, description="ImageJ=1.53\nimages=3\nslices=3\n")
+            tif.write(data[1], metadata=None)
+            tif.write(data[2], metadata=None, photometric="palette", colormap=_inverse_palette())
+    else:
+        tifffile.imwrite(path, data, photometric="palette", colormap=_inverse_palette())
+
+    monkeypatch.setattr(tifffile.TiffPageSeries, "asarray", lambda *a, **kw: pytest.fail("decoded palette"))
+    with pytest.raises(ValueError, match=r"depth\.tif: .*palette"):
+        open_surface(path)
