@@ -407,6 +407,26 @@ def test_remote_ct_cache_distinguishes_forbidden_and_missing_chunks(tmp_path, mo
     assert reopened.read_box(0, 1, 0, 1, 0, 1).item() == expected
 
 
+def test_render_bounds_zero_padding_without_changing_rounding(tmp_path, monkeypatch):
+    volume = np.array([[[0, 255]]], dtype=np.uint8)
+    path = iox.write_zarr_layers(tmp_path / "volume.zarr", volume, chunks=(2, 2))
+    args = (str(path), tmp_path / "cache", 1)
+    R.ChunkStore(*args).ensure([(0, 0, 0)])
+    points = np.array([[[-200., 0., 0.], [0.5 - 1e-15, 0., 0.], [1.5, 0., 0.], [100., 0., 0.]]])
+    read_box = R.ChunkStore.read_box
+    boxes = []
+
+    def tracked_read(self, *bounds):
+        boxes.append(bounds)
+        return read_box(self, *bounds)
+
+    monkeypatch.setattr(R.ChunkStore, "read_box", tracked_read)
+    layers = R.render_layers(points, np.zeros_like(points), 1, args, procs=1)
+    # The original padded origin rounds the second sample to exactly halfway.
+    np.testing.assert_array_equal(layers[0, 0], [0, 128, 128, 0])
+    assert boxes == [(-1, 2, -1, 2, -1, 3)]
+
+
 def test_plan_chunks_skips_tile_outside_partial_edge(tmp_path):
     volume = iox.write_zarr_layers(
         tmp_path / "volume.zarr", np.zeros((3, 3, 7), dtype=np.uint8), chunks=(4, 4)

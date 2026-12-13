@@ -779,11 +779,16 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
     from scipy import ndimage
 
     i0, j0, p, n, v, offs, max_span = args
-    box = _tile_box(p, n, v, offs, max_span, store.shape[::-1])
+    shape_xyz = store.shape[::-1]
+    box = _tile_box(p, n, v, offs, max_span, shape_xyz)
     if box is None:
         return i0, j0, None
     lo, hi = box
-    vol = store.read_box(lo[2], hi[2], lo[1], hi[1], lo[0], hi[0])
+    # Linear interpolation needs just one zero voxel beyond each CT face.
+    read_lo = np.maximum(lo, -1)
+    read_hi = np.minimum(hi - 1, shape_xyz) + 1
+    trim = read_lo - lo
+    vol = store.read_box(read_lo[2], read_hi[2], read_lo[1], read_hi[1], read_lo[0], read_hi[0])
     points, normals = p[v], n[v]
     blk = np.zeros((len(offs),) + v.shape, np.uint8)
     # Reuse up to 768 KiB of ZYX coordinates, or one layer for larger custom tiles.
@@ -795,7 +800,10 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
         for axis, xyz in zip(sample, (2, 1, 0)):
             np.multiply(offsets[:, None], normals[:, xyz], out=axis)
             axis += points[:, xyz]
+            # Round relative to the original box before shifting into the cropped one.
             axis -= lo[xyz]
+            if trim[xyz]:
+                axis -= trim[xyz]
 
         # map_coordinates returns the CT's uint8 dtype, including for fractional offsets.
         blk[start:start + batch, v] = ndimage.map_coordinates(
