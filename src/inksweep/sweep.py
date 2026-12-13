@@ -16,9 +16,8 @@ Two modes:
   weights, large batches, vectorised accumulation, GPU resampling, and optionally ``torch.compile`` and CUDA graphs.
 
 Tile phases (``pad_rows, pad_cols``) are virtual zero padding on the top and left of the canvas, as the PHerc. 343
-recipe's ``pad_render.py`` does physically. With a ``select`` merge each phase only runs the tiles that touch the
-pixels the merge takes from it, which halves the work and changes no output pixel (every tile covering a taken pixel
-still runs).
+recipe's ``pad_render.py`` does physically. A ``select`` merge can skip work outside each phase's selected pixels.
+Exact mode skips whole batches. Fast mode filters tiles before forming batches.
 
 Outputs per reader ``R``, orientation side ``S`` (``reading`` or ``blind``) and depth ``d`` (see docs/guide.md,
 "Inputs and outputs"):
@@ -484,6 +483,9 @@ class Sweep:
         # Validate inputs above even for an interrupted write. A retry must use the same inputs.
         if rec.get("write_pending") or rec.get("pending"):
             return None
+        # Fast selection prunes individual tiles before batching, which can change even the merged map.
+        if cfg.mode == "fast" and cfg.phase_merge == "select" and rec.get("need_masks") is not bool(cfg.need_masks):
+            return None
         files = rec.get("files")
         expected = {"map": self.map_path(spec, side, d)}
         if cfg.keep_raw:
@@ -493,8 +495,8 @@ class Sweep:
             return None
         paths = list(expected.values())
         if cfg.keep_phases and len(cfg.phases) > 1:
-            # A map-only repair can leave old phase TIFFs behind. Pruned phases are sufficient
-            # for the merged map but may omit tiles outside the selected pixels.
+            # A map-only repair can leave old phase TIFFs behind. Pruned phases may omit
+            # tiles outside the selected pixels.
             phases = [self.raw_path(spec, side, d, tuple(pad)) for pad in cfg.phases]
             if rec.get("phase_outputs") != [str(path.relative_to(self.out)) for path in phases]:
                 return None
@@ -819,6 +821,8 @@ class Sweep:
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
+        if cfg.mode == "fast" and cfg.phase_merge == "select":
+            provenance["need_masks"] = bool(cfg.need_masks)
         if spec._plugin_source_sha256 is not None:
             provenance["plugin_source_sha256"] = spec._plugin_source_sha256
         marker_path = self.done_path(spec, side, d)

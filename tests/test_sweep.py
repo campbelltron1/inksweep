@@ -607,6 +607,33 @@ def test_repeated_pads_only_conflict_when_saving_phases(merge):
         cfg.validate()
 
 
+@pytest.mark.parametrize("prune", [False, True])
+def test_fast_select_resume_rebuilds_changed_batches(tmp_path, prune):
+    vol = synthetic_volume(3)
+    mask = np.zeros(vol.shape[1:], bool)
+    mask[30:38, 40:50] = True
+    spec = fake_spec()
+
+    class BatchMean(nn.Module):
+        def forward(self, x):
+            return x.mean(2) - x.mean()
+
+    def run(folder, use_masks):
+        cfg = SweepConfig(depths=[0], orientations=("reverse",), phases=((0, 0), (8, 20)),
+                          phase_merge="select", mode="fast", batch=4, need_masks=use_masks)
+        sweep = Sweep(surface_of(vol), tmp_path / folder, cfg, device="cpu", phase_mask=mask)
+        records = sweep.run_reader(spec, None, module=BatchMean().eval())
+        return records, sweep.raw_path(spec, "reading", 0).read_bytes()
+
+    _, original = run("resume", prune)
+    _, expected = run("fresh", not prune)
+    assert original != expected
+    records, actual = run("resume", not prune)
+    assert len(records) == 1
+    assert actual == expected
+    assert run("resume", not prune) == ([], expected)
+
+
 def test_full_phase_request_rebuilds_pruned_tiffs(tmp_path):
     vol = synthetic_volume(3)
     mask = np.zeros(vol.shape[1:], bool)

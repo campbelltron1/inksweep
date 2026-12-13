@@ -192,8 +192,10 @@ acceptance for exact mode is therefore r ≥ 0.9999 and max |difference| ≤ 1/2
 weights, large batches, vectorised blending, GPU resampling, and optionally `--compile` (torch.compile) and
 `--cuda-graphs`. Acceptance: r ≥ 0.999 for every map.
 
-Both modes run, with a `select` phase merge, only the tiles that touch the pixels the merge takes from each phase.
-This halves the tile-phase cost and changes no output pixel.
+With a `select` merge, exact mode skips whole batches that contribute no selected pixels. Fast mode
+drops individual tiles before batching. This can change the merged result for a batch-sensitive reader.
+Changing `--no-need-masks` therefore rebuilds fast select maps even when phase TIFFs are not requested.
+Older fast select markers without the pruning setting also rebuild once.
 
 ## GPU memory
 
