@@ -779,10 +779,19 @@ def _check_render_report(report: Path, surface: iox.SurfaceVolume) -> None:
     # A Zarr store may contain missing (fill) chunks. Do not publish into it
     # or walk every chunk to decide which names are in use.
     store = root
+    parents = (report.parent.resolve() / report.name).parents
     if surface.kind == "contract":
         store = root / "layers.zarr"
-        check_report_inputs(report, root / "surface.json", store)
-    if any(parent.is_dir() and parent.samefile(store) for parent in (report.parent.resolve() / report.name).parents):
+        mesh = root / "mesh.tifxyz"
+        check_report_inputs(report, root / "surface.json", store, mesh)
+        if mesh.is_dir():
+            if any(parent.is_dir() and parent.samefile(mesh) for parent in parents):
+                raise ValueError(f"comparison report would write inside the input mesh: {report}")
+            # A coordinate or metadata file may link to a report destination outside the mesh.
+            for name in ("x.tif", "y.tif", "z.tif", "meta.json", "mask.tif"):
+                if (mesh / name).is_symlink():
+                    check_report_inputs(report, mesh / name)
+    if any(parent.is_dir() and parent.samefile(store) for parent in parents):
         raise ValueError(f"comparison report would write inside a Zarr input: {report}")
 
 

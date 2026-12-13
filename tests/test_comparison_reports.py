@@ -1043,6 +1043,36 @@ def test_compare_report_cannot_create_missing_input(tmp_path, dangling):
     assert not (tmp_path / "compare.json").exists()
 
 
+@pytest.mark.parametrize("target", ["metadata", "alias", "table", "linked_mesh"])
+def test_render_report_preserves_mesh(tmp_path, target):
+    volume = np.arange(120, dtype=np.uint8).reshape(4, 5, 6)
+    compare.iox.write_zarr_layers(tmp_path / "layers.zarr", volume)
+    mesh = tmp_path / "mesh.tifxyz"
+    mesh.mkdir()
+    meta = mesh / "meta.json"
+    meta.write_text('{"scale":[1,1]}')
+    report = meta
+    if target == "alias":
+        alias = tmp_path / "alias"
+        alias.symlink_to(mesh, target_is_directory=True)
+        report = alias / "x.tif"
+        tifffile.imwrite(report, volume[0])
+    elif target == "table":
+        report = tmp_path / "report.json"
+        meta.rename(report.with_suffix(".md"))
+        meta.symlink_to(report.with_suffix(".md"))
+    elif target == "linked_mesh":
+        mesh.rename(tmp_path / "original")
+        mesh.symlink_to(tmp_path / "original", target_is_directory=True)
+        report = mesh
+
+    before = {p: p.read_bytes() for p in mesh.iterdir()}
+    with pytest.raises(ValueError, match="comparison report"):
+        cli.main(["compare-render", str(tmp_path), str(tmp_path), "--report", str(report)])
+    assert {p: p.read_bytes() for p in mesh.iterdir()} == before
+    assert cli.main(["compare-render", str(tmp_path), str(tmp_path), "--report", str(tmp_path / "ok.json")]) == 0
+
+
 @pytest.mark.parametrize("target", ["first", "second", "table", "layer", "new", "metadata",
                                     "layer_link", "zarr", "contract", "marker", "shadow"])
 def test_render_report_preserves_inputs(tmp_path, target):
