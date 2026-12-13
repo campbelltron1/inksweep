@@ -390,7 +390,8 @@ class ChunkStore:
         try:
             cached = _read_marker(marker, identity)
         except FileNotFoundError:
-            if self.absent_file.exists() or any(p.name.isdigit() for p in self.cache.iterdir()):
+            # A dangling .absent link may bring back another volume's history.
+            if os.path.lexists(self.absent_file) or any(p.name.isdigit() for p in self.cache.iterdir()):
                 # A concurrent opener may have claimed the cache and started writing chunks.
                 try:
                     cached = _read_marker(marker, identity)

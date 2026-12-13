@@ -477,6 +477,32 @@ def test_ct_cache_preserves_source_only_claim(tmp_path):
     assert store.path(key).read_bytes() == saved
 
 
+@pytest.mark.parametrize("load_absent", [False, True])
+def test_unclaimed_cache_rejects_offline_history(tmp_path, load_absent):
+    level = tmp_path / "ct" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1],
+    }))
+    (level / "0.0.0").write_bytes(b"*")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    history = cache / ".absent"
+    target = tmp_path / "previous"
+    history.symlink_to(target)
+    with pytest.raises(ValueError, match="no CT source marker"):
+        R.ChunkStore(str(level.parent), cache, load_absent=load_absent)
+    assert history.is_symlink() and not (cache / ".ct-source").exists()
+    target.write_text("0.0.0\n")
+    with pytest.raises(ValueError, match="no CT source marker"):
+        R.ChunkStore(str(level.parent), cache, load_absent=load_absent)
+    history.unlink()
+    store = R.ChunkStore(str(level.parent), cache, load_absent=load_absent)
+    assert store.ensure([(0, 0, 0)]) == 1
+    assert store.chunk((0, 0, 0)).item() == 42
+    assert target.read_text() == "0.0.0\n"
+
+
 def test_absent_history_reopen_after_404(tmp_path, monkeypatch):
     from urllib.error import HTTPError
 
