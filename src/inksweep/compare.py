@@ -414,8 +414,17 @@ def _compare_image(mine: Path, ref: Path) -> dict:
 
     if not mine.is_file():
         return dict(note="missing in ours")
-    a = cv2.imread(str(mine), cv2.IMREAD_UNCHANGED)
-    b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
+    if not ref.is_file():
+        return dict(note="missing in reference")
+    # OpenCV can raise instead of returning None, for example at its pixel limit.
+    try:
+        a = cv2.imread(str(mine), cv2.IMREAD_UNCHANGED)
+    except cv2.error as exc:
+        return dict(note=f"cannot decode ours: {exc}")
+    try:
+        b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
+    except cv2.error as exc:
+        return dict(note=f"cannot decode reference: {exc}")
     if a is None or b is None or a.shape != b.shape:
         return dict(note="unreadable or shape differs")
     if a.dtype in (np.uint8, np.uint16) and b.dtype in (np.uint8, np.uint16):

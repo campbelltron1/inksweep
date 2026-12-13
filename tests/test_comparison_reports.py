@@ -566,6 +566,40 @@ def test_nested_images_reject_parent_pattern(tmp_path):
         compare.compare_images(tmp_path, tmp_path, "../*.png")
 
 
+@pytest.mark.parametrize("side", ["ours", "reference"])
+def test_grey_decode_error_keeps_map_verdict_and_other_images(tmp_path, monkeypatch, side):
+    import cv2
+
+    raw = tmp_path / "ink/studio/raw/reading/d+00.tif"
+    raw.parent.mkdir(parents=True)
+    ref = tmp_path / "ref"
+    tifffile.imwrite(raw, np.eye(4, dtype=np.float32))
+    compare.export_reference(tmp_path, ref, "sample", ["studio"], [0], ["reverse"])
+    dirs = {"ours": tmp_path / "ink/grey", "reference": ref / "grey"}
+    for directory in dirs.values():
+        directory.mkdir()
+        for name in ("a.png", "b.png"):
+            assert cv2.imwrite(str(directory / name), np.eye(4, dtype=np.uint8))
+
+    imread = cv2.imread
+
+    def read(path, flags):
+        if path == str(dirs[side] / "a.png"):
+            raise cv2.error("image exceeds decoder limit")
+        return imread(path, flags)
+
+    monkeypatch.setattr(cv2, "imread", read)
+    args = ["compare", str(tmp_path), str(ref), "--name", "sample", "--readers", "studio",
+            "--orientations", "reverse", "--ref-grey", str(ref / "grey")]
+    for depths, expected in [("0", 0), ("0,1", 1)]:
+        assert cli.main([*args, "--depths", depths]) == expected
+        report = compare.load_json(tmp_path / "compare.json")
+        assert report["summary"]["missing"] == expected
+        first, second = report["grey_images"]["images"]
+        assert first["image"] == "a.png" and side in first["note"]
+        assert second["image"] == "b.png" and second["frac_equal"] == 1
+
+
 def test_compare_images_keeps_diagnostics_in_reference_order(tmp_path):
     import cv2
 
