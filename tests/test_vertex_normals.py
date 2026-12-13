@@ -5,7 +5,7 @@ import pytest
 from inksweep import render
 
 
-@pytest.mark.parametrize("shape", [(1, 8), (8, 2), (3, 3), (513, 719), (5, 65539)])
+@pytest.mark.parametrize("shape", [(1, 8), (8, 2), (3, 3), (513, 719), (5, 65539), (3, 131075)])
 def test_vertex_normals_match_whole_mesh(monkeypatch, shape):
     p = np.random.default_rng(17).normal(size=(*shape, 3)).astype(np.float32)[:, ::-1]
     p[::13, ::17] = np.nan
@@ -16,7 +16,7 @@ def test_vertex_normals_match_whole_mesh(monkeypatch, shape):
     cross = np.cross
 
     def bounded_cross(x, y):
-        assert x.size == y.size <= 3 * max(65536, shape[1] - 2)
+        assert x.size == y.size <= 3 * 65536
         return cross(x, y)
 
     monkeypatch.setattr(np, "cross", bounded_cross)

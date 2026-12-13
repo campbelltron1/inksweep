@@ -79,13 +79,17 @@ def vertex_normals(p: np.ndarray) -> np.ndarray:
     h, w = p.shape[:2]
     if h < 3 or w < 3:
         return n
-    # Limit the differences and cross-product temporaries to 64K nodes or one wide row.
+    # Bound the difference and cross-product buffers even on very wide meshes.
     rows = max(1, 65536 // (w - 2))
-    for start in range(1, h - 1, rows):
-        stop = min(start + rows, h - 1)
-        xv = p[start:stop, 2:] - p[start:stop, :-2]
-        yv = p[start + 1:stop + 1, 1:-1] - p[start - 1:stop - 1, 1:-1]
-        n[start:stop, 1:-1] = np.cross(xv, yv)
+    for top in range(1, h - 1, rows):
+        bottom = min(top + rows, h - 1)
+        for left in range(1, w - 1, 65536):
+            right = min(left + 65536, w - 1)
+            # Include one neighbor on each side of the block for centered differences.
+            block = p[top - 1:bottom + 1, left - 1:right + 1]
+            xv = block[1:-1, 2:] - block[1:-1, :-2]
+            yv = block[2:, 1:-1] - block[:-2, 1:-1]
+            n[top:bottom, left:right] = np.cross(xv, yv)
     return n
 
 
