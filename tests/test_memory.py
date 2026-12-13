@@ -1462,6 +1462,49 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel, device
     assert retained.read_bytes() == saved
 
 
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("when", ["hash", "before_load", "load"])
+def test_reject_changed_checkpoint(monkeypatch, tmp_path, cached, when):
+    import pickle
+
+    from inksweep import runner
+
+    ck = runner.ck
+    path = tmp_path / "weights"
+    path.write_bytes(b"first")
+    pin = ck.Checkpoint("test", "unused", ck.sha256_file(path), path.name)
+    monkeypatch.setitem(ck.REGISTRY, pin.key, pin)
+    spec = fake_spec().with_options(checkpoints=[pin.key])
+    explicit = None if cached else {spec.name: [str(path)]}
+    original_hash = ck.sha256_file
+
+    def hash_file(filename):
+        digest = original_hash(filename)
+        if when == "hash":
+            path.write_bytes(b"other")
+        return digest
+
+    def load(files, device):
+        assert when == "load"
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"other")
+        replacement.replace(path)
+        return spec.load(files, device)
+
+    monkeypatch.setattr(ck, "sha256_file", hash_file)
+    with pytest.raises(RuntimeError, match="checkpoint changed"):
+        paths, records = runner.resolve_checkpoints([spec], str(tmp_path), False, explicit)
+        assert when != "hash"
+        if when == "before_load":
+            path.write_bytes(b"other")
+        files = pickle.loads(pickle.dumps(paths[spec.name]))  # as sent to a spawned worker
+        sweep = S.Sweep(surface(), tmp_path, S.SweepConfig(depths=[0]), device="cpu",
+                        checkpoint_hashes={spec.name: [records[spec.name][0]["sha256"]]})
+        sweep.run_reader(spec.with_options(load=load), files)
+    assert not list(tmp_path.rglob("*.tif"))
+    assert not list(tmp_path.rglob("*.json"))
+
+
 @pytest.mark.parametrize("change", ["replace", "mutate", "clear"])
 def test_sweep_snapshots_checkpoint_hashes(tmp_path, change):
     spec = fake_spec()

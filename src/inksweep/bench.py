@@ -232,7 +232,7 @@ def _measure_bench_config(surface: iox.SurfaceVolume, reader_checkpoints: Sequen
         load_s = None
         error = None
         try:
-            module = sweep.prepare_module(spec, spec.load(checkpoint_files, sweep.device))
+            module = sweep.load_module(spec, checkpoint_files)
             load_s = time.time() - tl
             sweep.run_reader(spec, checkpoint_files, module=module, on_map=recs.append)
         except Exception as exc:

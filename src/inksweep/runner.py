@@ -20,7 +20,7 @@ from . import io as iox
 from .readers import builtin_readers, load_plugin
 from .readers import checkpoints as ck
 from .readers.spec import ReaderSpec
-from .sweep import Sweep, SweepConfig, run_parallel
+from .sweep import Sweep, SweepConfig, _CheckpointPaths, run_parallel
 
 LOG = logging.getLogger("inksweep")
 
@@ -65,16 +65,22 @@ def resolve_checkpoints(specs: Sequence[ReaderSpec], ckpt_dir: str, download: bo
     explicit = explicit or {}
     for s in specs:
         if s.name in explicit:
-            files = [str(Path(p)) for p in explicit[s.name]]
-            paths[s.name] = files
+            files = _CheckpointPaths(str(Path(p)) for p in explicit[s.name])
             records[s.name] = [dict(path=Path(f).name, sha256=ck.sha256_file(f), source="given on the command line")
                                for f in files]
-            continue
-        if not s.checkpoints:
-            raise ValueError(f"{s.name}: no default checkpoint; pass --checkpoint {s.name}=PATH")
-        files = [str(ck.fetch(k, ckpt_dir, download)) for k in s.checkpoints]
+        else:
+            if not s.checkpoints:
+                raise ValueError(f"{s.name}: no default checkpoint; pass --checkpoint {s.name}=PATH")
+            # Populate missing entries first. Only new downloads need another digest after publication.
+            for k in s.checkpoints:
+                if k not in ck.REGISTRY or not ck.local_path(k, ckpt_dir).is_file():
+                    ck.fetch(k, ckpt_dir, download)
+            files = _CheckpointPaths(str(ck.local_path(k, ckpt_dir)) for k in s.checkpoints)
+            for k in s.checkpoints:
+                ck.fetch(k, ckpt_dir, download=False)
+            records[s.name] = ck.record(s.checkpoints)
+        files.check()
         paths[s.name] = files
-        records[s.name] = ck.record(s.checkpoints)
     return paths, records
 
 

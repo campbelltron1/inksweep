@@ -344,6 +344,21 @@ def _file_identity(path: Path) -> Optional[tuple[int, int, int, int, int]]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+class _CheckpointPaths(list):
+    """Carry the local file identities through worker spawn, keeping resume keys content-based."""
+
+    def __init__(self, paths: Iterable[str]) -> None:
+        super().__init__(paths)
+        self._snapshot = [(p, _file_identity(Path(p))) for p in self]
+
+    def check(self) -> None:
+        if len(self) != len(self._snapshot):
+            raise RuntimeError("checkpoint list changed")
+        for path, (original, identity) in zip(self, self._snapshot):
+            if path != original or identity is None or _file_identity(Path(path)) != identity:
+                raise RuntimeError(f"checkpoint changed during verification or loading: {original}")
+
+
 class Sweep:
     """GPU-resident sweep of one surface volume on one device."""
 
@@ -901,6 +916,15 @@ class Sweep:
         iox.write_json(marker_path, marker)
         return rec
 
+    def load_module(self, spec: ReaderSpec, paths: Any) -> torch.nn.Module:
+        if isinstance(paths, _CheckpointPaths):
+            paths.check()
+            module = spec.load(list(paths), self.device)
+            paths.check()
+        else:
+            module = spec.load(paths, self.device)
+        return self.prepare_module(spec, module)
+
     def prepare_module(self, spec: ReaderSpec, module: torch.nn.Module) -> torch.nn.Module:
         """Fast-mode module transforms (channels-last weights, torch.compile)."""
         if self.cfg.mode != "fast":
@@ -948,7 +972,7 @@ class Sweep:
         self._last_reader = spec.name                        # each reader's memory peaks start from its own needs
         t0 = time.time()
         if module is None:                                   # a module passed in is already prepared
-            module = self.prepare_module(spec, spec.load(checkpoint_paths, self.device))
+            module = self.load_module(spec, checkpoint_paths)
         LOG.info("%s: loaded in %.1fs; %d maps to do", spec.name, time.time() - t0, len(todo))
         with numerics(spec, self.cfg):
             for o, d in todo:
@@ -1000,7 +1024,7 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
                 if current != spec.name:
                     module = None
                     empty_cache(sweep.device)
-                    module = sweep.prepare_module(spec, spec.load(checkpoints[spec.name], sweep.device))
+                    module = sweep.load_module(spec, checkpoints[spec.name])
                     current = spec.name
             recs = sweep.run_reader(spec, checkpoints[spec.name], depths=[job.depth], orientations=[job.orientation],
                                     module=module)
