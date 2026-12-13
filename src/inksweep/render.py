@@ -673,6 +673,8 @@ def _valid_tiles(pts: np.ndarray, nrm: np.ndarray, tile: int):
     """Yield only nonempty tiles, with a validity mask local to the tile."""
     if pts.shape[:2] != nrm.shape[:2]:
         raise ValueError("points and normals must have the same grid shape")
+    if pts.shape[2:] != (3,) or nrm.shape[2:] != (3,):
+        raise ValueError("points and normals must have XYZ components")
     h, w = pts.shape[:2]
     for i in range(0, h, tile):
         for j in range(0, w, tile):
@@ -732,12 +734,19 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
         return i0, j0, None
     lo, hi = box
     vol = store.read_box(lo[2], hi[2], lo[1], hi[1], lo[0], hi[0])
-    sv = p[v][None] + offs[:, None, None] * n[v][None]
-    coords = np.stack([sv[..., 2] - lo[2], sv[..., 1] - lo[1], sv[..., 0] - lo[0]], 0).reshape(3, -1)
+    # Build SciPy's ZYX coordinates directly, without extra XYZ and stacked copies.
+    points, normals = p[v], n[v]
+    coords = np.empty((3, len(offs), len(points)), np.float64)
+    for axis, xyz in zip(coords, (2, 1, 0)):
+        np.multiply(offs[:, None], normals[:, xyz], out=axis)
+        axis += points[:, xyz]
+        axis -= lo[xyz]
+
+    # map_coordinates returns the CT's uint8 dtype, including for fractional offsets.
     vals = ndimage.map_coordinates(vol, coords, order=1, mode="constant", cval=0, prefilter=False)
-    blk = np.zeros((len(offs),) + v.shape, np.float32)
-    blk[:, v] = vals.reshape(len(offs), -1)
-    return i0, j0, np.clip(np.floor(blk + 1e-4), 0, 255).astype(np.uint8)   # C++ truncation (measured)
+    blk = np.zeros((len(offs),) + v.shape, np.uint8)
+    blk[:, v] = vals
+    return i0, j0, blk
 
 
 def _validate_layer_geometry(n_layers: int, step: float) -> None:

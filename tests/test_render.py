@@ -1359,3 +1359,37 @@ def test_skip_invalid_normals_before_layer_arithmetic(tmp_path):
     with np.errstate(invalid="raise"):
         layers = R.render_layers(points, normals, 3, args, procs=1, flip=True)
     np.testing.assert_array_equal(layers[:, 0], [[4, 0], [3, 0], [2, 0]])
+
+
+@pytest.mark.parametrize("operation", ["plan", "render"])
+def test_reject_broadcasting_a_single_normal_component(tmp_path, operation):
+    volume = make_volume(tmp_path, shape=(8, 8, 8))
+    args = (str(volume), tmp_path / "cache", 1)
+    store = R.ChunkStore(*args)
+    store.ensure([(0, 0, 0)])
+    points = np.full((1, 2, 3), 3.0)
+    normals = np.ones((1, 2, 1))
+    with pytest.raises(ValueError, match="XYZ"):
+        if operation == "plan":
+            R.plan_chunks(points, normals, np.array([-1., 1.]), store)
+        else:
+            R.render_layers(points, normals, 3, args, procs=1)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_render_fractional_offsets_in_zyx_order(tmp_path, dtype):
+    from scipy import ndimage
+
+    volume = np.random.default_rng(7).integers(0, 256, size=(17, 18, 19), dtype=np.uint8)
+    path = iox.write_zarr_layers(tmp_path / "volume.zarr", volume)
+    args = (str(path), tmp_path / "cache", 1)
+    R.ChunkStore(*args).ensure([(0, 0, 0)])
+    points = np.array([[[8.1, 5.2, 7.3], [np.nan] * 3, [7.4, 8.3, 9.2]]], dtype)
+    normals = np.array([[[0.6, 0., 0.8], [0.] * 3, [0., -0.8, 0.6]]], dtype)
+    layers = R.render_layers(points, normals, 4, args, step=0.75, flip=True, procs=1)
+
+    expected = np.zeros((4, 1, 3), np.uint8)
+    for i, offset in enumerate((np.arange(4) - 1.5) * 0.75):
+        xyz = points[0, ::2] - offset * normals[0, ::2]
+        expected[i, 0, ::2] = ndimage.map_coordinates(volume, xyz.T[::-1], order=1)
+    np.testing.assert_array_equal(layers, expected)
