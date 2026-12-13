@@ -243,6 +243,25 @@ def _chunk_file_size(path: Path) -> int:
     return info.st_size
 
 
+def _missing_chunk(root: str, path: str) -> bool:
+    # ENOENT can also mean a dangling link. Find the nearest existing
+    # entry without following links, then verify any linked parent resolves.
+    entry = path
+    while entry != root:
+        try:
+            mode = os.lstat(entry).st_mode
+        except FileNotFoundError:
+            entry = os.path.dirname(entry)
+            continue
+        if entry == path:
+            return False
+        if stat.S_ISLNK(mode):
+            os.stat(entry)
+        return True
+    os.stat(root)
+    return True
+
+
 class ChunkStore:
     """Level-0 chunks of an OME-Zarr v2 uint8 volume (local folder or HTTPS URL), cached on disk.
 
@@ -434,19 +453,8 @@ class ChunkStore:
         return self.cache / f"{c[0]}/{c[1]}/{c[2]}"
 
     def _is_sparse_chunk(self, key: str) -> bool:
-        # open() reports ENOENT for both missing chunks and dangling links.
-        # Find the first missing entry without following its final component.
-        path = str(self._level_target) if self._level_target else os.path.join(self.volume, str(self.level))
-        for part in key.split("/"):
-            parent = path
-            path = os.path.join(parent, part)
-            try:
-                os.lstat(path)
-            except FileNotFoundError:
-                # The parent must still resolve, including a linked directory.
-                os.stat(parent)
-                return True
-        return False
+        level = str(self._level_target) if self._level_target else os.path.join(self.volume, str(self.level))
+        return _missing_chunk(level, os.path.join(level, key))
 
     def _fetch(self, c: tuple[int, int, int]) -> None:
         k = self.key(c)
@@ -539,6 +547,8 @@ class ChunkStore:
         try:
             size = _chunk_file_size(p)
         except FileNotFoundError:
+            if not _missing_chunk(str(self.cache), str(p)):
+                raise
             return True
         self._check_size(p, size)
         return False
@@ -548,6 +558,8 @@ class ChunkStore:
         try:
             f = p.open("rb", buffering=0)
         except FileNotFoundError:
+            if not _missing_chunk(str(self.cache), str(p)):
+                raise
             return None
         with f:
             self._check_size(p, os.fstat(f.fileno()).st_size)

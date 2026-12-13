@@ -1491,6 +1491,37 @@ def test_ct_broken_source_is_retryable(tmp_path, sep, entry):
     assert store.chunk(key).item() == 42
 
 
+@pytest.mark.parametrize("entry", ["0/0/0", "0/0", "0"])
+def test_ct_broken_cache_link_does_not_become_fill(tmp_path, entry):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], "fill_value": 7,
+    }))
+    (level / "0.0.0").write_bytes(b"*")
+    store = R.ChunkStore(str(level.parent), tmp_path / "cache")
+    key = (0, 0, 0)
+    store.ensure([key])
+    link = store.cache / entry
+    target = link.rename(tmp_path / "target")
+    link.symlink_to(target, target_is_directory=target.is_dir())
+    assert store.ensure([key]) == 0
+    saved = target.rename(tmp_path / "offline")
+
+    with pytest.raises(FileNotFoundError):
+        store.read_box(0, 1, 0, 1, 0, 1)
+    store.absent.add(store.key(key))
+    with pytest.raises(FileNotFoundError):
+        store.still_absent(key)
+
+    saved.rename(target)
+    assert not store.still_absent(key)
+    assert store.read_box(0, 1, 0, 1, 0, 1).item() == 42
+    link.unlink()
+    assert store.still_absent(key)
+    assert store.read_box(0, 1, 0, 1, 0, 1).item() == 7
+
+
 def test_ct_sparse_chunk_under_working_link(tmp_path):
     level = tmp_path / "volume.zarr" / "0"
     level.mkdir(parents=True)
