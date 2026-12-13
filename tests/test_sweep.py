@@ -332,6 +332,29 @@ def test_tile_centres_prove_occupancy_but_cannot_rule_it_out(tmp_path, monkeypat
     assert [b.tolist() for b in batches] == [[[0, 0], [0, TILE]], [[0, TILE * 2]]]
 
 
+def test_padded_tiles_can_prove_occupancy_at_the_far_corner(tmp_path, monkeypatch):
+    spec = fake_spec()
+    pad = (TILE - 1, TILE - 1)
+    vol = np.ones((W_LAYERS, TILE, TILE), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    canvas = sweep.canvas(spec, 0, "forward", pad)
+
+    def reject_counts(*args):
+        pytest.fail("every tile reaches a nonzero pixel beyond the padding")
+
+    monkeypatch.setattr(sweep, "_box_counts", reject_counts)
+    batches = sweep.tile_batches(spec, canvas, None, pad, batch_size=4)
+    starts = [0, STRIDE, TILE - 1]
+    assert np.concatenate(batches).tolist() == [[y, x] for y in starts for x in starts]
+
+
+def test_clipped_corner_cannot_borrow_a_pixel_outside_the_tile(tmp_path):
+    vol = np.ones((W_LAYERS, TILE, TILE), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    origins = np.array([[-TILE, 0], [0, -TILE], [TILE, 0], [0, TILE], [1 - TILE, 1 - TILE], [TILE - 1, TILE - 1]])
+    assert sweep._occupied_tiles(sweep.occupancy, origins, TILE).tolist() == [False] * 4 + [True, True]
+
+
 def test_resampled_occupancy_scans_window_once(tmp_path, monkeypatch):
     spec = fake_spec()
     spec.voxel_size_um = 18.0

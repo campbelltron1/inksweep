@@ -409,12 +409,20 @@ class Sweep:
         # A hit proves occupancy. On CPU, probe the centres first when they cost less than a mask.
         if mask.device.type == "cpu" and 0 < origins.nbytes < mask.numel():
             h, w = mask.shape
-            y, x = (origins.astype(np.int64, copy=False) + tile // 2).T
+            origins = origins.astype(np.int64, copy=False)
+            y, x = (origins + tile // 2).T
             if y.min() >= 0 and y.max() < h and x.min() >= 0 and x.max() < w:
                 hits = mask.numpy()[y, x]
                 if hits.all():
                     return hits
-        # A missing or out-of-bounds centre says nothing about the rest of the tile.
+            # Top/left phase padding can cover the centre. Only clip the far corner
+            # to the mask if every tile overlaps it, so the sample stays in the tile.
+            y, x = origins.T
+            if y.min() > -tile and y.max() < h and x.min() > -tile and x.max() < w:
+                hits = mask.numpy()[np.minimum(y + (tile - 1), h - 1), np.minimum(x + (tile - 1), w - 1)]
+                if hits.all():
+                    return hits
+        # A missed probe says nothing about the rest of the tile.
         return self._box_counts(mask, origins, tile) > 0
 
     def tile_batches(self, spec: ReaderSpec, canvas: torch.Tensor, need: Optional[np.ndarray], pad: tuple[int, int],
