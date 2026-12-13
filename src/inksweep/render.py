@@ -45,7 +45,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from functools import partial
-from itertools import islice, product
+from itertools import chain, islice, product
 from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
@@ -669,34 +669,41 @@ def _tile_box(p: np.ndarray, n: np.ndarray, v: np.ndarray, offs: np.ndarray,
     return np.array(lo, dtype=np.intp), np.array(hi, dtype=np.intp)
 
 
+def _valid_tiles(pts: np.ndarray, nrm: np.ndarray, tile: int):
+    """Yield only nonempty tiles, with a validity mask local to the tile."""
+    if pts.shape[:2] != nrm.shape[:2]:
+        raise ValueError("points and normals must have the same grid shape")
+    h, w = pts.shape[:2]
+    for i in range(0, h, tile):
+        for j in range(0, w, tile):
+            p = pts[i:i + tile, j:j + tile]
+            n = nrm[i:i + tile, j:j + tile]
+            valid = np.isfinite(p).all(-1) & np.isfinite(n).all(-1)
+            if valid.any():
+                yield i, j, p, n, valid
+
+
 def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: ChunkStore,
                 tile: int = 64, max_span: int = 1500) -> list[tuple[int, int, int]]:
     """Level-0 chunks a render reads (the same read boxes as :func:`render_layers`)."""
     if tile < 1:
         raise ValueError("tile size must be positive")
-    valid = np.isfinite(pts).all(-1) & np.isfinite(nrm).all(-1)
     keys = set()
     cz, cy, cx = store.chunks
     shape_xyz = store.shape[::-1]
-    H, W = valid.shape
-    for i0 in range(0, H, tile):
-        for j0 in range(0, W, tile):
-            v = valid[i0:i0 + tile, j0:j0 + tile]
-            if not v.any():
-                continue
-            box = _tile_box(pts[i0:i0 + tile, j0:j0 + tile], nrm[i0:i0 + tile, j0:j0 + tile],
-                            v, offs, max_span)
-            if box is None:
-                continue
-            lo, hi = box
-            lo = np.maximum(lo, 0)
-            hi = np.minimum(hi, shape_xyz)
-            if np.any(lo >= hi):
-                continue
-            for a in range(lo[2] // cz, (hi[2] - 1) // cz + 1):
-                for b in range(lo[1] // cy, (hi[1] - 1) // cy + 1):
-                    for c in range(lo[0] // cx, (hi[0] - 1) // cx + 1):
-                        keys.add((a, b, c))
+    for _, _, p, n, valid in _valid_tiles(pts, nrm, tile):
+        box = _tile_box(p, n, valid, offs, max_span)
+        if box is None:
+            continue
+        lo, hi = box
+        lo = np.maximum(lo, 0)
+        hi = np.minimum(hi, shape_xyz)
+        if np.any(lo >= hi):
+            continue
+        for a in range(lo[2] // cz, (hi[2] - 1) // cz + 1):
+            for b in range(lo[1] // cy, (hi[1] - 1) // cy + 1):
+                for c in range(lo[0] // cx, (hi[0] - 1) // cx + 1):
+                    keys.add((a, b, c))
     return sorted(keys)
 
 
@@ -725,8 +732,7 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
         return i0, j0, None
     lo, hi = box
     vol = store.read_box(lo[2], hi[2], lo[1], hi[1], lo[0], hi[0])
-    s = p[None] + offs[:, None, None, None] * n[None]
-    sv = s[:, v]
+    sv = p[v][None] + offs[:, None, None] * n[v][None]
     coords = np.stack([sv[..., 2] - lo[2], sv[..., 1] - lo[1], sv[..., 0] - lo[0]], 0).reshape(3, -1)
     vals = ndimage.map_coordinates(vol, coords, order=1, mode="constant", cval=0, prefilter=False)
     blk = np.zeros((len(offs),) + v.shape, np.float32)
@@ -762,24 +768,19 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
     h, w = pts.shape[:2]
     _validate_render_allocations(n_layers, h, w)
     offs = (np.arange(n_layers) - 0.5 * (n_layers - 1)) * step
-    d = -nrm if flip else nrm
     out = np.zeros((n_layers, h, w), np.uint8)
-    valid = np.isfinite(pts).all(-1) & np.isfinite(d).all(-1)
-    jobs = []
-    for i0 in range(0, h, tile):
-        for j0 in range(0, w, tile):
-            v = valid[i0:i0 + tile, j0:j0 + tile]
-            if v.any():
-                jobs.append((i0, j0, pts[i0:i0 + tile, j0:j0 + tile], d[i0:i0 + tile, j0:j0 + tile], v, offs,
-                             max_span))
-    if not jobs:
+    jobs = ((i, j, p, -n if flip else n, valid, offs, max_span)
+            for i, j, p, n, valid in _valid_tiles(pts, nrm, tile))
+    # Preserve the empty and single-tile fast paths without collecting every job.
+    first = list(islice(jobs, 2))
+    if not first:
         return out
-    if procs > 1 and len(jobs) > 1:
+    remaining = chain(first, jobs)
+    if procs > 1 and len(first) > 1:
         render_tile = partial(_render_worker_tile, store_args)
         # A lost worker breaks the executor and fails its pending futures.
         with ProcessPoolExecutor(max_workers=procs, mp_context=mp.get_context("fork"),
                                  initializer=_reset_worker_store) as pool:
-            remaining = iter(jobs)
             pending = {pool.submit(render_tile, job) for job in islice(remaining, procs)}
             while pending:
                 completed, pending = wait(pending, return_when=FIRST_COMPLETED)
@@ -790,7 +791,7 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
                 pending.update(pool.submit(render_tile, job) for job in islice(remaining, len(completed)))
     else:
         store = ChunkStore(*store_args)
-        for job in jobs:
+        for job in remaining:
             i0, j0, blk = _render_tile(store, job)
             if blk is not None:
                 out[:, i0:i0 + blk.shape[1], j0:j0 + blk.shape[2]] = blk
@@ -990,7 +991,7 @@ def cmd_render(a: argparse.Namespace) -> int:
         _check_ct_output_paths(out, a.volume, a.cache)
     # The chunk bounds only depend on the outermost layers.
     endpoints = (np.array([0, a.layers - 1]) - 0.5 * (a.layers - 1)) * a.step
-    keys = plan_chunks(pts, -nrm if flip else nrm, endpoints, store)
+    keys = plan_chunks(pts, nrm, -endpoints if flip else endpoints, store)
     missing = [k for k in keys if not store.path(k).exists() and store.key(k) not in store.absent]
     decoded_bytes = len(missing) * store.chunk_bytes
     outward_share = fout if npx else None

@@ -1319,3 +1319,43 @@ def test_ct_export_rejects_nonstandard_array_json_before_cache_claim(tmp_path, c
     metadata.write_bytes(metadata.read_bytes().replace(constant.encode(), b'"NaN"'))
     R.export_level(str(volume), cache, dest)
     assert (dest / "0" / ".zarray").read_bytes() == metadata.read_bytes()
+
+
+@pytest.mark.parametrize("operation", ["plan", "render"])
+def test_check_finite_coordinates_one_tile_at_a_time(monkeypatch, operation):
+    points = np.zeros((13, 17, 3), np.float32)
+    normals = np.full_like(points, np.nan)
+    isfinite = np.isfinite
+
+    def bounded(values):
+        assert values.size <= 4 * 4 * 3
+        return isfinite(values)
+
+    monkeypatch.setattr(np, "isfinite", bounded)
+    if operation == "plan":
+        from types import SimpleNamespace
+
+        store = SimpleNamespace(chunks=(8, 8, 8), shape=(8, 8, 8))
+        assert R.plan_chunks(points, normals, np.array([0.]), store, tile=4) == []
+    else:
+        # With no valid pixels there should be no CT access or workers.
+        layers = R.render_layers(points, normals, 3, (), tile=4, procs=2, flip=True)
+        assert layers.shape == (3, 13, 17)
+        assert not layers.any()
+
+
+def test_reject_mismatched_render_grids_before_reading_ct():
+    points = np.zeros((3, 3, 3), np.float32)
+    with pytest.raises(ValueError, match="same grid shape"):
+        R.render_layers(points, points[:1], 1, (), tile=1, procs=1)
+
+
+def test_skip_invalid_normals_before_layer_arithmetic(tmp_path):
+    volume = make_volume(tmp_path, shape=(8, 8, 8))
+    args = (str(volume), tmp_path / "cache", 1)
+    R.ChunkStore(*args).ensure([(0, 0, 0)])
+    points = np.array([[[3., 3., 3.], [4., 4., 4.]]])
+    normals = np.array([[[0., 0., 1.], [np.inf, 0., 0.]]])
+    with np.errstate(invalid="raise"):
+        layers = R.render_layers(points, normals, 3, args, procs=1, flip=True)
+    np.testing.assert_array_equal(layers[:, 0], [[4, 0], [3, 0], [2, 0]])
