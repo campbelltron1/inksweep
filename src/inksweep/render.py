@@ -295,7 +295,18 @@ class ChunkStore:
         self.cache.mkdir(parents=True, exist_ok=True)
         self.absent_file = self.cache / ".absent"
         self._check_cache_source()
-        self.absent = set(self.absent_file.read_text().split()) if load_absent and self.absent_file.exists() else set()
+        self.absent: set[str] = set()
+        if load_absent and self.absent_file.exists():
+            # Carry a key across block boundaries without materializing the full history.
+            partial = ""
+            with self.absent_file.open() as history:
+                while block := history.read(64 * 1024):
+                    keys = (partial + block).split()
+                    partial = "" if block[-1].isspace() else keys.pop()
+                    self.absent.update(keys)
+                    del keys
+            if partial:
+                self.absent.add(partial)
         self.lock = threading.Lock()
         self.fetched_bytes = 0
 
@@ -375,9 +386,15 @@ class ChunkStore:
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
                     with self.lock:
+                        with self.absent_file.open("a+b") as f:
+                            # Keep the last key intact if the file lacks a final newline.
+                            prefix = b""
+                            if f.tell():
+                                f.seek(-1, os.SEEK_END)
+                                if not f.read(1).isspace():
+                                    prefix = b"\n"
+                            f.write(prefix + k.encode() + b"\n")
                         self.absent.add(k)
-                        with open(self.absent_file, "a") as f:
-                            f.write(k + "\n")
                     return
                 if 400 <= exc.code < 500 and exc.code not in (408, 429):
                     raise

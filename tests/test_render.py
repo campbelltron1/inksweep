@@ -220,13 +220,13 @@ def test_sampling_skips_fetch_history(tmp_path, monkeypatch, procs):
     store.ensure([(0, 0, 0)])
     store.absent_file.write_text("0.0.1\n")
     assert R.ChunkStore(*args).absent == {"0.0.1"}
-    read_text = Path.read_text
+    open_file = Path.open
 
-    def checked_read(path, *args, **kwargs):
+    def checked_open(path, *args, **kwargs):
         assert path != store.absent_file
-        return read_text(path, *args, **kwargs)
+        return open_file(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", checked_read)
+    monkeypatch.setattr(Path, "open", checked_open)
     points = np.array([[[1., 1., 1.], [1., 1., 2.]]])
     layers = R.render_layers(points, np.zeros_like(points), 1, args, tile=1, procs=procs)
     np.testing.assert_array_equal(layers, [[[1, 2]]])
@@ -393,6 +393,27 @@ def test_ct_cache_preserves_source_only_claim(tmp_path):
         R.ChunkStore(str(vol), cache)
     assert marker.read_text() == legacy
     assert store.path(key).read_bytes() == saved
+
+
+def test_absent_history_reopen_after_404(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+
+    def missing(store, key):
+        if key == "0/.zarray":
+            return json.dumps(dict(dtype="|u1", shape=[1, 1, 4], chunks=[1, 1, 1])).encode()
+        raise HTTPError(key, 404, "missing", None, None)
+
+    monkeypatch.setattr(R.ChunkStore, "_get_bytes", missing)
+    args = ("https://example.invalid/ct.zarr", tmp_path, 1)
+    history = R.ChunkStore(*args).absent_file
+    # The second distinct key crosses a read boundary. The final key has no trailing newline.
+    original = b"0.0.0\r\n" * 10922 + b"0.0.1\t0.0.2"
+    history.write_bytes(original)
+    store = R.ChunkStore(*args)
+    assert store.absent == {"0.0.0", "0.0.1", "0.0.2"}
+    assert history.read_bytes() == original
+    assert store.ensure([(0, 0, 3)]) == 1
+    assert R.ChunkStore(*args).absent == {"0.0.0", "0.0.1", "0.0.2", "0.0.3"}
 
 
 @pytest.mark.parametrize("status", [403, 404])
