@@ -201,8 +201,10 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
     * ``npz:PATH[:VALUES[:NODE_PX]]``: a node-source file as written by ``build_concat.py`` (array ``source`` per
       mesh node); pixels of nodes whose source is in ``VALUES`` (default ``1,4``: the w047 half and its transition
       strip in the PHerc. 343 segment) are True; one node covers ``NODE_PX`` x ``NODE_PX`` pixels (default 20);
-    * ``npy:PATH``: a boolean (or 0/1) array of the render shape;
-    * ``tif:PATH``: non-zero pixels of an image of the render shape.
+    * ``npy:PATH``: a boolean or finite numeric array of the render shape;
+    * ``tif:PATH``: one image of the render shape. Use the stored samples or palette indices.
+
+    For NPY and TIFF masks, zero selects the first phase and nonzero values select the second.
     """
     kind, _, rest = spec.partition(":")
     h, w = (int(v) for v in shape)

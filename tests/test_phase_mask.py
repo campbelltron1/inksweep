@@ -111,6 +111,22 @@ def test_render_mask_keeps_nonzero_pixels_and_checks_shape(tmp_path, kind):
         load_phase_mask(f"{kind}:{path}", (3, 2))
 
 
+def test_one_bit_tiff_mask_uses_stored_bits(tmp_path):
+    path = tmp_path / "mask.tif"
+    bits = np.array([[False, True, False], [True, True, False]])
+    tifffile.imwrite(path, bits, photometric="miniswhite")
+    np.testing.assert_array_equal(load_phase_mask(f"tif:{path}", bits.shape), bits)
+
+
+def test_palette_tiff_mask_uses_indices(tmp_path):
+    path = tmp_path / "mask.tif"
+    indices = np.array([[0, 1, 2], [2, 0, 1]], dtype=np.uint8)
+    palette = np.zeros((3, 256), dtype=np.uint16)
+    palette[:, 0] = 65535  # Index zero is white, both nonzero indices are black.
+    tifffile.imwrite(path, indices, photometric="palette", colormap=palette)
+    np.testing.assert_array_equal(load_phase_mask(f"tif:{path}", indices.shape), indices != 0)
+
+
 def test_single_node_can_cover_the_entire_render(tmp_path):
     path = tmp_path / "nodes.npz"
     np.savez(path, source=np.array([[4, 0]]))

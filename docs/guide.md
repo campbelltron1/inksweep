@@ -98,6 +98,10 @@ status is 1 when a check failed; `--json` prints the checks for a bug report.
    `inksweep compare-render YOURS.zarr sv` shows how it differs from inksweep's render of the same mesh.
 9. **Tile phases:** `--phase 0,0 --phase 40,200 --phase-merge mean` averages two tile grids, so that a letter's maps do
    not depend on where it falls in the grid; the recipe's `select` merge is specific to its joined segment.
+   To select phases with your own mask, use `--phase-merge select` with `--phase-mask npy:mask.npy` or
+   `--phase-mask tif:mask.tif`. Match the render's height and width. Zero selects the first phase and any finite
+   nonzero value selects the second. For TIFFs, check the stored values. A viewer can show zero as white or
+   display different palette indices as the same colour.
 
 ## Commands
 
