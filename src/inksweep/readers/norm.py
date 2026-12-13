@@ -162,16 +162,39 @@ class RobustMadGPU:
         if bool(fallback.any()):
             rows = torch.nonzero(fallback).flatten().cpu().tolist()
             self.n_fallback += len(rows)
-            host = patches[rows].cpu().numpy()
-            if len(rows) > 1 and self.threads > 1:                     # numpy releases the GIL in these steps
+            self._fill_fallbacks(patches, x, rows)
+        return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+
+    def _fill_fallbacks(self, patches: torch.Tensor, x: torch.Tensor, rows: list[int]) -> None:
+        if patches.device.type == "cpu":
+            # The reference copies its input. Read each patch in place and write the result
+            # to its own output row without gathering or stacking the fallback batch.
+            source = patches.resolve_neg().numpy()
+            target = x.numpy()
+
+            def fill(i: int) -> None:
+                target[i] = normalize_robust_reference(source[i], *self.percentiles)
+
+            if len(rows) > 1 and self.threads > 1:
                 from concurrent.futures import ThreadPoolExecutor
 
                 with ThreadPoolExecutor(min(self.threads, len(rows))) as pool:
-                    refs = list(pool.map(lambda a: normalize_robust_reference(a, *self.percentiles), host))
+                    list(pool.map(fill, rows))
             else:
-                refs = [normalize_robust_reference(a, *self.percentiles) for a in host]
-            x[rows] = torch.from_numpy(np.stack(refs)).to(device)
-        return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+                for i in rows:
+                    fill(i)
+            return
+
+        # Keep transfers batched on accelerators.
+        host = patches[rows].cpu().numpy()
+        if len(rows) > 1 and self.threads > 1:                     # numpy releases the GIL in these steps
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(min(self.threads, len(rows))) as pool:
+                refs = list(pool.map(lambda a: normalize_robust_reference(a, *self.percentiles), host))
+        else:
+            refs = [normalize_robust_reference(a, *self.percentiles) for a in host]
+        x[rows] = torch.from_numpy(np.stack(refs)).to(patches.device)
 
 
 def robust_mad(patches: torch.Tensor, normaliser: Optional[RobustMadGPU] = None) -> torch.Tensor:

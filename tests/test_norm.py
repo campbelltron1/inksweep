@@ -96,6 +96,30 @@ def test_mixed_batch_and_fallback_count():
     assert norm.n_fallback >= 2                       # mostly_zero and constant take the fallback branch
 
 
+@pytest.mark.parametrize("threads", [1, 2])
+def test_cpu_fallback_reads_strided_rows_without_staging_a_batch(monkeypatch, threads):
+    from inksweep.readers import norm
+
+    rng = np.random.default_rng(7)
+    kinds = ["mostly_zero", "uniform", "constant", "ct", "mostly_zero"]
+    data = np.stack([patches(rng, (5, 16, 32), k) for k in kinds], axis=1)
+    batch = data.swapaxes(0, 1)[..., 1::2]
+    before = batch.copy()
+    expected = np.stack([villa_normalize_robust(row) for row in batch])
+
+    def check_row(row, *percentiles):
+        assert np.shares_memory(row, batch)
+        return normalize_robust_reference(row, *percentiles)
+
+    monkeypatch.setattr(norm, "normalize_robust_reference", check_row)
+    normaliser = RobustMadGPU(batch[0].size)
+    normaliser.threads = threads
+    got = normaliser(torch.from_numpy(batch)).numpy()
+    assert normaliser.n_fallback == 3
+    assert np.array_equal(got, expected)
+    assert np.array_equal(batch, before)
+
+
 def test_against_installed_villa():
     norm_mod = pytest.importorskip("vesuvius.image_proc.intensity.normalization")
     rng = np.random.default_rng(4)
