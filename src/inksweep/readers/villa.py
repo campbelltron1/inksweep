@@ -143,7 +143,16 @@ def _load(paths: Any, device: torch.device | str, *, kind: str, members: int, ex
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]
     paths = [str(p) for p in paths]
-    per = len(paths) // members
+    if members < 1:
+        raise ValueError("a villa reader needs at least one member")
+    if kind == "pth":
+        per = 1
+    elif kind in ("safetensors+json", "safetensors+pth"):
+        per = 2
+    else:
+        raise ValueError(f"unknown payload kind {kind!r}")
+    if len(paths) != per * members:
+        raise ValueError(f"{kind}: expected {per * members} checkpoint file(s) for {members} member(s), got {len(paths)}")
     models, infos = [], []
     for m in range(members):
         group = paths[m * per:(m + 1) * per]

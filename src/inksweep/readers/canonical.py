@@ -58,7 +58,10 @@ def _import_decoder_module() -> Any:
 
 def _load(paths: Any, device: torch.device | str) -> nn.Module:
     """villa ``model_resnet3d_3d_decoder.load_model`` without its DataParallel wrapping, missing weights fatal."""
-    path = str(list(paths)[0]) if not isinstance(paths, (str, os.PathLike)) else str(paths)
+    paths = [paths] if isinstance(paths, (str, os.PathLike)) else list(paths)
+    if len(paths) != 1:
+        raise ValueError(f"canonical_2um: expected 1 checkpoint file, got {len(paths)}")
+    path = str(paths[0])
     mod = _import_decoder_module()
     checkpoint = load_torch(path)
     state = mod._strip_known_prefixes(mod._extract_state_dict(checkpoint))
