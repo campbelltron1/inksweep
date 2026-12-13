@@ -192,8 +192,10 @@ def mask_to_grid(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     m = np.asarray(mask, dtype=bool)
     if m.shape == tuple(shape):
         return m
-    return cv2.resize(m.astype(np.uint8), (int(shape[1]), int(shape[0])),
-                      interpolation=cv2.INTER_NEAREST).astype(bool)
+    # OpenCV takes bytes. Nearest-neighbour copies them without arithmetic.
+    resized = cv2.resize(m.view(np.uint8), (int(shape[1]), int(shape[0])), interpolation=cv2.INTER_NEAREST)
+    # Normalize even noncanonical true bytes in place.
+    return np.not_equal(resized, 0, out=resized.view(bool))
 
 
 def crop_offsets(padded_shape: tuple[int, int], plain_shape: tuple[int, int],

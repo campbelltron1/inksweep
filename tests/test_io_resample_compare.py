@@ -123,6 +123,29 @@ def test_resample_gpu_close_to_cpu(native):
     assert (cpu == gpu).mean() > 0.99
 
 
+@pytest.mark.parametrize("shape", [(3, 5), (21, 27)])
+def test_mask_to_grid_reuses_input_and_resize_buffers(monkeypatch, shape):
+    import cv2
+
+    # Include noncanonical true bytes and a read-only, strided input.
+    pixels = np.arange(120, dtype=np.uint8).reshape(10, 12) % 3 * 127
+    mask = pixels[::-1, ::2].view(bool)
+    mask.flags.writeable = False
+    resize = cv2.resize
+    expected = resize(mask.astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST).astype(bool)
+    buffers = []
+
+    def capture(src, *args, **kwargs):
+        assert np.shares_memory(src, mask)
+        buffers.append(resize(src, *args, **kwargs))
+        return buffers[-1]
+
+    monkeypatch.setattr(cv2, "resize", capture)
+    result = R.mask_to_grid(mask, shape)
+    assert result.dtype == bool and np.shares_memory(result, buffers[0])
+    np.testing.assert_array_equal(result.view(np.uint8), expected.view(np.uint8))
+
+
 def test_to_render_grid_is_cv2_linear():
     import cv2
 
