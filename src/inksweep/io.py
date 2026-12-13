@@ -225,6 +225,8 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
                 raise ValueError(f"phase mask archive must contain a source array: {path}") from exc
         if not isinstance(source, np.ndarray) or source.ndim != 2:
             raise ValueError(f"phase mask source must be two-dimensional: {path}")
+        if source.dtype.kind not in "buifc":
+            raise ValueError(f"{path}: expected numeric phase mask source values, got {source.dtype}")
 
         # Select nodes before expanding. Clip the last row and column to the render.
         hh, ww = min(h, source.shape[0] * node_px), min(w, source.shape[1] * node_px)
@@ -266,6 +268,8 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
         raise ValueError(f"unknown phase-mask spec {spec!r} (npz:, npy: or tif:)")
     if mask.shape != (h, w):
         raise ValueError(f"phase mask {mask.shape} != render {(h, w)}")
+    if mask.dtype.kind not in "buifc":
+        raise ValueError(f"{rest}: expected a numeric phase mask, got {mask.dtype}")
     if mask.dtype.kind in "fc":
         # NaN and infinities are truthy. Reuse the finite check as the output buffer.
         selected = np.isfinite(mask)

@@ -76,6 +76,19 @@ def test_missing_or_non_array_source(tmp_path):
         load_phase_mask(f"npz:{path}", (2, 3))
 
 
+@pytest.mark.parametrize("kind", ["npy", "npz"])
+@pytest.mark.parametrize("dtype", ["U1", "S1"])
+def test_text_digits_are_not_phase_labels(tmp_path, kind, dtype):
+    path = tmp_path / f"mask.{kind}"
+    data = np.array([["0", "1"]], dtype=dtype)
+    if kind == "npz":
+        np.savez(path, source=data)
+    else:
+        np.save(path, data)
+    with pytest.raises(ValueError, match=rf"mask\.{kind}.*numeric"):
+        load_phase_mask(f"{kind}:{path}", data.shape)
+
+
 def test_wrong_mask_format(tmp_path):
     mask = np.ones((2, 3))
     np.save(tmp_path / "mask.npy", mask)
