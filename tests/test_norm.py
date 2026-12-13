@@ -126,3 +126,27 @@ def test_cpu_histograms_count_bytes_without_widening_the_batch(monkeypatch):
     assert counts.dtype == torch.int64
     assert np.array_equal(counts.numpy(), expected)
     assert torch.equal(flat, before)
+
+
+def test_cpu_releases_flattened_copy_after_counting(monkeypatch):
+    import weakref
+    from inksweep.readers import norm
+
+    batch = torch.arange(256, dtype=torch.uint8).repeat(4, 2, 16).transpose(0, 1)
+    normaliser = RobustMadGPU(batch[0].numel())
+    histograms, percentile = norm._histograms, normaliser._percentile
+    copies = []
+
+    def count(flat):
+        assert flat.data_ptr() != batch.data_ptr()
+        copies.append(weakref.ref(flat))
+        return histograms(flat)
+
+    def check_released(*args):
+        assert copies and copies[0]() is None
+        return percentile(*args)
+
+    monkeypatch.setattr(norm, "_histograms", count)
+    monkeypatch.setattr(normaliser, "_percentile", check_released)
+    result = normaliser(batch)
+    assert np.array_equal(result.numpy(), np.stack([villa_normalize_robust(row.numpy()) for row in batch]))

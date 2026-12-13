@@ -169,6 +169,8 @@ class RobustMadGPU:
             raise ValueError(f"patches hold {flat.shape[1]} values, normaliser was built for {self.n}")
         device = flat.device
         hist = _histograms(flat)
+        if device.type == "cpu":
+            del flat  # reshaping a strided batch can copy it all; only the histogram is needed below
         cum = hist.cumsum(1)
         lo64, hi64 = (self._percentile(cum, q, first, last) for q, first, last in self.windows)
         lo, hi = lo64.to(torch.float32).to(device), hi64.to(torch.float32).to(device)   # np.clip bounds in float32
