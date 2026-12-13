@@ -1813,7 +1813,7 @@ def test_sweep_checks_voxel_size_before_surface_read(tmp_path, monkeypatch, valu
         S.Sweep(source, tmp_path, S.SweepConfig(depths=[0]), device="cpu")
 
 
-@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, complex(0, np.nan)])
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, complex(0, np.nan), "0", b"0"])
 def test_select_checks_mask_values_before_surface_read(tmp_path, monkeypatch, value):
     source = surface()
     cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")

@@ -373,6 +373,8 @@ class Sweep:
         if cfg.phase_merge == "select":
             if phase_mask is None or phase_mask.shape != (surface.height, surface.width):
                 raise ValueError("a select merge needs a phase mask of the render shape")
+            if phase_mask.dtype.kind not in "buifc":
+                raise ValueError(f"expected a numeric phase mask, got {phase_mask.dtype}")
             if phase_mask.dtype.kind in "fc":
                 # NaN and infinity select the second phase when cast to bool. Reuse the
                 # validation buffer for the private, contiguous mask used by the digest.
