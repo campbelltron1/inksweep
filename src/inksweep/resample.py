@@ -145,8 +145,13 @@ def _apply_taps(x: torch.Tensor, idx: np.ndarray, w: np.ndarray, dim: int) -> to
     shape[dim] = -1
     out = None
     for k in range(idx.shape[1]):
-        term = x.index_select(dim, ti[:, k]) * tw[:, k].view(shape)
-        out = term if out is None else out + term
+        # index_select owns its storage. Keep the first gather as the accumulator.
+        term = x.index_select(dim, ti[:, k]).mul_(tw[:, k].view(shape))
+        if out is None:
+            out = term
+        else:
+            out.add_(term)
+        del term
     return out
 
 
@@ -158,9 +163,12 @@ def resample_window_gpu(volume: torch.Tensor, positions: np.ndarray, native_um: 
     lo = np.floor(positions).astype(np.int64)
     frac = torch.from_numpy((positions - lo).astype(np.float32)).to(volume.device)
     hi = np.minimum(lo + 1, depth - 1)
-    a = volume[torch.from_numpy(lo).to(volume.device)].to(torch.float32)
-    b = volume[torch.from_numpy(hi).to(volume.device)].to(torch.float32)
-    planes = a * (1 - frac)[:, None, None] + b * frac[:, None, None]
+    # Weight the two gathered copies separately to preserve float32 rounding.
+    planes = volume[torch.from_numpy(lo).to(volume.device)].to(torch.float32)
+    planes.mul_((1 - frac)[:, None, None])
+    upper = volume[torch.from_numpy(hi).to(volume.device)].to(torch.float32)
+    planes.add_(upper.mul_(frac[:, None, None]))
+    del upper
     pr, pc = (int(v) for v in pad)
     if pr or pc:
         planes = torch.nn.functional.pad(planes, (pc, 0, pr, 0))
@@ -171,7 +179,7 @@ def resample_window_gpu(volume: torch.Tensor, positions: np.ndarray, native_um: 
     ix, wx = taps(wp, nw)
     planes = _apply_taps(planes, ix, wx, dim=2)          # OpenCV resizes horizontally first, then vertically
     planes = _apply_taps(planes, iy, wy, dim=1)
-    return torch.clamp(planes, 0, 255).to(torch.uint8)  # float -> uint8 conversion truncates (as astype)
+    return planes.clamp_(0, 255).to(torch.uint8)  # float -> uint8 conversion truncates (as astype)
 
 
 def to_render_grid(map_model: np.ndarray, shape: tuple[int, int]) -> np.ndarray:

@@ -86,6 +86,46 @@ def test_resample_cpu_is_hecate_prep(native, d):
     assert np.array_equal(ours, ref)
 
 
+@pytest.mark.parametrize("native,pad", [(2.4, (0, 0)), (8.64, (4, 20)), (9.362, (0, 0)), (12.0, (3, 5))])
+def test_gpu_resample_keeps_float32_order_and_input(native, pad):
+    # Run the tensor path on CPU too. Include repeated indices, a partial step and the final layer.
+    volume = torch.arange(7 * 23 * 62).to(torch.uint8).reshape(7, 23, 62)[:, :, ::2]
+    original = volume.clone()
+    positions = np.array([0, 1.25, 1.25, 3.9, 6])
+    lo = torch.from_numpy(np.floor(positions).astype(np.int64))
+    frac = torch.from_numpy(positions).sub(lo).float()[:, None, None]
+    expected = volume[lo].float() * (1 - frac) + volume[(lo + 1).clamp_max(6)].float() * frac
+    expected = torch.nn.functional.pad(expected, (pad[1], 0, pad[0], 0))
+    height, width = R.resampled_shape(*expected.shape[1:], native, 9.6)
+    taps = R._area_taps if native / 9.6 < 0.95 else R._linear_taps
+    for dim, length in [(2, width), (1, height)]:
+        idx, weights = taps(expected.shape[dim], length)
+        shape = [1, 1, 1]
+        shape[dim] = length
+        terms = [expected.index_select(dim, torch.from_numpy(i)) * torch.from_numpy(w).float().view(shape)
+                 for i, w in zip(idx.T, weights.T)]
+        expected = sum(terms)
+    actual = R.resample_window_gpu(volume, positions, native, 9.6, pad)
+    assert torch.equal(actual, expected.clamp(0, 255).to(torch.uint8))
+    assert torch.equal(volume, original)
+
+
+def test_apply_taps_accumulates_in_first_gather(monkeypatch):
+    gather = torch.Tensor.index_select
+    buffers = []
+
+    def capture(*args, **kwargs):
+        result = gather(*args, **kwargs)
+        buffers.append(result)
+        return result
+
+    monkeypatch.setattr(torch.Tensor, "index_select", capture)
+    x = torch.arange(15, dtype=torch.float32).view(1, 3, 5)
+    idx, weights = R._area_taps(5, 2)
+    result = R._apply_taps(x, idx, weights, dim=2)
+    assert result.data_ptr() == buffers[0].data_ptr()
+
+
 def test_resample_padded_canvas_equals_physical_padding():
     rng = np.random.default_rng(2)
     vol = rng.integers(0, 255, size=(66, 100, 150), dtype=np.uint8)
