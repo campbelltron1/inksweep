@@ -1148,3 +1148,33 @@ def test_fractional_limit_in_both_comparison_summaries(tmp_path, capsys, limit, 
     assert text in (tmp_path / "compare.md").read_text()
     report = json.loads((tmp_path / "compare.json").read_text())
     assert report["summary"]["criteria"]["max_abs_diff"] == limit
+
+
+@pytest.mark.parametrize("kind", ["palette", "series", "pages", "rgb"])
+def test_ambiguous_tiff_reference_fails_before_decode(tmp_path, monkeypatch, kind):
+    image = np.arange(35, dtype=np.uint8).reshape(5, 7)
+    path = tmp_path / "reference.tif"
+    if kind == "palette":
+        lut = np.tile(np.arange(255, -1, -1, dtype=np.uint16) * 257, (3, 1))
+        tifffile.imwrite(path, image, photometric="palette", colormap=lut)
+    elif kind == "series":
+        with tifffile.TiffWriter(path) as tif:
+            tif.write(image)
+            tif.write(255 - image)
+    elif kind == "pages":
+        tifffile.imwrite(path, np.stack((image, 255 - image)), photometric="minisblack")
+    else:
+        tifffile.imwrite(path, np.repeat(image[..., None], 3, axis=2), photometric="rgb")
+
+    monkeypatch.setattr(tifffile.TiffFile, "asarray", lambda *a, **kw: pytest.fail("decoded ambiguous TIFF"))
+    with pytest.raises(OSError, match=r"reference\.tif.*(palette|single 2D)"):
+        compare.read_reference(path)
+
+
+def test_reference_pyramid_uses_full_resolution(tmp_path):
+    image = np.arange(48, dtype=np.uint8).reshape(6, 8)
+    path = tmp_path / "reference.tif"
+    with tifffile.TiffWriter(path) as tif:
+        tif.write(image, subifds=1)
+        tif.write(image[::2, ::2], subfiletype=1)
+    np.testing.assert_array_equal(compare.read_reference(path), image)

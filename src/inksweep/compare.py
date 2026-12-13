@@ -182,15 +182,18 @@ def _read_reference_tif(path: Path) -> np.ndarray:
 
     try:
         with tifffile.TiffFile(path) as tif:
+            # asarray defaults to the first series and returns palette indices unchanged.
+            if len(tif.pages) != 1 or len(tif.series) != 1 or len(tif.series[0].shape) != 2:
+                raise ValueError("expected a single 2D TIFF map")
+            page = tif.pages[0]
+            if page.photometric == tifffile.PHOTOMETRIC.PALETTE:
+                raise ValueError("TIFF palette indices cannot be used as grey levels")
             # Some codecs pad a short strip with zeros instead of failing.
             size = tif.filehandle.size
-            if not tif.series:
-                raise ValueError("no TIFF image")
-            for page in tif.series[0].pages:
-                if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
-                    raise ValueError("truncated TIFF data")
+            if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+                raise ValueError("truncated TIFF data")
             return tif.asarray()
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, tifffile.TiffFileError) as exc:
         raise OSError(f"cannot read {path}: {exc}") from exc
 
 
