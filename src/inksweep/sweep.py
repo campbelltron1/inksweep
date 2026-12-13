@@ -377,7 +377,8 @@ class Sweep:
                 self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
             self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         self.cfg = cfg
-        self._checkpoint_hashes = checkpoint_hashes or {}
+        # Keep the ordered checkpoint identities stable across writes and resumes.
+        self._checkpoint_hashes = {name: list(hashes) for name, hashes in (checkpoint_hashes or {}).items()}
         self.out = Path(out_dir)
         self.surface = surface
         self.device = torch.device(device)

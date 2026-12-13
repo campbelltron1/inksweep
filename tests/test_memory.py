@@ -1462,6 +1462,29 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel, device
     assert retained.read_bytes() == saved
 
 
+@pytest.mark.parametrize("change", ["replace", "mutate", "clear"])
+def test_sweep_snapshots_checkpoint_hashes(tmp_path, change):
+    spec = fake_spec()
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",))
+    original = ["a" * 64, "b" * 64]
+    updated = ["a" * 64, "c" * 64]
+    hashes = {spec.name: original.copy()}
+    sweep = S.Sweep(surface(), tmp_path, cfg, device="cpu", checkpoint_hashes=hashes)
+    if change == "replace":
+        hashes[spec.name] = updated
+    elif change == "mutate":
+        hashes[spec.name][1] = updated[1]
+    else:
+        hashes.clear()
+    assert len(sweep.run_reader(spec, None)) == 1
+
+    retry = S.Sweep(surface(), tmp_path, cfg, device="cpu", checkpoint_hashes={spec.name: original})
+    assert retry.run_reader(spec, None) == []
+    other = S.Sweep(surface(), tmp_path, cfg, device="cpu", checkpoint_hashes={spec.name: updated})
+    with pytest.raises(RuntimeError, match="different checkpoints"):
+        other.run_reader(spec, None)
+
+
 @pytest.mark.parametrize("device", [
     "cpu",
     pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")),
