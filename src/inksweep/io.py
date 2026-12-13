@@ -373,6 +373,24 @@ def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: P
     return digest
 
 
+class MapSelection:
+    """Check published maps from one surface, allowing imports without a recorded fingerprint."""
+
+    def __init__(self, out: Path) -> None:
+        self.out = out
+        self._first: Optional[tuple[str, Path]] = None
+
+    def check(self, reader: str, side: str, depth: int, path: Path, *, raw: bool = False) -> None:
+        digest = require_published_map(self.out, reader, side, depth, path, raw=raw)
+        if digest is None:
+            return
+        if self._first is None:
+            self._first = digest, path
+        elif digest != self._first[0]:
+            raise RuntimeError(f"{path} and {self._first[1]} come from different surfaces. "
+                               "Use a separate output folder for each surface")
+
+
 def write_json(path: str | os.PathLike, obj: Any) -> Path:
     path = Path(path)
     with atomic_path(path) as tmp:

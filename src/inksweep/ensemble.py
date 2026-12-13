@@ -99,19 +99,11 @@ def map_file(out: Path, model: str, side: str, d: int) -> Path:
 
 def _check_maps(out: Path, models: Sequence[str], reading: Sequence[int], blind: Sequence[int]) -> None:
     """Check all selected maps before writing anything, including depths used only for statistics."""
-    first = None
+    selection = iox.MapSelection(out)
     for model in models:
         for side, depths in (("reading", reading), ("blind", blind)):
             for d in depths:
-                path = map_file(out, model, side, d)
-                digest = iox.require_published_map(out, model, side, d, path)
-                if digest is None:  # imported map or legacy receipt
-                    continue
-                if first is None:
-                    first = digest, path
-                elif digest != first[0]:
-                    raise RuntimeError(f"{path} and {first[1]} come from different surfaces. "
-                                       "Use a separate output folder for each surface")
+                selection.check(model, side, d, map_file(out, model, side, d))
 
 
 def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[np.ndarray, list, dict]:

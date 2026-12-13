@@ -128,3 +128,37 @@ def test_invalid_surface_fingerprint_is_not_an_import(tmp_path, digest):
     with pytest.raises(RuntimeError, match="surface_digest") as error:
         depth_mean(tmp_path, "test", [0], [0])
     assert str(marker) in str(error.value)
+
+
+@pytest.mark.parametrize("operation", [compare, export_reference])
+@pytest.mark.parametrize("other", ["reader", "side", "depth"])
+def test_raw_selection_requires_one_surface(tmp_path, operation, other):
+    out, refs = tmp_path / "maps", tmp_path / "refs"
+    readers = ["first", "second"] if other == "reader" else ["first"]
+    pixels = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
+    receipts = {}
+    for reader in readers:
+        for side in ("reading", "blind"):
+            for d in (0, 1):
+                path = out / f"ink/{reader}/raw/{side}/d{d:+03d}.tif"
+                io.write_tif(path, pixels)
+                name = str(path.relative_to(out))
+                different = {"reader": reader == "second", "side": side == "blind", "depth": d == 1}[other]
+                receipts[io.receipt_path(out, reader, side, d)] = dict(
+                    surface_digest=("b" if different else "a") * 64, files={"raw": name},
+                    output_sha256={name: io.sha256_file(path)})
+    args = out, refs, "sample", readers, [0, 1]
+    assert export_reference(*args) == 4 * len(readers)  # markerless imports
+    for path, receipt in receipts.items():
+        io.write_json(path, receipt)
+    subset = out, refs, "sample", ["first"], [0], ["reverse"]
+    assert export_reference(*subset) == 1
+    assert compare(*subset)["summary"]["all_passed"]
+
+    def snapshot():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in refs.iterdir()}
+
+    before = snapshot()
+    with pytest.raises(RuntimeError, match="different surface"):
+        operation(*args)
+    assert snapshot() == before

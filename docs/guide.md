@@ -163,10 +163,10 @@ flag. This reads each requested TIFF in full. A missing or incorrect digest caus
 recomputed. If verification detects a change to the marker or a requested TIFF while hashing, the
 run stops. Retry after writes finish. This check does not lock the output directory.
 Ensemble, depth mean, comparison and reference export check selected inputs for incomplete
-writes and verify any recorded digests. Ensemble and depth mean also reject conflicting surface
-fingerprints across the selected maps, including depths used only for statistics. This compares
-markers with each other. It cannot verify the source of imported TIFFs or older maps without
-fingerprints, or check the CT volume supplied for a redraw. Keep one output folder per surface.
+writes and verify any recorded digests. Each command rejects conflicting surface fingerprints
+among the maps it uses, including depths used only for statistics. This compares sweep markers
+with each other. It cannot verify the source of imported TIFFs, older maps without fingerprints,
+external references or a CT volume supplied for a redraw. Keep one output folder per surface.
 
 Use distinct pads with `--keep-phases` because each pad determines one filename. Older runs without
 recorded phase paths rebuild once when phase TIFFs are requested. For a select merge, requesting

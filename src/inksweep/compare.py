@@ -113,6 +113,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
     out, ref_dir = Path(out_dir), Path(reference_dir)
     storages = storages or {}
     rows: list[MapComparison] = []
+    selection = iox.MapSelection(out)
     for reader in readers:
         storage = storages.get(reader, "u8_round" if reader.startswith("hecate") else "u8_floor")
         for orientation in orientations:
@@ -125,7 +126,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                                               float("nan"), 0.0, 1.0, False,
                                               "missing: " + ("ours" if not raw.is_file() else "reference")))
                     continue
-                iox.require_published_map(out, reader, side, d, raw, raw=True)
+                selection.check(reader, side, d, raw, raw=True)
                 ours = quantise(iox.read_tif(raw), storage)
                 ref = read_reference(refp)
                 res = compare_map(ours, ref, r_min, max_diff)
@@ -194,6 +195,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     storages = storages or {}
     maps = []
     links = []
+    selection = iox.MapSelection(out)
     for reader in readers:
         storage = storages.get(reader, "u8_round" if reader.startswith("hecate") else "u8_floor")
         for orientation in orientations:
@@ -204,7 +206,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
                     links.append(raw)
                 if not raw.is_file():
                     continue
-                iox.require_published_map(out, reader, side, d, raw, raw=True)
+                selection.check(reader, side, d, raw, raw=True)
                 target = dest / reference_name(name, reader, orientation, d, n_layers)
                 maps.append((raw, target, storage))
 
