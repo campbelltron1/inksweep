@@ -378,6 +378,13 @@ class Sweep:
         return need
 
     # ------------------------------------------------------------------ one map
+    @staticmethod
+    def _window_mask(canvas: torch.Tensor) -> torch.Tensor:
+        # On CPU, a maximum is faster than a logical reduction for unsigned CT layers.
+        if canvas.device.type == "cpu" and canvas.dtype == torch.uint8 and canvas.shape[0]:
+            return canvas.amax(0).bool()
+        return canvas.any(0).bool()
+
     def _box_counts(self, mask: torch.Tensor, origins: np.ndarray, tile: int) -> np.ndarray:
         """Number of True pixels of ``mask`` (``[h, w]``) inside each tile, for origins ``[N, 2]``."""
         h, w = mask.shape
@@ -419,20 +426,22 @@ class Sweep:
         scheduled_on_window = spec.schedule == "occupancy" and spec.needs_resampling(self.voxel_um)
         if spec.schedule == "occupancy":
             if scheduled_on_window:
-                counts = self._box_counts(canvas.any(0).bool(), grid, tile)
+                occupied = self._box_counts(self._window_mask(canvas), grid, tile) > 0
             else:
                 # Shift tile origins instead of padding the full mask. _box_counts clips at the edges.
-                counts = self._box_counts(self.occupancy, grid - pad if any(pad) else grid, tile)
-            grid = grid[counts > 0]
-            if len(grid) == 0:
-                return []
-        if scheduled_on_window or spec.skip_empty == "none":
-            if need is None:
-                # No further filtering in either mode. Keep views, including the partial last batch.
-                return [grid[i:i + batch_size] for i in range(0, len(grid), batch_size)]
+                occupied = self._box_counts(self.occupancy, grid - pad if any(pad) else grid, tile) > 0
+            if not occupied.all():
+                grid = grid[occupied]
+                if len(grid) == 0:
+                    return []
+        nonempty = None
+        if not scheduled_on_window and spec.skip_empty != "none":
+            nonempty = self._box_counts(self._window_mask(canvas), grid, tile) > 0
+        if need is None and (nonempty is None or nonempty.all()):
+            # No tiles to drop in either mode. Keep views, including the partial last batch.
+            return [grid[i:i + batch_size] for i in range(0, len(grid), batch_size)]
+        if nonempty is None:
             nonempty = np.ones(len(grid), bool)
-        else:
-            nonempty = self._box_counts(canvas.any(0).bool(), grid, tile) > 0
         needed = tiles_touching(grid, tile, need) if need is not None else np.ones(len(grid), bool)
         if self.cfg.mode == "fast":
             keep = grid[nonempty & needed]

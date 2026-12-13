@@ -294,11 +294,15 @@ def test_native_occupancy_reuses_unpadded_mask(tmp_path, monkeypatch, pad):
 
 
 @pytest.mark.parametrize("mode", ["exact", "fast"])
-def test_unfiltered_batches_slice_the_grid(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("schedule,skip", [("grid", "none"), ("grid", "tile"), ("occupancy", "tile"),
+                                           ("occupancy", "batch")])
+def test_unfiltered_batches_slice_the_grid(tmp_path, monkeypatch, mode, schedule, skip):
     spec = fake_spec()
-    spec.schedule = "grid"
-    spec.skip_empty = "none"
+    spec.schedule = schedule
+    spec.skip_empty = skip
     vol = np.zeros((W_LAYERS, TILE, TILE * 3), dtype=np.uint8)
+    if skip != "none":
+        vol[-1, 0, ::STRIDE] = 255
     sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0], mode=mode), device="cpu")
     canvas = sweep.canvas(spec, 0, "forward", (0, 0))
     grid = np.array([[0, x] for x in range(0, TILE * 2 + 1, STRIDE)], dtype=np.int64)
