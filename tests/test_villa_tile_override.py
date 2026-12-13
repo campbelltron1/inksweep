@@ -47,3 +47,24 @@ def test_tile_override_updates_builtin_tile_callbacks(tile):
     assert resized.load.keywords["expect"]["crop_size"] == [17, 64, 64]
     assert resized.preprocess.keywords["normaliser"].n == 17 * 64 * 64
     assert resized.postprocess.keywords["tile"] == 64
+
+
+@pytest.mark.parametrize("name, tile, expected", [
+    ("ink9_s42", 64, 32), ("ink9_s42", 65, 32), ("ink9_s42", 67, 34), ("hecate", 67, 33),
+])
+def test_cli_tile_stride(monkeypatch, name, tile, expected):
+    from inksweep import cli, runner
+
+    strides = []
+
+    def capture(surface, out, readers, config, **kwargs):
+        spec, = make_specs(readers, overrides=kwargs["overrides"])
+        strides.append(spec.stride)
+        return dict(timings={}, maps=[])
+
+    monkeypatch.setattr(runner, "run", capture)
+    args = ["run", "surface", "--out", "out", "--readers", name, "--tile", f"{name}={tile}",
+            "--device", "cpu", "--no-ensemble"]
+    cli.main(args)
+    cli.main(args + ["--stride", f"{name}=23"])
+    assert strides == [expected, 23]

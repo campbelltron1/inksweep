@@ -43,6 +43,11 @@ def make_specs(names: Sequence[str], plugins: Sequence[str] = (), overrides: Opt
         else:
             raise KeyError(f"unknown reader {n!r}; built-in: {', '.join(sorted(builtin))}; plugins: {sorted(plug)}")
         changes = dict((overrides or {}).get(n, {}))
+        if "tile" in changes and changes.get("stride") == "auto":
+            if spec.family == "villa":
+                del changes["stride"]  # resize_villa_reader supplies the rounded half-tile stride
+            else:
+                changes["stride"] = changes["tile"] // 2
         if "tile" in changes and spec.family == "villa":
             from .readers.villa import resize_villa_reader
 

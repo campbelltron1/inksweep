@@ -246,7 +246,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus else [a.device]
     overrides: dict = {}
     for k, v in _pairs(a.tile).items():
-        overrides.setdefault(k, {}).update(tile=int(v[0]), stride=int(v[0]) // 2)
+        overrides.setdefault(k, {}).update(tile=int(v[0]), stride="auto")
     for k, v in _pairs(a.stride).items():
         overrides.setdefault(k, {})["stride"] = int(v[0])
     ens = None if a.no_ensemble else _ensemble_cfg(a, readers, d)
