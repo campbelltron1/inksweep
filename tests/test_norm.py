@@ -104,3 +104,25 @@ def test_against_installed_villa():
         ref = norm_mod.normalize_robust(p.astype(np.float32))
         ours = RobustMadGPU(p.size)(torch.from_numpy(p[None])).numpy()[0]
         assert np.array_equal(ours, ref), kind
+
+
+def test_cpu_histograms_count_bytes_without_widening_the_batch(monkeypatch):
+    from inksweep.readers.norm import _histograms
+
+    # Strided patches with a nonzero storage offset, including both extreme bins.
+    flat = torch.arange(256, dtype=torch.uint8).repeat(3, 48)[:, 1::3]
+    flat[0] = 255
+    flat[1] = 0
+    before = flat.clone()
+    bincount = torch.bincount
+
+    def count_bytes(values, *args, **kwargs):
+        assert values.dtype == torch.uint8
+        return bincount(values, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "bincount", count_bytes)
+    counts = _histograms(flat)
+    expected = np.stack([np.bincount(row, minlength=256) for row in before.numpy()])
+    assert counts.dtype == torch.int64
+    assert np.array_equal(counts.numpy(), expected)
+    assert torch.equal(flat, before)

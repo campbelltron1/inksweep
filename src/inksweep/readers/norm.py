@@ -94,10 +94,14 @@ def _histograms(flat: torch.Tensor) -> torch.Tensor:
     On Apple GPUs (MPS) ``bincount`` serialises on atomic adds to one bin, so a patch dominated by one grey value
     (the zero margin of a segment, a flat region) took up to seconds: on PHerc0841 w00 normalisation was 90 % of
     a Reader V3 map. There every position adds into one of ``SPREAD`` sub-histograms (by position modulo
-    ``SPREAD``), which are then summed: the same integer counts, ~30x faster on real CT. Elsewhere one bincount.
+    ``SPREAD``), which are then summed: the same integer counts, ~30x faster on real CT. Other GPUs use one bincount.
     """
     batch, n = flat.shape
     device = flat.device
+    if device.type == "cpu" and batch and n >= 4096:
+        # Count bytes directly to avoid two batch-sized int64 tensors. For tiny patches the per-row
+        # dispatch costs more than the conversion, so keep the single bincount below.
+        return torch.stack([torch.bincount(row, minlength=256) for row in flat])
     values = flat.to(torch.int64)
     if device.type == "mps":
         sub = torch.arange(n, device=device, dtype=torch.int64) % SPREAD
