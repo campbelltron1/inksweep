@@ -564,8 +564,39 @@ def shift_search(a: np.ndarray, b: np.ndarray, max_shift: int) -> dict:
     return dict(max_shift=s, best=best, at_zero=zero, grid=grid)
 
 
+def _check_render_report(report: Path, surface: iox.SurfaceVolume) -> None:
+    root = surface.path
+    check_report_inputs(report, root)
+    if surface.kind == "tiff":
+        return
+
+    if surface.kind == "tiffdir":
+        files = surface.layers.files
+        # These markers take precedence over TIFFs when opening the surface.
+        check_report_inputs(report, root / "layers.zarr", root / ".zgroup", root / ".zarray",
+                            root / "zarr.json", *files)
+        # A new numbered TIFF also changes the stack. At the top level it can
+        # even hide an entire nested layers/ directory on the next open.
+        if iox.LAYER_FILE.match(report.name) and report.parent.is_dir():
+            if report.parent.samefile(root) or report.parent.samefile(files[0].parent):
+                raise ValueError(f"comparison report would add a TIFF layer: {report}")
+        if files[0].parent != root:
+            check_report_inputs(report, root / "surface.json")
+        return
+
+    # A Zarr store may contain missing (fill) chunks. Do not publish into it
+    # or walk every chunk to decide which names are in use.
+    store = root
+    if surface.kind == "contract":
+        store = root / "layers.zarr"
+        check_report_inputs(report, root / "surface.json", store)
+    if any(parent.is_dir() and parent.samefile(store) for parent in (report.parent.resolve() / report.name).parents):
+        raise ValueError(f"comparison report would write inside a Zarr input: {report}")
+
+
 def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str] = ("a", "b"),
-                    block_rows: Optional[int] = None, max_shift: int = 0, shift_depth: int = 1) -> dict:
+                    block_rows: Optional[int] = None, max_shift: int = 0, shift_depth: int = 1,
+                    *, report_path: Optional[Path] = None) -> dict:
     """Layer-by-layer comparison of two uint8 surface volumes of one mesh (any input ``inksweep run`` accepts).
 
     Layers are matched by depth label ``d = i - L // 2`` (a 66-layer and a 28-layer render of one mesh line up) over the
@@ -583,6 +614,9 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
         raise ValueError("max_shift must be nonnegative (0 disables shift search)")
     name_a, name_b = (list(names) + ["a", "b"])[:2]
     sa, sb = iox.open_surface(path_a), iox.open_surface(path_b)
+    if report_path is not None:
+        _check_render_report(report_path, sa)
+        _check_render_report(report_path, sb)
     la, lb = sa.n_layers, sb.n_layers
     index_a = {i - la // 2: i for i in range(la)}
     index_b = {j - lb // 2: j for j in range(lb)}

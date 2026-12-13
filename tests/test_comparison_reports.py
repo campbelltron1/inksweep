@@ -682,3 +682,50 @@ def test_compare_report_cannot_create_missing_input(tmp_path, dangling):
                   "--orientations", "reverse", "--depths=0", *args])
     assert not raw.exists()
     assert not (tmp_path / "compare.json").exists()
+
+
+@pytest.mark.parametrize("target", ["first", "second", "table", "layer", "new", "metadata",
+                                    "layer_link", "zarr", "contract", "marker", "shadow"])
+def test_render_report_preserves_inputs(tmp_path, target):
+    volume = np.arange(120, dtype=np.uint8).reshape(4, 5, 6)
+    a, b = tmp_path / "a.tif", tmp_path / "b.tif"
+    tifffile.imwrite(a, volume, photometric="minisblack")
+    report = tmp_path / "report.json"
+    if target in ("first", "second", "table"):
+        tifffile.imwrite(b, volume, photometric="minisblack")
+        if target == "table":
+            b.rename(report.with_suffix(".md"))
+            b.symlink_to(report.with_suffix(".md"))
+        else:
+            report = a if target == "first" else b
+    elif target in ("zarr", "contract"):
+        store = compare.iox.write_zarr_layers(tmp_path / "layers.zarr", volume)
+        b = store if target == "zarr" else tmp_path
+        alias = tmp_path / "store"
+        alias.symlink_to(store, target_is_directory=True)
+        report = alias / "0" / ".zarray"
+    else:
+        b = tmp_path / "stack"
+        layers = b / "layers"
+        layers.mkdir(parents=True)
+        for i, layer in enumerate(volume):
+            tifffile.imwrite(layers / f"{i:02d}.tif", layer)
+        if target == "layer_link":
+            layer_path = layers / "03.tif"
+            layer_path.rename(report)
+            layer_path.symlink_to(report)
+        elif target in ("marker", "shadow"):
+            report = b / ("zarr.json" if target == "marker" else "05.tif")
+        elif target == "metadata":
+            report = b / "surface.json"
+            report.write_text("{}")
+        else:
+            report = layers / ("03.tif" if target == "layer" else "04.tif")
+
+    def snapshot():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    with pytest.raises(ValueError, match="comparison report"):
+        cli.main(["compare-render", str(a), str(b), "--report", str(report)])
+    assert snapshot() == before

@@ -385,7 +385,8 @@ def cmd_compare_render(a: argparse.Namespace) -> int:
     from . import compare as cmp
 
     report = cmp.compare_renders(a.a, a.b, names=(_csv(a.names) + ["a", "b"])[:2], block_rows=a.block_rows,
-                                 max_shift=a.max_shift, shift_depth=a.shift_depth)
+                                 max_shift=a.max_shift, shift_depth=a.shift_depth,
+                                 report_path=Path(a.report) if a.report else None)
     if a.report:
         cmp.save_render_report(report, a.report)
     print(cmp.render_table(report))
