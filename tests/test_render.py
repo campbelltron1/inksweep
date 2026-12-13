@@ -1225,6 +1225,47 @@ def test_render_publishes_rendered_mesh(tmp_path, monkeypatch):
     assert (out / "mesh.tifxyz" / "z.tif").read_bytes() == z.read_bytes()
 
 
+@pytest.mark.parametrize("pages", [False, True])
+def test_mesh_mask_excludes_vertices(tmp_path, pages):
+    import tifffile
+
+    mesh = make_mesh(tmp_path, rows=5, cols=7)
+    x = tifffile.imread(mesh / "x.tif")
+    x[1, 1] = -1
+    tifffile.imwrite(mesh / "x.tif", x)
+    # Any zero in a vertex's 2 by 3 block excludes it. Only the first page counts.
+    mask = np.full((10, 21), 255, dtype=np.uint8)
+    mask[5, 11] = mask[-1, -1] = 0
+    mask[6, :3] = [1, 128, 254]
+    if pages:
+        mask = np.stack([mask, np.zeros_like(mask)])
+    tifffile.imwrite(mesh / "mask.tif", mask, photometric="minisblack")
+
+    p, valid, _ = R.load_tifxyz(mesh)
+    expected = np.ones((5, 7), dtype=bool)
+    expected[1, 1] = expected[2, 3] = expected[-1, -1] = False
+    np.testing.assert_array_equal(valid, expected)
+    assert np.isnan(p[~valid]).all()
+    assert np.isfinite(p[valid]).all()
+
+
+@pytest.mark.parametrize("case", ["size", "rgb", "truncated"])
+def test_reject_bad_mesh_mask(tmp_path, case):
+    import tifffile
+
+    mesh = make_mesh(tmp_path, rows=5, cols=7)
+    path = mesh / "mask.tif"
+    if case == "rgb":
+        tifffile.imwrite(path, np.ones((5, 7, 3), np.uint8), photometric="rgb")
+    else:
+        tifffile.imwrite(path, np.ones((6 if case == "size" else 5, 7), np.uint8))
+        if case == "truncated":
+            with path.open("r+b") as stream:
+                stream.truncate(path.stat().st_size - 1)
+    with pytest.raises(ValueError, match="mask.tif"):
+        R.load_tifxyz(mesh)
+
+
 def test_render_hashes_optional_mesh_mask_on_rerun(tmp_path):
     import tifffile
 
@@ -1243,6 +1284,7 @@ def test_render_hashes_optional_mesh_mask_on_rerun(tmp_path):
             "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
             "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
         ]) == 0
+        assert iox.open_surface(out).read().max() == (0 if value == 0 else 30)
         expected = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in mesh.iterdir()}
         manifest = json.loads((out / "surface.json").read_text())
         attrs = json.loads((out / "layers.zarr" / ".zattrs").read_text())

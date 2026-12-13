@@ -65,6 +65,36 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
     """``P`` (H, W, 3) float32 XYZ with NaN at missing nodes, the validity mask, ``meta.json``."""
     import tifffile
 
+    p, valid, meta = _load_grid(folder)
+    path = Path(folder) / "mask.tif"
+    try:
+        stream = path.open("rb")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return p, valid, meta
+
+    with stream, tifffile.TiffFile(stream) as tif:
+        # As in vc_reader, use the first page of a multi-page mask.
+        page = tif.pages[0]
+        if len(page.shape) != 2 or page.dtype.kind not in "buif" or page.photometric == tifffile.PHOTOMETRIC.PALETTE:
+            raise ValueError(f"{path}: expected a single-channel mask")
+        h, w = valid.shape
+        mh, mw = page.shape
+        if mh < h or mw < w or mh % h or mw % w:
+            raise ValueError(f"{path}: mask shape {page.shape} must be a whole multiple of {valid.shape}")
+        if any(offset + count > tif.filehandle.size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+            raise ValueError(f"{path}: truncated mesh mask")
+        mask = page.asarray(out="memmap")
+        # One zero anywhere in a vertex's block excludes it, even on a finer grid.
+        valid &= mask.reshape(h, mh // h, w, mw // w).all(axis=(1, 3))
+    np.copyto(p, np.nan, where=~valid[..., None])
+    return p, valid, meta
+
+
+def _load_grid(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict]:
+    import tifffile
+
     d = Path(folder)
     x = tifffile.imread(d / "x.tif").astype(np.float32)
     y = tifffile.imread(d / "y.tif").astype(np.float32)

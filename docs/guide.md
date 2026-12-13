@@ -286,8 +286,14 @@ inksweep render MESH.tifxyz --volume https://vesuvius-challenge-open-data.s3.us-
     --cache ct_cache --out SURFACE --layers 66 --normal-sign auto --umbilicus umbilicus.json --voxel-um 8.64
 ```
 
+The renderer applies the mesh’s optional `mask.tif` before computing normals and planning CT reads.
+As in `vc_reader`, the first page must be single-channel and its dimensions must be whole multiples of the
+mesh dimensions. A zero anywhere in the corresponding block excludes that vertex. Nonzero values keep
+existing vertices. This mesh mask is independent of `--phase-mask`.
+
 A port of EconLearn's clean-room renderer (see `src/inksweep/render.py`), which reproduces `vc_render_tifxyz`'s
-documented behaviour (linear mode): pixel `(r, c)` at grid position `((r + 0.5) s, (c + 0.5) s)`, normal
+documented behaviour (linear mode): pixel `(r, c)` at grid position `((r + 0.5) sy, (c + 0.5) sx) / render_scale`
+for tifxyz scale `[sx, sy]`, normal
 `(P[r, c+1] − P[r, c−1]) × (P[r+1, c] − P[r−1, c])` at the nearest node, layer `i` at `(i − (n − 1)/2)` voxels along
 it, trilinear sampling, truncation. Against VC3D's current release build every voxel is within one grey level
 ([Validation](validation.md#rendering-inksweep-render-against-vc3d)).
