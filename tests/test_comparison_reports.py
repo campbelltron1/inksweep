@@ -775,6 +775,60 @@ def test_reference_storage_overrides_for_plugin_and_hecate(tmp_path):
         assert compare.compare(*args, storages=rules)["summary"]["passed"] == 2
 
 
+@pytest.mark.parametrize("side, content", [
+    ("ours", None), ("reference", None), ("ours", b'{"models":'), ("reference", b"\xff"),
+    ("ours", b"[]"), ("reference", b'{"ct": null}'), ("ours", b'{"models": []}'),
+    ("reference", b'{"models": {"studio": 4}}'), ("ours", b'{"ensemble": {"p1": "1"}}'),
+    ("reference", b'{"ensemble": {"p1": true}}'), ("ours", b'{"ensemble": {"p1": 1e999}}'),
+    ("reference", b'{"ensemble": {"p1": ' + b"9" * 350 + b'}}'), (None, None),
+])
+def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
+    raw = tmp_path / "ink/studio/raw/reading/d+00.tif"
+    raw.parent.mkdir(parents=True)
+    ref = tmp_path / "ref"
+    tifffile.imwrite(raw, np.eye(4, dtype=np.float32))
+    compare.export_reference(tmp_path, ref, "sample", ["studio"], [0], ["reverse"])
+    paths = {"ours": tmp_path / "ink/stats.json", "reference": ref / "stats.json"}
+    for key, path in paths.items():
+        if key != side:
+            path.write_text('{"ensemble": {"p1": 1}, "models": {"studio": {"mean": null}}}')
+        elif content is not None:
+            path.write_bytes(content)
+
+    # A missing second map must still fail, even when the diagnostic fails too.
+    for depths, expected in [("0", 0), ("0,1", 1)]:
+        args = ["compare", str(tmp_path), str(ref), "--name", "sample", "--readers", "studio",
+                "--orientations", "reverse", "--depths", depths, "--ref-stats", str(paths["reference"])]
+        assert cli.main(args) == expected
+        report = compare.load_json(tmp_path / "compare.json")
+        err = capsys.readouterr().err
+        assert report["summary"]["passed"] == 1
+        assert report["summary"]["missing"] == expected
+        if side is None:
+            assert report["stats"]["ensemble"]["p1"]["abs_diff"] == 0
+            assert report["stats"]["studio"]["mean"] is None
+            assert "stats_note" not in report and not err
+        else:
+            assert "stats" not in report
+            assert str(paths[side]) in report["stats_note"]
+            assert report["stats_note"] in err
+
+
+@pytest.mark.parametrize("kind", ["missing", "file", "empty"])
+def test_optional_grey_reports_unavailable_references(tmp_path, capsys, kind):
+    grey = tmp_path / "grey"
+    if kind == "file":
+        grey.touch()
+    elif kind == "empty":
+        grey.mkdir()
+    assert cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+                     "--depths=0", "--orientations", "reverse", "--ref-grey", str(grey)]) == 1
+    diagnostic = compare.load_json(tmp_path / "compare.json")["grey_images"]
+    assert diagnostic["images"] == []
+    assert str(grey) in diagnostic["note"]
+    assert diagnostic["note"] in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("source", ["raw", "reference", "stats", "ref_stats", "grey", "ref_grey"])
 @pytest.mark.parametrize("target", ["direct", "table"])
 def test_compare_report_preserves_inputs(tmp_path, source, target):

@@ -299,12 +299,22 @@ def cmd_compare(a: argparse.Namespace) -> int:
                          orientations=_orientations(a.orientations, a.reading), reading=a.reading,
                          r_min=a.r_min, max_diff=a.max_diff, n_layers=a.layers, report_path=path)
     if a.ref_stats:
-        ours = Path(a.out) / "ink" / "stats.json"
-        cmp.check_report_inputs(path, ours, Path(a.ref_stats))
-        if ours.is_file():
-            report["stats"] = cmp.compare_stats(cmp.load_json(ours), cmp.load_json(a.ref_stats))
+        sources = Path(a.out) / "ink" / "stats.json", Path(a.ref_stats)
+        cmp.check_report_inputs(path, *sources)
+        stats = []
+        for source in sources:
+            try:
+                stats.append(cmp.load_stats(source))
+            except (OSError, ValueError, OverflowError, RecursionError) as exc:
+                report["stats_note"] = f"Could not read statistics file {source}: {exc}"
+                print(report["stats_note"], file=sys.stderr)
+                break
+        else:
+            report["stats"] = cmp.compare_stats(*stats)
     if a.ref_grey:
         report["grey_images"] = cmp.compare_images(Path(a.out) / "ink" / "grey", a.ref_grey, report_path=path)
+        if note := report["grey_images"].get("note"):
+            print(note, file=sys.stderr)
     cmp.save_report(report, path)
     print(cmp.markdown_table(report, limit=20))
     s = report["summary"]

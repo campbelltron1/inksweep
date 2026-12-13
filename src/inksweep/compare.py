@@ -394,6 +394,8 @@ def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str
     ours, reference = Path(ours_dir), Path(reference_dir)
     if ".." in Path(pattern).parts:
         raise ValueError("image pattern must not contain '..'")
+    if not reference.is_dir():
+        return dict(images=[], note=f"Reference grey image directory unavailable: {reference}")
     images = []
     for ref in sorted(reference.glob(pattern)):
         relative = ref.relative_to(reference)
@@ -401,6 +403,8 @@ def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str
         if report_path is not None:
             check_report_inputs(report_path, mine, ref)
         images.append(dict(image=relative.as_posix(), **_compare_image(mine, ref)))
+    if not images:
+        return dict(images=[], note=f"No reference grey images matching {pattern!r} in {reference}")
     return dict(images=images)
 
 
@@ -422,6 +426,29 @@ def _compare_image(mine: Path, ref: Path) -> dict:
     diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
     return dict(frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
                 pearson_r=pearson(a, b))
+
+
+def load_stats(path: Path) -> dict:
+    """Validate only the fields used by compare_stats. Incomplete models can omit statistics."""
+    if not path.is_file():
+        raise ValueError("expected a regular file")
+    stats = load_json(path)
+    if not isinstance(stats, dict) or not isinstance(stats.get("models", {}), dict):
+        raise ValueError("expected a statistics object with optional model entries")
+
+    def check(section, name, fields):
+        if not isinstance(section, dict):
+            raise ValueError(f"{name} must be an object")
+        for key in fields:
+            value = section.get(key)
+            if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+                raise ValueError(f"{name}.{key} must be a finite number or null")
+
+    for model, section in stats.get("models", {}).items():
+        check(section, f"models.{model}", ("p1", "p99_5", "mean", "sd"))
+    for name in ("ensemble", "ct"):
+        check(stats.get(name, {}), name, ("p1", "p99_5"))
+    return stats
 
 
 def compare_stats(ours: dict, ref: dict) -> dict:
