@@ -250,8 +250,13 @@ class ChunkStore:
         self.volume = volume.rstrip("/")
         # Keep metadata, cache identity and subsequent reads on the same local roots
         # even if a directory symlink moves or the process changes working directory.
+        self._level_target: Path | None = None
         if not self._is_url():
             self.volume = str(Path(volume).resolve(strict=True))
+            level_path = Path(self.volume) / str(level)
+            target = level_path.resolve(strict=True)
+            if target != level_path:
+                self._level_target = target
         self.level = level
         self.cache = Path(cache)
         self.workers = workers
@@ -346,6 +351,10 @@ class ChunkStore:
             "compressor": self.meta.get("compressor") or None,
             "filters": self.meta.get("filters") or [],
         }
+        # A linked level can move independently of the volume. Preserve existing
+        # cache markers for ordinary directories and remote volumes.
+        if self._level_target is not None:
+            layout["level_target"] = str(self._level_target)
         # Both accepted dtype spellings denote the same one-byte unsigned values.
         legacy_identity = hashlib.sha256(source).hexdigest().encode() + b"\n"
         layout_digest = hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest().encode()
@@ -378,7 +387,12 @@ class ChunkStore:
             req = urllib.request.Request(f"{self.volume}/{key}", headers={"User-Agent": f"inksweep/{__version__}"})
             source = urllib.request.urlopen(req, timeout=120)
         else:
-            source = (Path(self.volume) / key).open("rb", buffering=0)
+            prefix = f"{self.level}/"
+            if self._level_target is not None and key.startswith(prefix):
+                path = self._level_target / key.removeprefix(prefix)
+            else:
+                path = Path(self.volume) / key
+            source = path.open("rb", buffering=0)
         with source:
             # Zarr metadata (including .zarray during construction) and compressed
             # chunks have no fixed wire size.

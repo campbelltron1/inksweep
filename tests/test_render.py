@@ -304,6 +304,31 @@ def test_ct_store_keeps_the_roots_that_claimed_the_cache(tmp_path, monkeypatch, 
     assert not (second / "cache/0/0/1").exists()
 
 
+@pytest.mark.parametrize("level", ["0", "02"])
+def test_ct_store_keeps_the_level_that_claimed_the_cache(tmp_path, level):
+    volume = tmp_path / "ct"
+    volume.mkdir()
+    link = volume / level
+    cache = tmp_path / "cache"
+    first, second = [
+        iox.write_zarr_layers(tmp_path / str(value), np.full((1, 1, 2), value, np.uint8), chunks=(1, 1))
+        for value in (29, 71)
+    ]
+    link.symlink_to(first / "0", target_is_directory=True)
+    store = R.ChunkStore(str(volume), cache, level=level)
+    store.ensure([(0, 0, 0)])
+    link.unlink()
+    link.symlink_to(second / "0", target_is_directory=True)
+    store.ensure([(0, 0, 1)])
+
+    np.testing.assert_array_equal(store.read_box(0, 1, 0, 1, 0, 2), [[[29, 29]]])
+    with pytest.raises(ValueError, match="different CT volume or level"):
+        R.ChunkStore(str(volume), cache, level=level)
+    fresh = R.ChunkStore(str(volume), tmp_path / "fresh", level=level)
+    fresh.ensure([(0, 0, 0), (0, 0, 1)])
+    np.testing.assert_array_equal(fresh.read_box(0, 1, 0, 1, 0, 2), [[[71, 71]]])
+
+
 def test_ct_cache_rejects_a_different_level(tmp_path):
     vol = iox.write_zarr_layers(tmp_path / "volume.zarr", np.zeros((2, 2, 2), dtype=np.uint8))
     (vol / "1").mkdir()
