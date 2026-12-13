@@ -451,3 +451,39 @@ def test_redraw_checks_loaded_blocks_and_both_fingerprints(tmp_path, monkeypatch
     with pytest.raises(RuntimeError, match="redraw CT"):
         compute(tmp_path, surface, cfg)
     assert snapshot() == before
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+def test_legacy_redraw_rejects_a_restored_layer(tmp_path, monkeypatch, numbered):
+    import tifffile
+
+    data = np.full((5, 270, 16), 90, np.uint8)
+    if numbered:
+        for i, layer in enumerate(data):
+            tifffile.imwrite(tmp_path / f"{i}.tif", layer)
+        surface = io.open_surface(tmp_path, voxel_size_um=9)
+    else:
+        surface = io.SurfaceVolume(tmp_path, "sample", data, "mem", 9)
+    path = map_file(tmp_path, "test", "reading", 0)
+    io.write_tif(path, np.full(data.shape[1:], 0.5, np.float32))
+    marker = io.receipt_path(tmp_path, "test", "reading", 0)
+    io.write_json(marker, dict(surface_digest=_fingerprint(surface)))
+    cfg = EnsembleConfig(["test"], [0], [0], display_depth=0)
+    compute(tmp_path, surface, cfg)
+    stats = tmp_path / "ink/stats.json"
+    before = stats.stat().st_mtime_ns, stats.read_bytes()
+    blocks = surface.iter_row_blocks
+    layer = surface.layers[2]
+
+    def restore_after_use(block):
+        layer[140, 0] = 0
+        for row, pixels in blocks(block):
+            yield row, pixels
+            if row == 128:
+                layer[140, 0] = 90
+
+    monkeypatch.setattr(surface, "iter_row_blocks", restore_after_use)
+    with pytest.raises(RuntimeError, match="redraw CT"):
+        compute(tmp_path, surface, cfg)
+    assert layer[140, 0] == 90
+    assert (stats.stat().st_mtime_ns, stats.read_bytes()) == before

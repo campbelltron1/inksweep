@@ -375,9 +375,13 @@ def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: P
     return rec
 
 
+def _volume_header(shape: tuple[int, int, int], voxel_um: float) -> bytes:
+    return json.dumps([shape, float(voxel_um)]).encode()
+
+
 def surface_digest(volume: np.ndarray | TiffStack, voxel_um: float) -> str:
     """Hash loaded voxels in sweep order without making a contiguous copy of the entire volume."""
-    digest = hashlib.sha256(json.dumps([volume.shape, float(voxel_um)]).encode())
+    digest = hashlib.sha256(_volume_header(volume.shape, voxel_um))
     if isinstance(volume, np.ndarray) and volume.dtype == np.uint8 and volume.flags.c_contiguous:
         digest.update(volume)
     else:
@@ -403,6 +407,21 @@ class SurfaceLayersDigest:
             result.update(layer.digest())
         return result.hexdigest()
 
+    def checked_volume_digest(self, volume: np.ndarray | TiffStack, voxel_um: float, block: int) -> str:
+        """Reconstruct a legacy sweep hash from the same bytes used for CT statistics."""
+        digest = hashlib.sha256(_volume_header(volume.shape, voxel_um))
+        for i, expected in enumerate(self._layers):
+            layer = volume[i]
+            actual = hashlib.sha256()
+            for row in range(0, layer.shape[0], block):
+                # Both hashes must see the same bytes even if the layer is memory mapped.
+                pixels = to_uint8(layer[row:row + block]).tobytes()
+                actual.update(pixels)
+                digest.update(pixels)
+            if actual.digest() != expected.digest():
+                raise RuntimeError("redraw CT changed during verification. Retry after writes finish")
+        return digest.hexdigest()
+
 
 class _CheckedSurface(SurfaceVolume):
     """Check the blocks used for statistics and retain the original loaded-volume check."""
@@ -423,20 +442,20 @@ class _CheckedSurface(SurfaceVolume):
     def iter_row_blocks(self, block: int = 256) -> Iterator[tuple[int, np.ndarray]]:
         if self.voxel_size_um is None:
             raise RuntimeError(f"{self._volume[1]}: pass the original --voxel-um to verify the redraw surface")
+        # A mutable array can be restored after statistics consume a changed block.
+        digest = SurfaceLayersDigest(self.shape, self.voxel_size_um)
+        for row, data in self._source.iter_row_blocks(block):
+            if isinstance(self.layers, np.ndarray) and np.may_share_memory(data, self.layers):
+                data = data.copy()
+            digest.update(data)
+            yield row, data
+            del data
         if self._layer_hash is None:
-            yield from self._source.iter_row_blocks(block)
-        else:
-            # A mutable array can be restored after statistics consume a changed block.
-            digest = SurfaceLayersDigest(self.shape, self.voxel_size_um)
-            for row, data in self._source.iter_row_blocks(block):
-                if isinstance(self.layers, np.ndarray) and np.may_share_memory(data, self.layers):
-                    data = data.copy()
-                digest.update(data)
-                yield row, data
-                del data
-            self._verify(digest.hexdigest(), self._layer_hash)
+            # Legacy receipts have only a volume hash. The CT pass has cached all numbered TIFFs.
+            self._verify(digest.checked_volume_digest(self.layers, self.voxel_size_um, block), self._volume)
+            return
+        self._verify(digest.hexdigest(), self._layer_hash)
         if isinstance(self.layers, (np.ndarray, TiffStack)):
-            # The CT pass caches all numbered TIFFs. This also checks older receipts.
             self._verify(surface_digest(self.layers, self.voxel_size_um), self._volume)
 
 
