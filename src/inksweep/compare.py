@@ -629,23 +629,24 @@ def _block_rows(arrays: Sequence[object], want: int = 256) -> int:
 
 
 def _shift_score(a: np.ndarray, b: np.ndarray) -> tuple[float, int]:
-    if a.dtype != np.uint8 or b.dtype != np.uint8:
+    if a.dtype not in (np.uint8, np.uint16) or b.dtype not in (np.uint8, np.uint16):
         mask = (a > 0) & (b > 0)
         return pearson(a[mask], b[mask]), int(mask.sum())
 
-    # Avoid two full float64 layers and their products at every offset.
+    # Bound each offset's work even for very wide layers. A 16-bit square fits in uint32.
+    product = np.uint32 if a.dtype == np.uint16 or b.dtype == np.uint16 else np.uint16
     n = sa = sb = saa = sbb = sab = equal = 0
-    for row in range(0, len(a), 128):
-        x, y = a[row:row + 128], b[row:row + 128]
+    for x, y in np.nditer([a, b], flags=["external_loop", "buffered", "zerosize_ok"],
+                          op_flags=["readonly", "no_broadcast"], buffersize=_PIXEL_BLOCK):
         mask = (x > 0) & (y > 0)
         if not mask.all():
             x, y = x[mask], y[mask]
         n += x.size
         sa += int(x.sum())
         sb += int(y.sum())
-        saa += int(np.multiply(x, x, dtype=np.uint16).sum(dtype=np.int64))
-        sbb += int(np.multiply(y, y, dtype=np.uint16).sum(dtype=np.int64))
-        sab += int(np.multiply(x, y, dtype=np.uint16).sum(dtype=np.int64))
+        saa += int(np.multiply(x, x, dtype=product).sum(dtype=np.int64))
+        sbb += int(np.multiply(y, y, dtype=product).sum(dtype=np.int64))
+        sab += int(np.multiply(x, y, dtype=product).sum(dtype=np.int64))
         equal += int(np.count_nonzero(x == y))
     return pearson_from_sums(n, sa, sb, saa, sbb, sab, equal), n
 

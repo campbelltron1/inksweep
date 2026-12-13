@@ -157,6 +157,32 @@ def test_shift_grid_uses_only_common_pixels(kind):
         assert item["pearson_r"] == pytest.approx(expected, rel=0, abs=1e-12, nan_ok=True)
 
 
+@pytest.mark.parametrize("left,right", [(np.uint16, np.uint16), (np.uint8, np.uint16), (np.uint16, np.uint8),
+                                         (np.uint8, np.uint8)])
+def test_shift_score_bounds_unsigned_blocks(monkeypatch, left, right):
+    rng = np.random.default_rng(42)
+    a = rng.integers(0, np.iinfo(left).max, (25, 37), dtype=left)[:, ::-1]
+    b = rng.integers(0, np.iinfo(right).max, a.shape, dtype=right)
+    a[::4] = 0
+    b[:, ::3] = 0
+    a[1, 1], b[1, 1] = np.iinfo(left).max, np.iinfo(right).max
+    mask = (a > 0) & (b > 0)
+    expected = compare.pearson(a[mask], b[mask])
+    sizes = []
+    multiply = np.multiply
+
+    def record(x, y, **kwargs):
+        sizes.append(x.size)
+        return multiply(x, y, **kwargs)
+
+    monkeypatch.setattr(compare, "_PIXEL_BLOCK", 31)
+    monkeypatch.setattr(np, "multiply", record)
+    score, count = compare._shift_score(a, b)
+    assert sizes and max(sizes) <= 31
+    assert count == mask.sum()
+    assert score == pytest.approx(expected, abs=1e-12, rel=0)
+
+
 def test_shift_ties_prefer_more_shared_pixels_before_distance():
     a = np.zeros((7, 8), np.uint8)
     a[3, 2:5] = 120
