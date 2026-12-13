@@ -499,6 +499,10 @@ class Sweep:
         _, hc, wc = canvas.shape
         with stage("schedule"):
             need = self.need_mask(spec, phase_index, pad, (hc, wc))
+            if need is not None and not need.any():
+                # The merge takes no pixels from this phase. Still return its unpadded map for keep_phases.
+                del canvas
+                return torch.zeros(self.model_shape(spec), dtype=torch.float32, device=self.device), 0
             batches = self.tile_batches(spec, canvas, need, pad, batch_size)
         p = spec.tile
         hb, wb = max(hc, p), max(wc, p)                              # canvases smaller than a tile: zero-pad

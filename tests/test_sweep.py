@@ -152,6 +152,36 @@ def test_need_masks_change_no_taken_pixel(tmp_path):
     assert r_need.tiles < r_full.tiles
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+@pytest.mark.parametrize("selected", [0, 1])
+def test_unselected_phase_skips_scheduling(tmp_path, monkeypatch, mode, selected):
+    vol = synthetic_volume()
+    spec = fake_spec()
+    cfg = SweepConfig(depths=[0], phases=((0, 0), (8, 20)), phase_merge="select", mode=mode, keep_phases=True)
+    mask = np.full(vol.shape[1:], bool(selected))
+    sweep = Sweep(surface_of(vol), tmp_path, cfg, device="cpu", phase_mask=mask)
+    scheduled = []
+    batches = sweep.tile_batches
+
+    def record(spec, canvas, need, pad, batch_size):
+        scheduled.append(pad)
+        return batches(spec, canvas, need, pad, batch_size)
+
+    monkeypatch.setattr(sweep, "tile_batches", record)
+    rec = sweep.run_map(spec, spec.load(None, sweep.device), 0, "reverse")
+    assert scheduled == [cfg.phases[selected]]
+    assert rec.phases[selected]["tiles"] == rec.tiles > 0
+    assert rec.phases[1 - selected]["tiles"] == 0
+    for i, pad in enumerate(cfg.phases):
+        phase = iox.read_tif(sweep.raw_path(spec, cfg.side("reverse"), 0, pad))
+        assert phase.shape == mask.shape and phase.dtype == np.float32
+        if i == selected:
+            np.testing.assert_array_equal(phase, iox.read_tif(tmp_path / rec.files["raw"]))
+        else:
+            assert not phase.any()
+    assert sweep.is_done(spec, "reverse", 0)
+
+
 @pytest.mark.parametrize("pad", [(0, 0), (3, 11)])
 def test_need_mask_preserves_source_and_padding(tmp_path, pad):
     vol = synthetic_volume()
