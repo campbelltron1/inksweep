@@ -153,19 +153,28 @@ def outward_fraction(pts: np.ndarray, nrm: np.ndarray, umb: tuple[np.ndarray, np
                      every: int = 4) -> tuple[float, int]:
     """Outward share and count among samples with a nonzero radial normal component."""
     zu, xu, yu = umb
-    q = pts[::every, ::every].reshape(-1, 3)
-    m = nrm[::every, ::every].reshape(-1, 3)
-    ok = np.isfinite(q).all(1) & np.isfinite(m).all(1)
-    q, m = q[ok], m[ok]
-    ux = np.interp(q[:, 2], zu, xu)
-    uy = np.interp(q[:, 2], zu, yu)
-    r = np.stack([q[:, 0] - ux, q[:, 1] - uy], 1)
-    r /= np.linalg.norm(r, axis=1, keepdims=True) + 1e-9
-    radial_dot = m[:, 0] * r[:, 0] + m[:, 1] * r[:, 1]
-    directional = radial_dot[np.isfinite(radial_dot) & (radial_dot != 0)]
-    if not directional.size:
-        return float("nan"), 0
-    return float((directional > 0).mean()), directional.size
+    if pts.shape != nrm.shape:
+        raise ValueError("points and normals must have the same grid shape")
+    # Subsample before splitting so every strip stays on the same sampling grid.
+    points = pts[::every, ::every]
+    normals = nrm[::every, ::every]
+    rows = max(1, 32768 // max(1, points.shape[1]))
+    outward = count = 0
+    for start in range(0, len(points), rows):
+        q = points[start:start + rows].reshape(-1, 3)
+        m = normals[start:start + rows].reshape(-1, 3)
+        ok = np.isfinite(q).all(1) & np.isfinite(m).all(1)
+        q, m = q[ok], m[ok]
+        dx = q[:, 0] - np.interp(q[:, 2], zu, xu)
+        dy = q[:, 1] - np.interp(q[:, 2], zu, yu)
+        length = np.sqrt(dx * dx + dy * dy) + 1e-9
+        dx /= length
+        dy /= length
+        radial_dot = m[:, 0] * dx + m[:, 1] * dy
+        finite = np.isfinite(radial_dot)
+        outward += int(np.count_nonzero(finite & (radial_dot > 0)))
+        count += int(np.count_nonzero(finite & (radial_dot != 0)))
+    return (outward / count, count) if count else (float("nan"), 0)
 
 
 # ----------------------------------------------------------------------------------------------- CT chunks
@@ -972,17 +981,8 @@ def cmd_render(a: argparse.Namespace) -> int:
         axis = load_umbilicus(a.umbilicus)
         fout, npx = outward_fraction(pts, nrm, axis)
         if not npx:
-            # The coarse grid can miss regions with directional normals. Scan in row batches
-            # to bound the memory used by the dense fallback.
-            outward_count = 0
-            for start in range(0, H, 64):
-                rows = slice(start, start + 64)
-                share, count = outward_fraction(pts[rows], nrm[rows], axis, every=1)
-                if count:
-                    outward_count += round(share * count)
-                    npx += count
-            if npx:
-                fout = outward_count / npx
+            # The coarse grid can miss regions with directional normals.
+            fout, npx = outward_fraction(pts, nrm, axis, every=1)
     if a.normal_sign == "auto":
         if not a.umbilicus:
             raise SystemExit("--normal-sign auto needs --umbilicus")

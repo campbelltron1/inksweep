@@ -1393,3 +1393,29 @@ def test_render_fractional_offsets_in_zyx_order(tmp_path, dtype):
         xyz = points[0, ::2] - offset * normals[0, ::2]
         expected[i, 0, ::2] = ndimage.map_coordinates(volume, xyz.T[::-1], order=1)
     np.testing.assert_array_equal(layers, expected)
+
+
+@pytest.mark.parametrize("every", [1, 4])
+def test_outward_fraction_counts_across_strips(monkeypatch, every):
+    # Only three votes in the last row. A mean of strip fractions would be wrong.
+    points = np.broadcast_to([1., 0., 0.], (65 * every, 512 * every, 3))
+    normals = np.zeros_like(points, dtype=np.float32)
+    normals[:-every, :, 0] = 1
+    normals[-every, :3 * every, 0] = -1
+    normals[-every, 3 * every, 1] = 1  # tangent
+    normals[-every, 4 * every, 0] = np.nan
+    axis = (np.zeros(1),) * 3
+    interp = np.interp
+
+    def bounded(z, *args):
+        assert len(z) <= 32768
+        return interp(z, *args)
+
+    monkeypatch.setattr(np, "interp", bounded)
+    assert R.outward_fraction(points, normals, axis, every) == (32768 / 32771, 32771)
+
+
+def test_outward_fraction_rejects_an_extra_row_of_normals():
+    axis = (np.zeros(1),) * 3
+    with pytest.raises(ValueError, match="same grid shape"):
+        R.outward_fraction(np.ones((1, 2, 3)), np.ones((2, 2, 3)), axis, every=1)
