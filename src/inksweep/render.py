@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -441,11 +442,30 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
 
 
 def tree_sha256(folder: Path) -> str:
-    lines = []
-    for p in sorted(folder.rglob("*")):
-        if p.is_file():
-            lines.append(f"{p.relative_to(folder)}\t{iox.sha256_file(p)}\n")
-    return hashlib.sha256("".join(lines).encode()).hexdigest()
+    """Hash a complete layer tree in sorted path order, propagating scan and stat errors."""
+    digest = hashlib.sha256()
+
+    def visit(parent: Path) -> None:
+        # rglob and is_file can silently omit unreadable entries. Sorting each
+        # directory before descending preserves the original component order.
+        with os.scandir(parent) as entries:
+            children = sorted(entries, key=lambda entry: entry.name)
+        for entry in children:
+            path = parent / entry.name
+            if entry.is_dir(follow_symlinks=False):
+                visit(path)
+                continue
+            try:
+                mode = path.stat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                if entry.is_symlink():  # Ignore dangling links as before.
+                    continue
+                raise
+            if stat.S_ISREG(mode):
+                digest.update(f"{path.relative_to(folder)}\t{iox.sha256_file(path)}\n".encode())
+
+    visit(folder)
+    return digest.hexdigest()
 
 
 # ----------------------------------------------------------------------------------------------- command
