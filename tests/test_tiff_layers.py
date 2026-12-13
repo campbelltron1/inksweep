@@ -193,3 +193,32 @@ def test_palette_depth_stack_fails_before_decode(tmp_path, monkeypatch, mixed):
     monkeypatch.setattr(tifffile.TiffPageSeries, "asarray", lambda *a, **kw: pytest.fail("decoded palette"))
     with pytest.raises(ValueError, match=r"depth\.tif: .*palette"):
         open_surface(path)
+
+
+@pytest.mark.parametrize("layout", ["first", "last", "stack", "tiled"])
+def test_truncated_surface_rejected_before_decode(tmp_path, monkeypatch, layout):
+    # A decoder that pads a short strip with zeros can return an exact match here.
+    plane = np.zeros((32, 32), dtype=np.uint8)
+    if layout in ("first", "last"):
+        path = tmp_path
+        bad = path / ("0.tif" if layout == "first" else "1.tif")
+        tifffile.imwrite(bad, plane, compression="lzw")
+        if layout == "last":
+            tifffile.imwrite(path / "0.tif", plane)
+    else:
+        path = bad = tmp_path / "volume.tif"
+        tile = (16, 16) if layout == "tiled" else None
+        tifffile.imwrite(path, np.stack((plane, plane)), photometric="minisblack", compression="lzw", tile=tile)
+    with tifffile.TiffFile(bad) as tif:
+        page = tif.pages[-1]
+        end = page.dataoffsets[-1] + page.databytecounts[-1]
+    bad.write_bytes(bad.read_bytes()[:end - 1])
+
+    stack = open_surface(path).layers if layout == "last" else None
+    for cls in (tifffile.TiffPage, tifffile.TiffPageSeries):
+        monkeypatch.setattr(cls, "asarray", lambda *a, **kw: pytest.fail("decoded truncated data"))
+    with pytest.raises(ValueError, match=rf"{bad.name}: .*truncated"):
+        if stack is None:
+            open_surface(path)
+        else:
+            stack[1]
