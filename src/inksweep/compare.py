@@ -364,14 +364,17 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
 
 def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str = "*.png",
                    *, report_path: Optional[Path] = None) -> dict:
-    """Pixel equality of same-named 8- or 16-bit images (e.g. the recipe's grey ensemble images)."""
-    ours = Path(ours_dir)
+    """Compare 8- or 16-bit images at matching relative paths under the two directories."""
+    ours, reference = Path(ours_dir), Path(reference_dir)
+    if ".." in Path(pattern).parts:
+        raise ValueError("image pattern must not contain '..'")
     images = []
-    for ref in sorted(Path(reference_dir).glob(pattern)):
-        mine = ours / ref.name
+    for ref in sorted(reference.glob(pattern)):
+        relative = ref.relative_to(reference)
+        mine = ours / relative
         if report_path is not None:
             check_report_inputs(report_path, mine, ref)
-        images.append(_compare_image(mine, ref))
+        images.append(dict(image=relative.as_posix(), **_compare_image(mine, ref)))
     return dict(images=images)
 
 
@@ -380,18 +383,18 @@ def _compare_image(mine: Path, ref: Path) -> dict:
     import cv2
 
     if not mine.is_file():
-        return dict(image=ref.name, note="missing in ours")
+        return dict(note="missing in ours")
     a = cv2.imread(str(mine), cv2.IMREAD_UNCHANGED)
     b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
     if a is None or b is None or a.shape != b.shape:
-        return dict(image=ref.name, note="unreadable or shape differs")
+        return dict(note="unreadable or shape differs")
     if a.dtype in (np.uint8, np.uint16) and b.dtype in (np.uint8, np.uint16):
         # As before, count each channel as a sample, including alpha.
         s = _pixel_sums(a, b, require_u8=False)
-        return dict(image=ref.name, frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
+        return dict(frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
                     pearson_r=_pixel_pearson(s))
     diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
-    return dict(image=ref.name, frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
+    return dict(frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
                 pearson_r=pearson(a, b))
 
 

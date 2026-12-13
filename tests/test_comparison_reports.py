@@ -464,6 +464,40 @@ def test_compare_images_wide_png_blocks(tmp_path, monkeypatch, left, right):
     assert row["pearson_r"] == pytest.approx(np.corrcoef(a.ravel(), b.ravel())[0, 1], abs=1e-12)
 
 
+def test_nested_images_match_relative_paths(tmp_path):
+    import cv2
+
+    ours, ref = tmp_path / "ours", tmp_path / "ref"
+    pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    for root in (ours, ref):
+        (root / "a").mkdir(parents=True)
+        assert cv2.imwrite(str(root / "map.png"), pixels)
+    (ref / "b").mkdir()
+    assert cv2.imwrite(str(ref / "a/map.png"), pixels)
+    assert cv2.imwrite(str(ref / "b/map.png"), pixels)
+    assert cv2.imwrite(str(ours / "a/map.png"), 255 - pixels)
+
+    rows = compare.compare_images(ours, ref, "**/*.png")["images"]
+    assert [r["image"] for r in rows] == ["a/map.png", "b/map.png", "map.png"]
+    assert rows[0]["pearson_r"] == -1
+    assert rows[1]["note"] == "missing in ours"
+    assert rows[2]["frac_equal"] == 1
+
+
+def test_nested_images_protect_the_matched_input(tmp_path):
+    ours, ref = tmp_path / "ours", tmp_path / "ref"
+    for root in (ours, ref):
+        (root / "a").mkdir(parents=True)
+        (root / "a/map.png").touch()
+    with pytest.raises(ValueError, match="would replace a comparison input"):
+        compare.compare_images(ours, ref, "a/*.png", report_path=ours / "a/map.png")
+
+
+def test_nested_images_reject_parent_pattern(tmp_path):
+    with pytest.raises(ValueError, match="pattern"):
+        compare.compare_images(tmp_path, tmp_path, "../*.png")
+
+
 def test_compare_images_keeps_diagnostics_in_reference_order(tmp_path):
     import cv2
 
