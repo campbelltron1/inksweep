@@ -461,12 +461,27 @@ class ChunkStore:
         return out
 
 
+class _CoarseStore(ChunkStore):
+    """Reuse the last decoded chunk across adjacent boxes in one serial absence check."""
+
+    _last: Optional[tuple[tuple[int, int, int], np.ndarray]] = None
+
+    def chunk(self, c: tuple[int, int, int]) -> Optional[np.ndarray]:
+        if self._last is not None and self._last[0] == c:
+            return self._last[1]
+        self._last = None  # Release the previous buffer before decoding its replacement.
+        data = super().chunk(c)
+        if data is not None:
+            self._last = (c, data)
+        return data
+
+
 def check_absent_against_coarse(store: ChunkStore, keys: Sequence[tuple[int, int, int]], level: int = 5) -> list:
     """Absent level-0 chunks under which the coarse level shows data (fetch failures, not empty space)."""
     absent = [c for c in keys if store.key(c) in store.absent]
     if not absent:
         return []
-    coarse = ChunkStore(store.volume, store.cache / f"level{level}", workers=store.workers, level=str(level))
+    coarse = _CoarseStore(store.volume, store.cache / f"level{level}", workers=store.workers, level=str(level))
     f = 2 ** level
     boxes = []
     need = set()

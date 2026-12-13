@@ -192,6 +192,35 @@ def test_sparse_ct_fill_and_padding(tmp_path):
     np.testing.assert_array_equal(rendered[0, 0], expected[1, 1])
 
 
+def test_coarse_check_reuses_one_chunk_at_a_time(tmp_path, monkeypatch):
+    import weakref
+
+    src = raw_volume(tmp_path, np.zeros((2, 2, 8), dtype=np.uint8), chunks=(2, 2, 2))
+    coarse = src / "1"
+    (coarse / "0" / "0").mkdir(parents=True)
+    meta = json.loads((src / "0" / ".zarray").read_text())
+    meta.update(shape=[1, 1, 4], chunks=[1, 1, 2], fill_value=71)
+    (coarse / ".zarray").write_text(json.dumps(meta))
+    (coarse / "0" / "0" / "0").write_bytes(bytes([71, 0]))
+    (coarse / "0" / "0" / "1").write_bytes(bytes([29, 71]))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    keys = [(0, 0, x) for x in range(4)]
+    store.absent.update(map(store.key, keys))
+    load = R.ChunkStore.chunk
+    refs = []
+
+    def tracked_chunk(self, key):
+        assert not refs or refs[-1]() is None
+        chunk = load(self, key)
+        refs.append(weakref.ref(chunk))
+        return chunk
+
+    monkeypatch.setattr(R.ChunkStore, "chunk", tracked_chunk)
+    assert R.check_absent_against_coarse(store, keys, level=1) == ["0/0/1", "0/0/2"]
+    assert len(refs) == 2
+    assert refs[-1]() is None
+
+
 def test_coarse_absence_check_uses_only_in_bounds_nonfill_voxels(tmp_path):
     src = raw_volume(tmp_path, np.zeros((4, 4, 8), dtype=np.uint8), chunks=(4, 4, 4))
     coarse = src / "1"
