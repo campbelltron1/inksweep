@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import operator
 import os
 import shutil
 import stat
@@ -282,6 +283,15 @@ class DepthMeanInputError(ValueError):
     """Selected depth-mean inputs cannot refresh the requested maps."""
 
 
+def _mean_index(value: int, field: str) -> int:
+    if isinstance(value, (bool, np.bool_)):
+        raise DepthMeanInputError(f"{field} must be an integer, got {value!r}")
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise DepthMeanInputError(f"{field} must be an integer, got {value!r}") from exc
+
+
 def _mean_window(files: Sequence[Path]) -> np.ndarray:
     acc = None
     for path in files:
@@ -404,7 +414,10 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
     directories and from each other. Incomplete windows are skipped unless a requested output TIFF already exists.
     The compressed outputs are staged on their destination filesystems before publication.
     """
-    if len(offsets) == 0:
+    # Widen NumPy integers before addition so a window cannot wrap to another TIFF.
+    depths = [_mean_index(d, "depth") for d in depths]
+    offsets = [_mean_index(o, "offset") for o in offsets]
+    if not offsets:
         raise DepthMeanInputError("depth mean requires at least one offset")
     out = Path(out_dir)
     name = new_name or f"{model}_dmean{'_'.join(str(o) for o in offsets)}"

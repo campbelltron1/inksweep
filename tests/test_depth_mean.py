@@ -89,6 +89,30 @@ def test_destination_conflicts_precede_writes(tmp_path, inputs, capsys, obstruct
     assert snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize("depth, offset, wrapped", [(100, 100, -56), (-100, -100, 56)])
+def test_depth_mean_widens_before_adding_offsets(tmp_path, depth, offset, wrapped):
+    for side in ("reading", "blind"):
+        for d, value in [(depth, 0), (depth + offset, 0.75), (wrapped, 0.25)]:
+            iox.write_tif(E.map_file(tmp_path, "reader", side, d), np.full((2, 4), value, np.float32))
+
+    # Each occurrence of an offset contributes to the mean.
+    name = E.depth_mean(tmp_path, "reader", np.array([0, offset, offset], np.int8), [np.int8(depth)])
+    assert name == f"reader_dmean0_{offset}_{offset}"
+    for side in ("reading", "blind"):
+        np.testing.assert_array_equal(iox.read_tif(E.map_file(tmp_path, name, side, depth)), 0.5)
+
+
+@pytest.mark.parametrize("bad", [0.5, True, np.bool_(False)])
+@pytest.mark.parametrize("field", ["depth", "offset"])
+def test_depth_mean_rejects_noninteger_indices(tmp_path, inputs, bad, field):
+    before = snapshot(tmp_path)
+    depths = [0, bad] if field == "depth" else [0]
+    offsets = [0, bad] if field == "offset" else [0]
+    with pytest.raises(E.DepthMeanInputError, match=field):
+        E.depth_mean(tmp_path, "reader", offsets, depths, "derived")
+    assert snapshot(tmp_path) == before
+
+
 def test_depth_mean_requires_offsets(tmp_path):
     with pytest.raises(E.DepthMeanInputError, match="at least one offset"):
         E.depth_mean(tmp_path, "reader", [], [0])
