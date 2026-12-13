@@ -522,13 +522,16 @@ class Sweep:
             return planes
         step = spec.voxel_size_um / self.voxel_um
         pos = window_positions(self.L, d, spec.window_layers, step)
+        if orientation == "reverse":
+            # Reverse the short list of layer positions instead of copying the whole resampled canvas.
+            pos = pos[::-1].copy()
         if self.cfg.mode == "exact":
             planes_np = resample_window_cpu(self.vol_cpu, pos, self.voxel_um, spec.voxel_size_um, pad=pad,
                                             threads=self.cfg.resample_threads)
             planes = torch.from_numpy(planes_np).to(self.device)
         else:
             planes = resample_window_gpu(self.vol, pos, self.voxel_um, spec.voxel_size_um, pad=pad)
-        return planes.flip(0) if orientation == "reverse" else planes
+        return planes
 
     def need_mask(self, spec: ReaderSpec, phase_index: int, pad: tuple[int, int],
                   canvas_shape: tuple[int, int]) -> Optional[np.ndarray]:

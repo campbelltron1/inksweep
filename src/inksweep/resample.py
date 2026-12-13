@@ -63,7 +63,7 @@ def resample_window_cpu(volume: np.ndarray, positions: np.ndarray, native_um: fl
 
     ``volume`` is the uint8 ``(L, H, W)`` render (numpy or array-like), ``positions`` the fractional layer positions
     (:func:`inksweep.tiling.window_positions`), ``pad`` the tile-phase padding (rows on top, columns on the left) of
-    the render canvas. Returns uint8 ``(W, h, w)`` with planes in increasing position order.
+    the render canvas. Returns uint8 ``(W, h, w)`` with planes in the order given by ``positions``.
     """
     import cv2
     from concurrent.futures import ThreadPoolExecutor

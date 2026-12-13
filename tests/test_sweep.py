@@ -185,6 +185,32 @@ def test_occupancy_is_boolean_across_all_layers(tmp_path):
     np.testing.assert_array_equal(sweep.occupancy.numpy(), (vol != 0).any(axis=0))
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_reverse_resampled_canvas_reuses_window(tmp_path, monkeypatch, mode):
+    from dataclasses import replace
+
+    from inksweep import sweep as engine
+
+    cfg = SweepConfig(depths=[0], mode=mode, resample_threads=1)
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    spec = replace(fake_spec(), voxel_size_um=12.0)
+    pad = (8, 20)
+    forward = sweep.canvas(spec, 0, "forward", pad)
+    name = "resample_window_cpu" if mode == "exact" else "resample_window_gpu"
+    resample = getattr(engine, name)
+    windows = []
+
+    def record(*args, **kwargs):
+        result = resample(*args, **kwargs)
+        windows.append(torch.as_tensor(result))
+        return result
+
+    monkeypatch.setattr(engine, name, record)
+    reverse = sweep.canvas(spec, 0, "reverse", pad)
+    assert torch.equal(reverse, forward.flip(0))
+    assert reverse.data_ptr() == windows[0].data_ptr()
+
+
 def test_orientation_changes_the_map(tmp_path):
     vol = synthetic_volume(1)
     cfg = SweepConfig(depths=[0], orientations=("forward", "reverse"), mode="exact")
