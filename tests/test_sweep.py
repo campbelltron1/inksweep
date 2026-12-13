@@ -119,6 +119,41 @@ def test_exact_map_equals_villa_reference(tmp_path, d, orientation):
     assert rec.tiles > 0
 
 
+@pytest.mark.parametrize("stitch", ["threshold", "clamp", "count"])
+def test_phase_map_reuses_blend_buffer(tmp_path, monkeypatch, stitch):
+    spec = fake_spec(stitch=stitch)
+    vol = synthetic_volume()
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    model = spec.load(None, sweep.device)
+    zeros = torch.zeros
+    buffers = []
+
+    def track(*args, **kwargs):
+        t = zeros(*args, **kwargs)
+        if t.shape == vol.shape[1:] and t.dtype == torch.float32:
+            buffers.append(t)
+        return t
+
+    monkeypatch.setattr(torch, "zeros", track)
+    result, n = sweep.phase_map(spec, model, 0, "reverse", (0, 0), 0, model, 3)
+    assert n > 0
+    assert any(result.data_ptr() == t.data_ptr() for t in buffers)
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_small_phase_map_releases_tile_padding(tmp_path, empty):
+    vol = synthetic_volume(h=9, w=18)
+    if empty:
+        vol.fill(0)
+    spec = fake_spec()
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0], mode="exact"), device="cpu")
+    model = spec.load(None, sweep.device)
+    result, n = sweep.phase_map(spec, model, 0, "reverse", (0, 0), 0, model, 3)
+    assert n == (0 if empty else 1)
+    assert result.untyped_storage().nbytes() == result.numel() * result.element_size()
+    np.testing.assert_array_equal(result.numpy(), villa_reference_map(vol, 0, "reverse"))
+
+
 def test_releases_tile_group_before_preprocessing_next(tmp_path):
     import weakref
 

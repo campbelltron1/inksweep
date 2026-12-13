@@ -726,12 +726,16 @@ class Sweep:
                 del x_g, support_g
                 bi = bj
         with stage("blend"):
+            # Both accumulators are private to this phase. Reuse them instead of allocating more full maps.
             if spec.stitch == "clamp":
-                m = num / torch.clamp(den, min=spec.min_weight)
+                num.div_(den.clamp_min_(spec.min_weight))
             else:
-                m = torch.where(den > spec.min_weight, num / torch.where(den > 0, den, torch.ones_like(den)),
-                                torch.zeros_like(num))
-            m = torch.clamp(torch.nan_to_num(m[:hc, :wc]), 0.0, 1.0)
+                valid = den > spec.min_weight
+                den.masked_fill_(den <= 0, 1.0)
+                num.div_(den).masked_fill_(~valid, 0.0)
+            m = num.nan_to_num_().clamp_(0.0, 1.0)
+            if (hb, wb) != (hc, wc):  # don't retain a full tile for a small canvas
+                m = m[:hc, :wc].clone()
         plain = self.model_shape(spec)
         scale = xy_scale(self.voxel_um, spec.voxel_size_um) if spec.needs_resampling(self.voxel_um) else 1.0
         dr, dc = crop_offsets((hc, wc), plain, pad, scale) if pad != (0, 0) else (0, 0)
