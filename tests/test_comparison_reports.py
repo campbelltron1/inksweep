@@ -646,6 +646,38 @@ def test_compare_images_keeps_diagnostics_in_reference_order(tmp_path):
     assert rows[3]["frac_equal"] == 1
 
 
+@pytest.mark.parametrize("sparse", [False, True])
+def test_render_slices_keep_reader_blocks_and_shift(tmp_path, monkeypatch, sparse):
+    a = np.random.default_rng(17).integers(1, 256, (6, 9, 41), dtype=np.uint8)
+    b = np.roll(a[1:5], 1, axis=2)
+    if sparse:
+        a[1:, :, ::3] = 0  # The unmatched first layer still covers these pixels.
+        b[:, ::4] = 0
+    pa = compare.iox.write_zarr_layers(tmp_path / "a.zarr", a)
+    pb = compare.iox.write_zarr_layers(tmp_path / "b.zarr", b)
+    expected = compare.compare_renders(pa, pb, block_rows=5, max_shift=1)
+    reads, sizes = [], []
+    read = compare.iox.SurfaceVolume.read
+    accumulate = compare._accumulate_pixels
+
+    def record_read(surface, rows, cols):
+        reads.append((surface.path, rows))
+        return read(surface, rows, cols)
+
+    def record_pixels(stats, x, y):
+        sizes.append(x.size)
+        accumulate(stats, x, y)
+
+    monkeypatch.setattr(compare.iox.SurfaceVolume, "read", record_read)
+    monkeypatch.setattr(compare, "_PIXEL_BLOCK", 31)  # Smaller than one row.
+    monkeypatch.setattr(compare, "_accumulate_pixels", record_pixels)
+    report = compare.compare_renders(pa, pb, block_rows=5, max_shift=1)
+    assert report == expected
+    assert reads == [(path, rows) for rows in [(0, 5), (5, 9)] for path in (pa, pb)]
+    assert sum(sizes) == b.shape[0] * np.count_nonzero(a.any(0) & b.any(0))
+    assert max(sizes) <= 31
+
+
 @pytest.mark.parametrize("rows", [1, 3, 10])
 def test_render_validity_uses_unmatched_layers_and_counts_zero_samples(tmp_path, rows):
     # Only the outer, unmatched layer of A covers column 0. Column 1

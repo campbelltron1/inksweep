@@ -715,6 +715,34 @@ def _check_render_report(report: Path, surface: iox.SurfaceVolume) -> None:
         raise ValueError(f"comparison report would write inside a Zarr input: {report}")
 
 
+def _accumulate_render_block(a: np.ndarray, b: np.ndarray, pairs: list, valid: dict) -> None:
+    # SurfaceVolume.read returns contiguous blocks. Slice views across each layer
+    # so masks and products stay bounded even when one row exceeds _PIXEL_BLOCK.
+    flat_a = a.reshape(a.shape[0], -1)
+    flat_b = b.reshape(b.shape[0], -1)
+    for start in range(0, flat_a.shape[1], _PIXEL_BLOCK):
+        left = flat_a[:, start:start + _PIXEL_BLOCK]
+        right = flat_b[:, start:start + _PIXEL_BLOCK]
+        any_a, any_b = left.any(0), right.any(0)
+        for key, x, y in (("any", any_a, any_b), ("all", left.all(0), right.all(0))):
+            v = valid[key]
+            v["both"] += int((x & y).sum())
+            v["only_a"] += int((x & ~y).sum())
+            v["only_b"] += int((~x & y).sum())
+            v["neither"] += int((~x & ~y).sum())
+        both = any_a & any_b                                    # pixels on the mesh in both renders
+        dense = both.all()
+        for ia, ib, s in pairs:
+            ma, mb = left[ia] > 0, right[ib] > 0
+            s["agree"] += int((ma == mb).sum())
+            s["inter"] += int((ma & mb).sum())
+            s["union"] += int((ma | mb).sum())
+            if dense:
+                _accumulate_pixels(s, left[ia], right[ib])
+            else:
+                _accumulate_pixels(s, left[ia][both], right[ib][both])
+
+
 def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str] = ("a", "b"),
                     block_rows: Optional[int] = None, max_shift: int = 0, shift_depth: int = 1,
                     *, report_path: Optional[Path] = None) -> dict:
@@ -756,6 +784,7 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
     rows = rows or _block_rows([sa.layers, sb.layers])
     keys = _PIXEL_KEYS + ("agree", "inter", "union")
     acc = {d: dict.fromkeys(keys, 0) for d in depths}
+    pairs = [(index_a[d], index_b[d], acc[d]) for d in depths]
     valid = {k: dict(both=0, only_a=0, only_b=0, neither=0) for k in ("any", "all")}
     keep_a = np.zeros((h, w), np.uint8) if keep else None
     keep_b = np.zeros((h, w), np.uint8) if keep else None
@@ -763,28 +792,7 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
         r1 = min(h, r0 + rows)
         A = sa.read(rows=(r0, r1), cols=(0, w))                 # (La, rows, w) uint8
         B = sb.read(rows=(r0, r1), cols=(0, w))
-        # Reads are uint8, so nonzero is valid. Reduce over all depths
-        # directly and build only the pair of layer masks being compared.
-        any_a, any_b = A.any(0), B.any(0)
-        for key, x, y in (("any", any_a, any_b), ("all", A.all(0), B.all(0))):
-            v = valid[key]
-            v["both"] += int((x & y).sum())
-            v["only_a"] += int((x & ~y).sum())
-            v["only_b"] += int((~x & y).sum())
-            v["neither"] += int((~x & ~y).sum())
-        both = any_a & any_b                                    # pixels on the mesh in both renders
-        dense = both.all()
-        for d in depths:
-            ia, ib = index_a[d], index_b[d]
-            s = acc[d]
-            ma, mb = A[ia] > 0, B[ib] > 0
-            s["agree"] += int((ma == mb).sum())
-            s["inter"] += int((ma & mb).sum())
-            s["union"] += int((ma | mb).sum())
-            if dense:
-                _accumulate_pixels(s, A[ia], B[ib])
-            else:
-                _accumulate_pixels(s, A[ia][both], B[ib][both])
+        _accumulate_render_block(A, B, pairs, valid)
         if keep:
             keep_a[r0:r1] = A[index_a[shift_depth]]
             keep_b[r0:r1] = B[index_b[shift_depth]]
