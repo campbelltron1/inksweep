@@ -1091,11 +1091,12 @@ def cmd_render(a: argparse.Namespace) -> int:
                        for key in plan_chunks(points, normals, offsets, store)})
     else:
         keys = plan_chunks(pts, nrm, offsets, store)
-    missing = [k for k in keys if not store.path(k).exists() and store.key(k) not in store.absent]
-    decoded_bytes = len(missing) * store.chunk_bytes
+    chunk_count = len(keys)
+    to_fetch = sum(1 for k in keys if not store.path(k).exists() and store.key(k) not in store.absent)
+    decoded_bytes = to_fetch * store.chunk_bytes
     outward_share = fout if npx else None
     print(json.dumps(dict(render_hw=[H, W], layers=a.layers, flip_normals=flip, outward_share=outward_share,
-                          chunks=len(keys), to_fetch=len(missing), to_fetch_gb=round(decoded_bytes / 1e9, 2),
+                          chunks=chunk_count, to_fetch=to_fetch, to_fetch_gb=round(decoded_bytes / 1e9, 2),
                           to_fetch_decoded_bytes=decoded_bytes)))
     if a.plan_only:
         return 0
@@ -1107,6 +1108,9 @@ def cmd_render(a: argparse.Namespace) -> int:
         raise SystemExit(f"{len(bad)} level-0 chunks are missing where the coarse level has data (fetch failure), "
                          f"e.g. {bad[:5]}")
     store_args = (a.volume, str(a.cache), store.workers)
+    absent_count = sum(store.key(k) in store.absent for k in keys)
+    # Sampling opens its own store. Release the plan before allocating the layer stack.
+    del keys, store
     t_r = time.time()
     layers = render_layers(pts, nrm, a.layers, store_args, a.step, flip, procs=a.procs)
     del pts, nrm
@@ -1127,7 +1131,7 @@ def cmd_render(a: argparse.Namespace) -> int:
         outward_share_mesh_normals=outward_share, outward_share_plus_d=plus_d, measured_px=npx,
         render_scale=a.render_scale, step=a.step, mesh=Path(a.tifxyz).name,
         renderer="inksweep.render (port of the EconLearn clean-room vc_render_tifxyz renderer, MIT)",
-        command=" ".join(sys.argv), chunks=len(keys), absent_chunks=sum(store.key(k) in store.absent for k in keys),
+        command=" ".join(sys.argv), chunks=chunk_count, absent_chunks=absent_count,
         seconds=dict(fetch=round(fetch_s, 1), render=round(render_s, 1), total=round(time.time() - t0, 1)),
         z_range=z_range)
     _write_render_outputs(out, Path(a.tifxyz), layers, surface)

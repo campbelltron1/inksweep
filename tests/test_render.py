@@ -1163,6 +1163,44 @@ def test_render_layers_rejects_unrepresentable_allocations(monkeypatch, shape, l
         R.render_layers(points, points, np.iinfo(np.intp).max // layer_divisor, ())
 
 
+def test_render_releases_chunk_plan_before_sampling(tmp_path, monkeypatch):
+    import weakref
+
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    # The missing local chunk is only discovered during the fetch.
+    volume = tmp_path / "volume.zarr"
+    level = volume / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps(dict(dtype="|u1", shape=[32, 64, 64], chunks=[32, 64, 64])))
+    out = tmp_path / "out"
+    plan, render = R.plan_chunks, R.render_layers
+    refs = []
+
+    class Keys(list):
+        pass
+
+    def tracked_plan(pts, nrm, offs, store):
+        keys = Keys(plan(pts, nrm, offs, store))
+        refs.extend((weakref.ref(keys), weakref.ref(store)))
+        return keys
+
+    def checked_render(*args, **kwargs):
+        assert refs and all(ref() is None for ref in refs)
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(R, "plan_chunks", tracked_plan)
+    monkeypatch.setattr(R, "render_layers", checked_render)
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"), "--out", str(out),
+        "--normal-sign", "keep", "--voxel-um", "8", "--procs", "1", "--layers", "1", "--no-coarse-check",
+    ]) == 0
+    surface = json.loads((out / "surface.json").read_text())
+    assert surface["chunks"] == 1
+    assert surface["absent_chunks"] == 1
+
+
 def test_render_uses_configured_fetch_workers_for_sampling(tmp_path, monkeypatch):
     from inksweep.cli import main
 
