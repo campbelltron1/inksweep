@@ -147,7 +147,10 @@ and voxel size. Resume also checks the tile limit for each preprocessing group. 
 can change tensor strides and floating-point results even at the same batch size. Budgets that give the
 same tile limit are compatible, including after the Apple GPU memory cap. Maps with older markers
 that lack a surface fingerprint or group limit are recomputed once. `--gpus` starts one process per GPU
-on a shared job queue.
+on a shared job queue. Each worker opens the surface independently. The first job waits until all workers
+report matching surface fingerprints. InkSweep also compares the shape and voxel size with the parent
+process and checks the pixels of a multi-page TIFF already loaded there. Keep the input stable throughout
+the run. For lazy stacks and Zarr, changes before all workers read the data can go undetected.
 
 Before writing a map, InkSweep marks that depth and side as pending. If the run stops, retry with the same
 inputs and settings. Resume rebuilds the unfinished map and checks the requested TIFFs against the paths

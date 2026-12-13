@@ -228,7 +228,7 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         plugin_hashes = {s.name: s._plugin_source_sha256 for s in specs}
         factory = partial(_worker_specs, list(reader_names), list(plugins), overrides, plugin_hashes)
         records = run_parallel(factory, surface_args, str(out), cfg, paths, list(devices), phase_mask,
-                               checkpoint_hashes=checkpoint_hashes)
+                               checkpoint_hashes=checkpoint_hashes, parent_surface=surface)
         load_s = None
     else:
         sweep = Sweep(surface, out, cfg, device=devices[0], phase_mask=phase_mask,

@@ -359,6 +359,12 @@ class _CheckpointPaths(list):
                 raise RuntimeError(f"checkpoint changed during verification or loading: {original}")
 
 
+def _surface_digest(volume: np.ndarray, voxel_um: float) -> str:
+    digest = hashlib.sha256(json.dumps([volume.shape, voxel_um]).encode())
+    digest.update(volume)
+    return digest.hexdigest()
+
+
 class Sweep:
     """GPU-resident sweep of one surface volume on one device."""
 
@@ -415,9 +421,7 @@ class Sweep:
         self.vol = torch.from_numpy(self.vol_cpu).to(self.device)       # GPU-resident for the whole sweep
         self.load_seconds = time.time() - t0
         self.L, self.H, self.W = (int(v) for v in self.vol.shape)
-        surface_hash = hashlib.sha256(json.dumps([self.vol_cpu.shape, self.voxel_um]).encode())
-        surface_hash.update(self.vol_cpu)
-        self._surface_digest = surface_hash.hexdigest()
+        self._surface_digest = _surface_digest(self.vol_cpu, self.voxel_um)
         # Reduce before converting to bool: a per-voxel comparison needs another volume on the device.
         if self.device.type == "cpu" and self.vol.dtype == torch.uint8 and self.L:
             # Reuse the reduced plane. Only canonical 0/1 bytes are safe to view as bool.
@@ -1002,7 +1006,7 @@ def plan_jobs(specs: Sequence[ReaderSpec], cfg: SweepConfig) -> list[Job]:
 
 def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: SweepConfig, specs_factory: Callable,
             checkpoints: dict, jobs: "Any", results: "Any", phase_mask: Optional[np.ndarray],
-            checkpoint_hashes: Optional[dict[str, list[str]]] = None) -> None:
+            checkpoint_hashes: Optional[dict[str, list[str]]] = None, *, report_surface: bool = False) -> None:
     """One GPU: pull jobs, keep the current reader loaded, push records (or errors)."""
     logging.basicConfig(level=logging.INFO, format=f"[gpu{rank}] %(asctime)s %(message)s")
     try:
@@ -1010,6 +1014,8 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
         surface = iox.open_surface(**surface_args)
         sweep = Sweep(surface, out_dir, cfg, device=device, phase_mask=phase_mask,
                       checkpoint_hashes=checkpoint_hashes, _borrow_surface=True)
+        if report_surface:
+            results.put(("surface", (rank, sweep._surface_digest, sweep.vol_cpu.shape, sweep.voxel_um)))
         current, module = None, None
         while True:
             job = jobs.get()
@@ -1038,18 +1044,24 @@ def _worker(rank: int, device: str, surface_args: dict, out_dir: str, cfg: Sweep
 def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args: dict, out_dir: str,
                  cfg: SweepConfig, checkpoints: dict, devices: Sequence[str],
                  phase_mask: Optional[np.ndarray] = None, *,
-                 checkpoint_hashes: Optional[dict[str, list[str]]] = None) -> list[dict]:
+                 checkpoint_hashes: Optional[dict[str, list[str]]] = None,
+                 parent_surface: Optional[iox.SurfaceVolume] = None) -> list[dict]:
     """Run the sweep over several GPUs (one process each, a shared job queue). Returns the map records."""
     import multiprocessing as mp
 
+    planned = plan_jobs(list(specs_factory()), cfg)
+    # A multi-page TIFF is already in memory and may be used for the ensemble.
+    # Never materialize a lazy stack or Zarr array just to check the parent.
+    parent_digest = None
+    if (parent_surface is not None and parent_surface.voxel_size_um is not None
+            and isinstance(parent_surface.layers, np.ndarray)):
+        parent_digest = _surface_digest(parent_surface.read(), float(parent_surface.voxel_size_um))
     ctx = mp.get_context("spawn")
     jobs, results = ctx.Queue(), ctx.Queue()
-    for job in plan_jobs(list(specs_factory()), cfg):
-        jobs.put(job)
-    for _ in devices:
-        jobs.put(None)
+    surfaces = {}
     procs = [ctx.Process(target=_worker, args=(i, dev, surface_args, out_dir, cfg, specs_factory, checkpoints, jobs,
-                                               results, phase_mask, checkpoint_hashes)) for i, dev in enumerate(devices)]
+                                               results, phase_mask, checkpoint_hashes),
+                         kwargs={"report_surface": True}) for i, dev in enumerate(devices)]
     started = []
     records, errors = [], []
     pending = set(range(len(procs)))
@@ -1073,7 +1085,15 @@ def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args
                     errors.extend(f"gpu{rank} exited with code {code} without reporting completion"
                                   for rank, code in missing)
                     raise RuntimeError("worker failure:\n" + "\n".join(errors)) from None
-            if kind == "ok":
+            if kind == "surface":
+                rank, digest, shape, voxel_um = payload
+                surfaces[rank] = digest
+                if parent_surface is not None and (
+                    shape != parent_surface.shape or voxel_um != parent_surface.voxel_size_um
+                    or (parent_digest is not None and digest != parent_digest)
+                ):
+                    errors.append(f"gpu{rank} loaded a different surface from the parent")
+            elif kind == "ok":
                 records.append(payload)
             elif kind == "done":
                 pending.remove(payload)
@@ -1081,6 +1101,17 @@ def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args
                 rank, detail = payload
                 errors.append(f"gpu{rank}: {detail}")
                 pending.remove(rank)
+            # Workers open the input independently. Compare their resume fingerprints before
+            # releasing any jobs. On startup failure, unblock waiting peers with sentinels only.
+            if planned is not None and (errors or len(surfaces) == len(procs)):
+                if len(set(surfaces.values())) > 1:
+                    errors.append("workers loaded different surface volumes")
+                if not errors:
+                    for job in planned:
+                        jobs.put(job)
+                for _ in procs:
+                    jobs.put(None)
+                planned = None
         for rank, process in enumerate(procs):
             process.join()
             if process.exitcode:

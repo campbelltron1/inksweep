@@ -1395,7 +1395,8 @@ def test_run_manifest_keeps_resumed_maps(monkeypatch, tmp_path, parallel, device
     checkpoint.write_text("weights A")
     monkeypatch.setattr(runner, "software", lambda: {})
 
-    def run_worker(factory, surface_args, out, cfg, checkpoints, devices, phase_mask, **kwargs):
+    def run_worker(factory, surface_args, out, cfg, checkpoints, devices, phase_mask, *, parent_surface, **kwargs):
+        assert parent_surface.shape == surface().shape
         jobs, results = Queue(), Queue()
         for job in S.plan_jobs([spec], cfg):
             jobs.put(job)
