@@ -252,8 +252,8 @@ def test_shift_disabled_or_at_shared_boundary(tmp_path):
 
 
 @pytest.mark.parametrize("reader", ["dnative", "hecate"])
-@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
-def test_nonfinite_raw_values_cannot_match_or_replace_reference(tmp_path, reader, bad):
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf, 1j, complex(0, np.nan)])
+def test_invalid_raw_values_cannot_match_or_replace_reference(tmp_path, reader, bad):
     # Clipping and casting can turn an invalid prediction into the expected 0 or 255.
     raw = tmp_path / "ink" / reader / "raw" / "reading" / "d+00.tif"
     raw.parent.mkdir(parents=True)
@@ -263,13 +263,18 @@ def test_nonfinite_raw_values_cannot_match_or_replace_reference(tmp_path, reader
     tifffile.imwrite(raw, m)
     assert compare.export_reference(*args) == 1
     assert compare.compare(*args)["summary"]["all_passed"]
+    error = "non-finite"
+    if isinstance(bad, complex):
+        # Discarding the imaginary part would leave a perfect match.
+        m = m.astype(np.complex64)
+        error = "real"
     m.flat[-1 if bad == np.inf else 0] = bad
     tifffile.imwrite(raw, m)
-    with pytest.raises(ValueError, match="non-finite"):
+    with pytest.raises(ValueError, match=error):
         compare.compare(*args)
     target = ref / compare.reference_name("sample", reader, "reverse", 0)
     target.write_bytes(b"existing")
-    with pytest.raises(ValueError, match="non-finite"):
+    with pytest.raises(ValueError, match=error):
         compare.export_reference(*args)
     assert target.read_bytes() == b"existing"
 
@@ -489,12 +494,13 @@ def test_quantised_map_comparison_avoids_full_float_layers(monkeypatch):
 
 
 @pytest.mark.parametrize("storage", ["u8_floor", "u8_round"])
-def test_quantise_preserves_half_levels_and_read_only_views(storage):
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64, ">f4"])
+def test_quantise_preserves_half_levels_and_read_only_views(storage, dtype):
     half = (np.arange(255, dtype=np.float32) + 0.5) / 255
-    levels = np.concatenate(([-1], np.nextafter(half, 0), half, np.nextafter(half, 1), [2])).astype(np.float32)
+    levels = np.concatenate(([-1], np.nextafter(half, 0), half, np.nextafter(half, 1), [2])).astype(dtype)
     raw = np.tile(levels, (345, 1))[:, ::-1]
     raw.flags.writeable = False
-    scaled = np.clip(raw, 0, 1) * 255
+    scaled = np.clip(raw.astype(np.float32), 0, 1) * 255
     if storage == "u8_round":
         scaled = np.rint(scaled)
     result = compare.quantise(raw, storage)

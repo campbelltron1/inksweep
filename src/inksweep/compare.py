@@ -160,10 +160,14 @@ _PIXEL_BLOCK = 128 * 1024
 def quantise(m: np.ndarray, storage: str) -> np.ndarray:
     """The reference's 8-bit storage of a float map in [0, 1]."""
     _check_storage(storage)
-    m = np.asarray(m, dtype=np.float32)
+    m = np.asarray(m)
+    if m.dtype.kind not in "buif":
+        raise ValueError(f"expected real numeric probabilities, got {m.dtype}")
     levels = np.empty(m.shape, dtype=np.uint8)
     scratch = np.empty(min(m.size, _PIXEL_BLOCK), dtype=np.float32)
+    # Match float32 recipe arithmetic without a full-size cast of the input.
     blocks = np.nditer([m, levels], flags=["external_loop", "buffered", "zerosize_ok"],
+                       op_dtypes=[np.float32, np.uint8], casting="same_kind",
                        op_flags=[["readonly"], ["writeonly"]], buffersize=_PIXEL_BLOCK)
     for raw, out in blocks:
         # Check before clipping so a broken prediction cannot match black or white.
