@@ -378,6 +378,34 @@ def test_ct_cache_ignores_equivalent_metadata(tmp_path):
     np.testing.assert_array_equal(iox.open_surface(dest).read(), voxels)
 
 
+@pytest.mark.parametrize("which", [".ct-source", ".ct-export-source", "0/.ct-export-layout"])
+def test_ct_marker_read_limit(tmp_path, monkeypatch, which):
+    from io import BytesIO
+    from pathlib import Path
+
+    vol = iox.write_zarr_layers(tmp_path / "vol.zarr", np.zeros((2, 2, 2), dtype=np.uint8))
+    cache, dest = tmp_path / "cache", tmp_path / "export"
+    R.ChunkStore(str(vol), cache).ensure([(0, 0, 0)])
+    R.export_level(str(vol), cache, dest)
+    marker = (cache if which == ".ct-source" else dest) / which
+    identity = marker.read_bytes()
+    original_open = Path.open
+
+    class OversizedMarker(BytesIO):
+        def read(self, size=-1):
+            assert 0 <= size <= len(identity) + 1
+            return super().read(size)
+
+    def open_marker(path, *args, **kwargs):
+        if path == marker:
+            return OversizedMarker(identity + b"!")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_marker)
+    with pytest.raises(ValueError, match="different .*volume"):
+        R.export_level(str(vol), cache, dest)
+
+
 def test_ct_cache_preserves_source_only_claim(tmp_path):
     voxels = np.full((2, 2, 2), 29, dtype=np.uint8)
     vol = iox.write_zarr_layers(tmp_path / "volume.zarr", voxels)

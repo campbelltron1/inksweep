@@ -197,6 +197,13 @@ def _radial_votes(points: np.ndarray, normals: np.ndarray,
 
 
 # ----------------------------------------------------------------------------------------------- CT chunks
+def _read_marker(marker: Path, identity: bytes) -> bytes:
+    # One extra byte distinguishes an exact match from a valid prefix with trailing data.
+    limit = len(identity) + 1
+    with marker.open("rb", buffering=limit) as stream:
+        return stream.read(limit)
+
+
 def _claim_marker(marker: Path, identity: bytes) -> bytes:
     """Publish a complete marker without replacing another process's claim."""
     with TemporaryDirectory(dir=marker.parent, prefix=".ct-claim-") as tmp:
@@ -206,19 +213,19 @@ def _claim_marker(marker: Path, identity: bytes) -> bytes:
             os.link(claim, marker)
         except FileExistsError:
             pass
-    return marker.read_bytes()
+    return _read_marker(marker, identity)
 
 
 def _check_export_marker(marker: Path, identity: bytes) -> None:
     folder = marker.parent
     folder.mkdir(parents=True, exist_ok=True)
     try:
-        recorded = marker.read_bytes()
+        recorded = _read_marker(marker, identity)
     except FileNotFoundError:
         if any(not p.name.startswith(".ct-claim-") for p in folder.iterdir()):
             # A concurrent exporter may have claimed the directory and started writing.
             try:
-                recorded = marker.read_bytes()
+                recorded = _read_marker(marker, identity)
             except FileNotFoundError:
                 raise ValueError(f"{folder}: existing CT export has no source or layout marker. "
                                  "Use an empty export destination.") from None
@@ -342,12 +349,12 @@ class ChunkStore:
         self.cache_identity = identity
         marker = self.cache / ".ct-source"
         try:
-            cached = marker.read_bytes()
+            cached = _read_marker(marker, identity)
         except FileNotFoundError:
             if self.absent_file.exists() or any(p.name.isdigit() for p in self.cache.iterdir()):
                 # A concurrent opener may have claimed the cache and started writing chunks.
                 try:
-                    cached = marker.read_bytes()
+                    cached = _read_marker(marker, identity)
                 except FileNotFoundError:
                     raise ValueError(f"{self.cache}: existing cache has no CT source marker. "
                                      "Use an empty cache directory.") from None
