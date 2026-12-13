@@ -58,6 +58,8 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
     # Copy each plane into the final array before decoding the next one.
     for i, axis in enumerate("xyz"):
         plane = tifffile.imread(d / f"{axis}.tif")
+        if plane.ndim != 2:
+            raise ValueError(f"{axis}.tif has shape {plane.shape}, expected a 2D coordinate plane")
         if i == 0:
             p = np.empty((*plane.shape, 3), np.float32)
         elif plane.shape != p.shape[:-1]:

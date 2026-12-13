@@ -32,3 +32,29 @@ def test_reject_broadcastable_coordinate_plane(tmp_path, axis):
 
     with pytest.raises(ValueError, match=f"{axis}.tif.*shape"):
         render.load_tifxyz(tmp_path)
+
+
+@pytest.mark.parametrize("shape, photometric", [
+    ((5, 7, 3), "rgb"),
+    ((3, 5, 7), "minisblack"),
+    ((1, 5, 7), "minisblack"),
+])
+def test_reject_matching_non_2d_planes(tmp_path, shape, photometric):
+    for name in "xyz":
+        tifffile.imwrite(tmp_path / f"{name}.tif", np.ones(shape, np.float32), photometric=photometric)
+    (tmp_path / "meta.json").write_text("{}")
+
+    with pytest.raises(ValueError, match=r"x\.tif.*shape") as exc:
+        render.load_tifxyz(tmp_path)
+    assert str(shape) in str(exc.value)
+
+
+@pytest.mark.parametrize("shape", [(1, 5), (5, 1)])
+def test_single_row_or_column(tmp_path, shape):
+    for name in "xyz":
+        tifffile.imwrite(tmp_path / f"{name}.tif", np.ones(shape, np.float32))
+    (tmp_path / "meta.json").write_text("{}")
+
+    p, valid, _ = render.load_tifxyz(tmp_path)
+    assert p.shape == (*shape, 3)
+    assert valid.shape == shape and valid.all()
