@@ -97,13 +97,14 @@ def map_file(out: Path, model: str, side: str, d: int) -> Path:
     return (base if side == "reading" else base / "blind") / f"{depth_tag(d)}.tif"
 
 
-def _check_maps(out: Path, models: Sequence[str], reading: Sequence[int], blind: Sequence[int]) -> None:
+def _check_maps(out: Path, models: Sequence[str], reading: Sequence[int], blind: Sequence[int]) -> iox.MapSelection:
     """Check all selected maps before writing anything, including depths used only for statistics."""
     selection = iox.MapSelection(out)
     for model in models:
         for side, depths in (("reading", reading), ("blind", blind)):
             for d in depths:
                 selection.check(model, side, d, map_file(out, model, side, d))
+    return selection
 
 
 def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[np.ndarray, list, dict]:
@@ -129,7 +130,8 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     out = Path(out_dir)
     flip = parse_flip(cfg.orientation)
     outputs = set(cfg.write_depths) | {cfg.display_depth}
-    _check_maps(out, cfg.models, sorted(outputs.union(cfg.stat_depths)), sorted(outputs))
+    selection = _check_maps(out, cfg.models, sorted(outputs.union(cfg.stat_depths)), sorted(outputs))
+    selection.check_surface(surface)
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
     sub = np.zeros_like(valid)

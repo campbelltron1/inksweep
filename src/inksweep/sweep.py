@@ -359,12 +359,6 @@ class _CheckpointPaths(list):
                 raise RuntimeError(f"checkpoint changed during verification or loading: {original}")
 
 
-def _surface_digest(volume: np.ndarray, voxel_um: float) -> str:
-    digest = hashlib.sha256(json.dumps([volume.shape, voxel_um]).encode())
-    digest.update(volume)
-    return digest.hexdigest()
-
-
 class Sweep:
     """GPU-resident sweep of one surface volume on one device."""
 
@@ -421,7 +415,7 @@ class Sweep:
         self.vol = torch.from_numpy(self.vol_cpu).to(self.device)       # GPU-resident for the whole sweep
         self.load_seconds = time.time() - t0
         self.L, self.H, self.W = (int(v) for v in self.vol.shape)
-        self._surface_digest = _surface_digest(self.vol_cpu, self.voxel_um)
+        self._surface_digest = iox.surface_digest(self.vol_cpu, self.voxel_um)
         # Reduce before converting to bool: a per-voxel comparison needs another volume on the device.
         if self.device.type == "cpu" and self.vol.dtype == torch.uint8 and self.L:
             # Reuse the reduced plane. Only canonical 0/1 bytes are safe to view as bool.
@@ -1055,7 +1049,7 @@ def run_parallel(specs_factory: Callable[[], Sequence[ReaderSpec]], surface_args
     parent_digest = None
     if (parent_surface is not None and parent_surface.voxel_size_um is not None
             and isinstance(parent_surface.layers, np.ndarray)):
-        parent_digest = _surface_digest(parent_surface.read(), float(parent_surface.voxel_size_um))
+        parent_digest = iox.surface_digest(parent_surface.layers, parent_surface.voxel_size_um)
     ctx = mp.get_context("spawn")
     jobs, results = ctx.Queue(), ctx.Queue()
     surfaces = {}

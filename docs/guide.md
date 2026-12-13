@@ -164,9 +164,12 @@ recomputed. If verification detects a change to the marker or a requested TIFF w
 run stops. Retry after writes finish. This check does not lock the output directory.
 Ensemble, depth mean, comparison and reference export check selected inputs for incomplete
 writes and verify any recorded digests. Each command rejects conflicting surface fingerprints
-among the maps it uses, including depths used only for statistics. This compares sweep markers
-with each other. It cannot verify the source of imported TIFFs, older maps without fingerprints,
-external references or a CT volume supplied for a redraw. Keep one output folder per surface.
+among the maps it uses, including depths used only for statistics. For a multi-page TIFF or
+an in-memory array, the ensemble also checks the CT against any selected fingerprint before
+writing. When redrawing, use the original surface and pass the original `--voxel-um` if the
+voxel size is unknown. Moving the file is fine. Lazy TIFF stacks and Zarr arrays skip this CT
+check. Imported maps and older maps without fingerprints can still be used, but their source
+and that of external references cannot be verified. Keep one output folder per surface.
 
 Use distinct pads with `--keep-phases` because each pad determines one filename. Older runs without
 recorded phase paths rebuild once when phase TIFFs are requested. For a select merge, requesting

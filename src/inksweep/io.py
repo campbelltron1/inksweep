@@ -373,12 +373,34 @@ def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: P
     return digest
 
 
+def surface_digest(volume: np.ndarray, voxel_um: float) -> str:
+    """Hash loaded voxels in sweep order without making a contiguous copy of the entire volume."""
+    digest = hashlib.sha256(json.dumps([volume.shape, float(voxel_um)]).encode())
+    if volume.dtype == np.uint8 and volume.flags.c_contiguous:
+        digest.update(volume)
+    else:
+        for layer in volume:
+            digest.update(np.ascontiguousarray(to_uint8(layer)))
+    return digest.hexdigest()
+
+
 class MapSelection:
     """Check published maps from one surface, allowing imports without a recorded fingerprint."""
 
     def __init__(self, out: Path) -> None:
         self.out = out
         self._first: Optional[tuple[str, Path]] = None
+
+    def check_surface(self, surface: SurfaceVolume) -> None:
+        """Compare the redraw CT with the selected maps without forcing a lazy stack into memory."""
+        if self._first is None or not isinstance(surface.layers, np.ndarray):
+            return
+        expected, path = self._first
+        if surface.voxel_size_um is None:
+            raise RuntimeError(f"{path}: pass the original --voxel-um to verify the redraw surface")
+        if surface_digest(surface.layers, surface.voxel_size_um) != expected:
+            raise RuntimeError(f"{path}: redraw CT does not match the sweep. "
+                               "Use the original surface and --voxel-um")
 
     def check(self, reader: str, side: str, depth: int, path: Path, *, raw: bool = False) -> None:
         digest = require_published_map(self.out, reader, side, depth, path, raw=raw)

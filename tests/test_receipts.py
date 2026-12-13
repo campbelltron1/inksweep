@@ -1,5 +1,8 @@
 """Sweep outputs must be complete before they are used by a different command."""
 
+import hashlib
+import json
+
 import numpy as np
 import pytest
 
@@ -72,14 +75,96 @@ def _record_map(out, reader, side, depth, digest):
                          dict(surface_digest=digest, files={"map": name}, output_sha256={name: io.sha256_file(path)}))
 
 
+def _fingerprint(surface):
+    # Original sweep marker format, independent of the redraw implementation.
+    digest = hashlib.sha256(json.dumps([surface.shape, float(surface.voxel_size_um)]).encode())
+    digest.update(surface.read())
+    return digest.hexdigest()
+
+
+@pytest.mark.parametrize("change", ["pixel", "layers", "voxel", "unknown"])
+def test_redraw_checks_ct_before_writing(tmp_path, change):
+    data = np.full((5, 16, 16), 90, np.uint8)
+    surface = io.SurfaceVolume(tmp_path, "sample", data, "mem", 2.4)
+    cfg = EnsembleConfig(["test"], [0, 1], [0], display_depth=0)
+    _record_map(tmp_path, "test", "reading", 0, None).unlink()
+    # Only the depth used for statistics has a fingerprint.
+    _record_map(tmp_path, "test", "reading", 1, _fingerprint(surface))
+    compute(tmp_path, surface, cfg)
+
+    def snapshot():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    if change == "pixel":
+        data[-1, -1, -1] += 1
+    elif change == "layers":
+        surface.layers = data[:3]
+    else:
+        surface.voxel_size_um = None if change == "unknown" else 2.5
+    with pytest.raises(RuntimeError, match="--voxel-um"):
+        compute(tmp_path, surface, cfg)
+    assert snapshot() == before
+
+
+def test_redraw_matches_loaded_voxels_across_layouts(tmp_path):
+    data = np.random.default_rng(7).integers(1, 255, (5, 16, 16), dtype=np.uint8)
+    surface = io.SurfaceVolume(tmp_path / "original", "sample", data, "mem", 9)
+    _record_map(tmp_path, "test", "reading", 0, _fingerprint(surface))
+    cfg = EnsembleConfig(["test"], [0], [0], display_depth=0)
+    expected = compute(tmp_path, surface, cfg)
+    surface.path = tmp_path / "moved"
+    for layers in (np.asfortranarray(data), data[:, ::-1].copy()[:, ::-1], data.astype(np.uint16) * 256 + 13):
+        surface.layers = layers
+        assert compute(tmp_path, surface, cfg) == expected
+
+
+def test_redraw_with_original_voxel_override(tmp_path):
+    import tifffile
+
+    from inksweep.cli import main
+
+    path = tmp_path / "moved.tif"
+    tifffile.imwrite(path, np.full((5, 16, 16), 90, np.uint8), photometric="minisblack")
+    _record_map(tmp_path, "test", "reading", 0, _fingerprint(io.open_surface(path, voxel_size_um=9)))
+    args = ["ensemble", str(tmp_path), "--surface", str(path), "--ensemble-models", "test",
+            "--stat-depths", "0", "--write-depths", "0", "--display-depth", "0"]
+    with pytest.raises(RuntimeError, match="--voxel-um"):
+        main(args + ["--voxel-um", "8"])
+    assert main(args + ["--voxel-um", "9"]) == 0
+
+
+def test_redraw_does_not_materialize_lazy_ct(tmp_path):
+    data = np.full((5, 270, 16), 90, np.uint8)
+
+    class Lazy:
+        shape = data.shape
+        rows = 0
+
+        def __getitem__(self, index):
+            block = data[index]
+            assert block.shape[1] <= 128
+            self.rows += block.shape[1]
+            return block
+
+    surface = io.SurfaceVolume(tmp_path, "sample", Lazy(), "lazy", 9)
+    path = map_file(tmp_path, "test", "reading", 0)
+    io.write_tif(path, np.full(data.shape[1:], 0.5, np.float32))
+    io.write_json(io.receipt_path(tmp_path, "test", "reading", 0),
+                  dict(surface_digest=_fingerprint(io.SurfaceVolume(tmp_path, "sample", data, "mem", 9))))
+    compute(tmp_path, surface, EnsembleConfig(["test"], [0], [0], display_depth=0))
+    assert surface.layers.rows == data.shape[1]
+
+
 @pytest.mark.parametrize("case", ["stat_only", "other_reader", "blind", "mean_offset", "mean_blind"])
 def test_mixed_surfaces_preserve_outputs(tmp_path, case):
     surface = io.SurfaceVolume(tmp_path, "sample", np.full((5, 16, 16), 90, np.uint8), "mem", 2.4)
+    digest = _fingerprint(surface)
     readers = ["first", "second"] if case == "other_reader" else ["first"]
     for reader in readers:
         for side in ("reading", "blind"):
             for depth in (0, 1):
-                _record_map(tmp_path, reader, side, depth, "a" * 64)
+                _record_map(tmp_path, reader, side, depth, digest)
 
     def run():
         if case.startswith("mean"):
@@ -108,10 +193,11 @@ def test_mixed_surfaces_preserve_outputs(tmp_path, case):
 
 def test_only_selected_fingerprints_count(tmp_path):
     surface = io.SurfaceVolume(tmp_path, "sample", np.full((5, 16, 16), 90, np.uint8), "mem", 2.4)
-    _record_map(tmp_path, "test", "reading", 0, "a" * 64)
-    legacy = _record_map(tmp_path, "test", "reading", 1, "a" * 64)
+    digest = _fingerprint(surface)
+    _record_map(tmp_path, "test", "reading", 0, digest)
+    legacy = _record_map(tmp_path, "test", "reading", 1, digest)
     io.write_json(legacy, {"depth": 1})
-    _record_map(tmp_path, "test", "blind", 0, "a" * 64).unlink()  # imported
+    _record_map(tmp_path, "test", "blind", 0, digest).unlink()  # imported
     _record_map(tmp_path, "test", "blind", 1, "b" * 64)  # only reading contributes to statistics
     cfg = EnsembleConfig(["test"], [0, 1], [0], display_depth=0)
     compute(tmp_path, surface, cfg)
