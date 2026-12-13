@@ -1378,15 +1378,35 @@ def test_grey_diagnostics_skip_unsupported_samples(tmp_path, monkeypatch, side, 
     assert good["image"] == "b.tif" and good["frac_equal"] == 1
 
 
-def test_signed_grey_diagnostics_keep_full_difference(tmp_path, monkeypatch):
+@pytest.mark.parametrize("left,right,constant", [
+    (np.int8, np.int8, False), (np.int16, np.int16, False),
+    (np.int16, np.uint16, False), (np.uint16, np.int8, False),
+    (np.int16, np.int16, True), (np.int8, np.uint8, True),
+])
+def test_signed_grey_diagnostics_use_blocks(tmp_path, monkeypatch, left, right, constant):
     import cv2
 
-    a, b = tmp_path / "a", tmp_path / "b"
-    for folder in (a, b):
-        folder.mkdir()
-        (folder / "grey.tif").touch()
-    images = {str(a / "grey.tif"): np.array([[-32768, 0]], dtype=np.int16),
-              str(b / "grey.tif"): np.array([[65535, 0]], dtype=np.uint16)}
-    monkeypatch.setattr(cv2, "imread", lambda path, flags: images[path])
-    row, = compare.compare_images(a, b, "*.tif")["images"]
-    assert row["frac_equal"] == 0.5 and row["max_abs_diff"] == 98303
+    ours, ref = tmp_path / "ours.tif", tmp_path / "ref.tif"
+    ours.touch()
+    ref.touch()
+    a = np.full((5, 13, 4), np.iinfo(left).min, dtype=left)
+    b = np.full(a.shape, np.iinfo(right).min if constant else np.iinfo(right).max, dtype=right)
+    if not constant:
+        a[::2, :, 3] = b[::2, :, 0] = 0
+        b[1::2, :, 0] = np.iinfo(right).min
+    a, b = a[:, ::-1], b[:, :, ::-1]
+    monkeypatch.setattr(cv2, "imread", lambda path, flags: a if path == str(ours) else b)
+    sizes = []
+    accumulate = compare._accumulate_pixels
+
+    def record(stats, x, y):
+        sizes.append(x.size)
+        accumulate(stats, x, y)
+
+    monkeypatch.setattr(compare, "_PIXEL_BLOCK", 31)
+    monkeypatch.setattr(compare, "_accumulate_pixels", record)
+    row = compare._compare_image(ours, ref)
+    assert sum(sizes) == a.size and max(sizes) <= 31
+    assert row["frac_equal"] == (a == b).mean()
+    assert row["max_abs_diff"] == np.abs(a.astype(np.int32) - b).max()
+    assert row["pearson_r"] == pytest.approx(compare.pearson(a, b), abs=1e-12)

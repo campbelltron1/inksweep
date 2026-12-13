@@ -263,17 +263,22 @@ _PIXEL_KEYS = ("n", "sa", "sb", "saa", "sbb", "sab", "max", "sum_abs", "equal", 
 
 
 def _accumulate_pixels(s: dict, x: np.ndarray, y: np.ndarray) -> None:
-    """Add a pair of unsigned 8- or 16-bit blocks to the comparison statistics."""
+    """Add a pair of 8- or 16-bit integer blocks to the comparison statistics."""
     if not x.size:
         return
-    wide = x.dtype == np.uint16 or y.dtype == np.uint16
-    diff = np.subtract(x, y, dtype=np.int32 if wide else np.int16)
+    # Mixed int16/uint16 samples can differ by 98303. Cross-products can
+    # be negative, while the unsigned square can exceed int32.
+    if x.dtype.kind == "i" or y.dtype.kind == "i":
+        difference, product = np.int32, np.int64
+    elif x.dtype.itemsize == 2 or y.dtype.itemsize == 2:
+        difference, product = np.int32, np.uint32
+    else:
+        difference, product = np.int16, np.uint16
+    diff = np.subtract(x, y, dtype=difference)
     np.abs(diff, out=diff)
     s["n"] += int(x.size)
     s["sa"] += int(x.sum())
     s["sb"] += int(y.sum())
-    # 65535**2 fits in uint32. Sum each block in int64.
-    product = np.uint32 if wide else np.uint16
     s["saa"] += int(np.multiply(x, x, dtype=product).sum(dtype=np.int64))
     s["sbb"] += int(np.multiply(y, y, dtype=product).sum(dtype=np.int64))
     s["sab"] += int(np.multiply(x, y, dtype=product).sum(dtype=np.int64))
@@ -447,19 +452,15 @@ def _compare_image(mine: Path, ref: Path) -> dict:
         return dict(note=f"cannot decode reference: {exc}")
     if a is None or b is None or a.shape != b.shape:
         return dict(note="unreadable or shape differs")
-    if a.dtype in (np.uint8, np.uint16) and b.dtype in (np.uint8, np.uint16):
-        # As before, count each channel as a sample, including alpha.
-        s = _pixel_sums(a, b, require_u8=False)
-        return dict(frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
-                    pearson_r=_pixel_pearson(s))
     # Casting floats to int32 can hide sub-unit differences. Wider integers
     # can overflow the signed subtraction even when both samples fit.
     for side, image in (("ours", a), ("reference", b)):
         if image.dtype.kind not in "iu" or image.dtype.itemsize > 2:
             return dict(note=f"expected 8- or 16-bit integer samples in {side}, got {image.dtype}")
-    diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
-    return dict(frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
-                pearson_r=pearson(a, b))
+    # Count each channel as a sample, including alpha.
+    s = _pixel_sums(a, b, require_u8=False)
+    return dict(frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
+                pearson_r=_pixel_pearson(s))
 
 
 def load_stats(path: Path) -> dict:
