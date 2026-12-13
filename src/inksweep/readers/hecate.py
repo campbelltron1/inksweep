@@ -76,6 +76,13 @@ def _preprocess(stack: torch.Tensor, *, divisor: float, table: torch.Tensor) -> 
     """uint8 ``[B, Z, p, p]`` -> float32 ``[B, 2, Z, p, p]``: channel 0 the image (``/ divisor``), 1 the support."""
     if stack.ndim == 3:
         stack = stack[None]
+    if stack.device.type == "cpu" and stack.dtype == torch.uint8:
+        # Use the same float32 division as division_table, directly in the image channel.
+        # This avoids a full int64 index volume and a separate float32 support volume.
+        out = torch.empty((len(stack), 2, *stack.shape[1:]), dtype=torch.float32, device=stack.device)
+        np.divide(stack.resolve_neg().numpy(), np.float32(divisor), out=out[:, 0].numpy())
+        out[:, 1].copy_(stack.any(1, keepdim=True))
+        return out
     if table.device != stack.device:
         table = table.to(stack.device)
     image = table[stack.long()]
