@@ -53,7 +53,7 @@ def test_sample_normals_match_dense_grid(monkeypatch):
         np.testing.assert_array_equal(result, reference)
 
 
-@pytest.mark.parametrize("height, width", [(257, 513), (2, 65537)])
+@pytest.mark.parametrize("height, width", [(257, 513), (2, 65537), (1, 131073)])
 def test_sample_large_grid_in_strips(monkeypatch, height, width):
     p = np.random.default_rng(23).normal(size=(9, 13, 3)).astype(np.float32)
     p[5, 4] = np.nan
@@ -65,7 +65,7 @@ def test_sample_large_grid_in_strips(monkeypatch, height, width):
     norm = np.linalg.norm
 
     def bounded_norm(a, *args, **kwargs):
-        assert a.size <= 3 * max(65536, width)
+        assert a.size <= 3 * 65536
         return norm(a, *args, **kwargs)
 
     monkeypatch.setattr(np.linalg, "norm", bounded_norm)

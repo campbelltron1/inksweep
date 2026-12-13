@@ -100,16 +100,19 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
     gr = (rows.astype(np.float64) + pix_off) * s
     gc = (cols.astype(np.float64) + pix_off) * s
     # Keep the four bilinear gathers and their float64 products to one strip.
-    if gr.size <= 1 or gr.size * gc.size <= 65536:
+    if gr.size * gc.size <= 65536:
         return _sample_grid(p, n, gr, gc)
-    gr = gr.ravel()
+    gr, gc = gr.ravel(), gc.ravel()
     pts = np.empty((gr.size, gc.size, 3), np.float32)
     nrm = np.empty_like(pts)
     # Avoid a nearly full-size temporary for grids just above the cutoff.
     strip_rows = max(1, min(65536 // gc.size, (gr.size + 1) // 2))
-    for start in range(0, gr.size, strip_rows):
-        strip = slice(start, start + strip_rows)
-        pts[strip], nrm[strip] = _sample_grid(p, n, gr[strip], gc)
+    for i in range(0, gr.size, strip_rows):
+        rs = slice(i, i + strip_rows)
+        # A single scanline can itself exceed the block limit.
+        for j in range(0, gc.size, 65536):
+            cs = slice(j, j + 65536)
+            pts[rs, cs], nrm[rs, cs] = _sample_grid(p, n, gr[rs], gc[cs])
     return pts, nrm
 
 
