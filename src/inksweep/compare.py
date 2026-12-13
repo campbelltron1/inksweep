@@ -87,7 +87,21 @@ def _validate_reference_selection(readers: Sequence[str], depths: Sequence[int],
     return offsets
 
 
+def _layer_count(value: int) -> int:
+    # NumPy integers can wrap when applying the recipe offset.
+    try:
+        if not isinstance(value, (bool, np.bool_)):
+            count = index(value)
+            if count > 0:
+                return count
+    except TypeError:
+        pass
+    raise ValueError("n_layers must be a positive integer")
+
+
 def reference_name(name: str, reader: str, orientation: str, d: int, n_layers: int = 66) -> str:
+    n_layers = _layer_count(n_layers)
+    d = index(d)
     rev = "_reverse" if orientation == "reverse" else ""
     key = REFERENCE_KEYS.get(reader, reader)
     if reader.startswith("hecate"):
@@ -314,6 +328,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             storages: Optional[dict] = None, *, report_path: Optional[Path] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
     _validate_map_thresholds(r_min, max_diff)
+    n_layers = _layer_count(n_layers)
     depths = _validate_reference_selection(readers, depths, orientations, reading, storages)
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
                              n_layers, exporting=False)
@@ -412,6 +427,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     """Write inksweep raw maps as the recipe's files (names and 8-bit encodings). Returns the number written."""
     import cv2
 
+    n_layers = _layer_count(n_layers)
     depths = _validate_reference_selection(readers, depths, orientations, reading, storages)
     _check_reference_aliases(Path(out_dir), Path(dest), name, readers, depths, orientations, reading,
                              n_layers, exporting=True)

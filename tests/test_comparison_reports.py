@@ -758,3 +758,27 @@ def test_nonfinite_threshold_preserves_previous_report(tmp_path, option):
         cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", option])
     assert path.read_text() == "previous"
     assert not path.with_suffix(".md").exists()
+
+
+@pytest.mark.parametrize("layers, depth, start", [(np.uint8(66), -15, 10), (np.uint8(12), 0, -2),
+                                                   (np.int8(126), np.int8(90), 145)])
+def test_reference_layer_count_preserves_recipe_index(tmp_path, layers, depth, start):
+    raw = tmp_path / "ink" / "dnative" / "raw" / "reading"
+    raw.mkdir(parents=True)
+    tifffile.imwrite(raw / f"{depth_tag(depth)}.tif", np.ones((3, 4), np.float32))
+    args = (tmp_path, tmp_path / "ref", "sample", ["dnative"], [depth], ["reverse"])
+    expected = f"sample__dnative__L{layers}s{start}_reverse.tif"
+    assert compare.reference_name("sample", "dnative", "reverse", depth, layers) == expected
+    assert compare.export_reference(*args, n_layers=layers) == 1
+    assert (tmp_path / "ref" / expected).is_file()
+    assert compare.compare(*args, n_layers=int(layers))["summary"]["all_passed"]
+    assert compare.compare(*args, n_layers=layers)["summary"]["all_passed"]
+
+
+@pytest.mark.parametrize("layers", [0, -1, 2.5, True, np.bool_(True), None, "66"])
+def test_reference_layer_count_checked_before_io(tmp_path, layers):
+    ref = tmp_path / "ref"
+    for operation in (compare.compare, compare.export_reference):
+        with pytest.raises(ValueError, match="n_layers must be a positive integer"):
+            operation(tmp_path, ref, "sample", ["hecate"], [0], n_layers=layers)
+    assert not ref.exists()
