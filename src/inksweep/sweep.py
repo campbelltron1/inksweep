@@ -411,18 +411,20 @@ class Sweep:
             grid = inside_mask_positions(v8in_coverage(canvas.amax(0).cpu().numpy()), tile, spec.stride)
         if len(grid) == 0:
             return []
+        # Resampled readers schedule on this window itself, so every surviving tile is already nonempty.
+        scheduled_on_window = spec.schedule == "occupancy" and spec.needs_resampling(self.voxel_um)
         if spec.schedule == "occupancy":
-            if spec.needs_resampling(self.voxel_um):
-                occ = (canvas != 0).any(0)                                # resampled readers: the window's data
+            if scheduled_on_window:
+                occ = canvas.any(0).bool()
             else:
                 occ = torch.nn.functional.pad(self.occupancy, (pad[1], 0, pad[0], 0))
             grid = grid[self._box_counts(occ, grid, tile) > 0]
             if len(grid) == 0:
                 return []
-        if spec.skip_empty == "none":
+        if scheduled_on_window or spec.skip_empty == "none":
             nonempty = np.ones(len(grid), bool)
         else:
-            nonempty = self._box_counts((canvas != 0).any(0), grid, tile) > 0
+            nonempty = self._box_counts(canvas.any(0).bool(), grid, tile) > 0
         needed = tiles_touching(grid, tile, need) if need is not None else np.ones(len(grid), bool)
         if self.cfg.mode == "fast":
             keep = grid[nonempty & needed]

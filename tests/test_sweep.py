@@ -186,6 +186,27 @@ def test_box_counts_clips_tiles_and_preserves_mask(tmp_path, dtype):
     assert torch.equal(mask, original)
 
 
+def test_resampled_occupancy_scans_window_once(tmp_path, monkeypatch):
+    spec = fake_spec()
+    spec.voxel_size_um = 18.0
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    canvas = torch.zeros((W_LAYERS, TILE, TILE * 3), dtype=torch.uint8)
+    canvas[0, 0, 0] = 128
+    canvas[-1, -1, -1] = 255
+    scans = []
+    count = sweep._box_counts
+
+    def record(mask, origins, tile):
+        scans.append(mask)
+        return count(mask, origins, tile)
+
+    monkeypatch.setattr(sweep, "_box_counts", record)
+    batches = sweep.tile_batches(spec, canvas, None, (0, 0), batch_size=2)
+    assert [b.tolist() for b in batches] == [[[0, 0], [0, TILE * 2]]]
+    assert len(scans) == 1
+    assert scans[0].dtype == torch.bool
+
+
 def test_fast_mode_close_to_exact(tmp_path):
     vol = synthetic_volume(4)
     e, _, _ = run_one(tmp_path, vol, fake_spec(), SweepConfig(depths=[0], orientations=("reverse",), mode="exact"),
