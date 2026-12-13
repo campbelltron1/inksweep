@@ -63,11 +63,7 @@ class SurfaceVolume:
         """The whole volume (or a row / column crop) as a C-contiguous uint8 numpy array."""
         r0, r1 = rows or (0, self.height)
         c0, c1 = cols or (0, self.width)
-        if isinstance(self.layers, np.ndarray):
-            out = self.layers[:, r0:r1, c0:c1]
-        else:
-            out = np.asarray(self.layers[:, r0:r1, c0:c1])
-        out = np.ascontiguousarray(to_uint8(out))
+        out = np.ascontiguousarray(to_uint8(self.layers[:, r0:r1, c0:c1]))
         # A flipped singleton can still be C-contiguous. Rebuild its strides for torch.from_numpy.
         if min(out.strides) < 0:
             return np.frombuffer(out, dtype=out.dtype).reshape(out.shape)
@@ -88,6 +84,8 @@ class SurfaceVolume:
 
 def to_uint8(a: np.ndarray) -> np.ndarray:
     """uint8 as is; uint16 reduced with ``>> 8``; anything else refused."""
+    if np.ma.is_masked(a):
+        raise ValueError("surface has masked voxels. Fill missing values explicitly before conversion")
     a = np.asarray(a)
     if a.dtype == np.uint8:
         return a

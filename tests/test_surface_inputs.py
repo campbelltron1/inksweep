@@ -8,6 +8,30 @@ import zarr
 from inksweep.io import SurfaceVolume, open_surface
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("lazy", [False, True])
+def test_surface_read_rejects_masked_voxels_only_in_requested_region(tmp_path, dtype, lazy):
+    values = np.full((2, 3, 4), np.iinfo(dtype).max, dtype=dtype)
+    layers = np.ma.array(values, mask=False)
+    layers[1, 2, 3] = np.ma.masked
+
+    class LazyLayers:
+        shape = layers.shape
+
+        def __getitem__(self, key):
+            return layers[key]
+
+    surface = SurfaceVolume(tmp_path, "test", LazyLayers() if lazy else layers, "mem")
+    np.testing.assert_array_equal(surface.read(rows=(0, 2)), np.full((2, 2, 4), 255, np.uint8))
+    with pytest.raises(ValueError, match="masked voxels"):
+        surface.read()
+    with pytest.raises(ValueError, match="masked voxels"):
+        surface.valid_mask(block=2)
+
+    filled = SurfaceVolume(tmp_path, "test", layers.filled(0), "mem")
+    assert not filled.valid_mask()[2, 3]
+
+
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_reversed_singleton_surface_can_back_a_tensor(tmp_path, axis):
     import torch
