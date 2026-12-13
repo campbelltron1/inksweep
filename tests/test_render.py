@@ -29,6 +29,14 @@ def make_volume(tmp_path, shape=(64, 256, 300)):
     return iox.write_zarr_layers(tmp_path / "vol.zarr", vol)
 
 
+def test_last_grid_node_belongs_to_the_final_cell():
+    y, x = np.mgrid[:6, :8].astype(np.float32)
+    p = np.stack((x, y, np.ones_like(x)), axis=-1)
+    pts, _ = R.surface_at_pixels(p, R.vertex_normals(p), np.array([2, 3]), np.array([3, 4]), 2.0)
+    np.testing.assert_array_equal(pts[0, 0], [7, 5, 1])
+    assert np.isnan(pts[1, 1]).all()
+
+
 def test_normals_point_along_z(tmp_path):
     p, valid, meta = R.load_tifxyz(make_mesh(tmp_path))
     n = R.vertex_normals(p)

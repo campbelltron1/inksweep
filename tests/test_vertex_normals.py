@@ -87,8 +87,8 @@ def test_sample_grid_matches_pixelwise_interpolation(dtype):
     expected = np.full((rows.size, cols.size, 3), np.nan, np.float32)
     for i, row in enumerate(rows):
         for j, col in enumerate(cols):
-            if 0 <= row < 6 and 0 <= col < 8:
-                r, c = int(row), int(col)
+            if 0 <= row <= 6 and 0 <= col <= 8:
+                r, c = min(int(row), 5), min(int(col), 7)
                 u, v = float(row) - r, float(col) - c
                 a, b = p[r:r + 2, c:c + 2].astype(np.float64)
                 expected[i, j] = (a[0] * (1 - u) * (1 - v) + a[1] * (1 - u) * v

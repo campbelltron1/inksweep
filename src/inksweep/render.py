@@ -121,6 +121,10 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
     s = grid_scale / render_scale
     gr = (rows.astype(np.float64) + pix_off) * s
     gc = (cols.astype(np.float64) + pix_off) * s
+    return _interpolate_grid(p, n, gr, gc)
+
+
+def _interpolate_grid(p: np.ndarray, n: np.ndarray, gr: np.ndarray, gc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     # Keep the four bilinear gathers and their float64 products to one strip.
     if gr.size * gc.size <= 65536:
         return _sample_grid(p, n, gr, gc)
@@ -141,14 +145,13 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
 def _sample_grid(p: np.ndarray, n: np.ndarray, gr: np.ndarray, gc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     # Broadcast the row and column indices only when gathering positions and normals.
     GR, GC = np.meshgrid(gr, gc, indexing="ij", sparse=True)
-    r0 = np.floor(GR).astype(np.int64)
-    c0 = np.floor(GC).astype(np.int64)
-    fr = (GR - r0)[..., None]
-    fc = (GC - c0)[..., None]
     h, w = p.shape[:2]
-    ok = (r0 >= 0) & (c0 >= 0) & (r0 + 1 < h) & (c0 + 1 < w)
-    r0c = np.clip(r0, 0, h - 2)
-    c0c = np.clip(c0, 0, w - 2)
+    # At the last node use the final cell with weight one, never extrapolate.
+    ok = (GR >= 0) & (GC >= 0) & (GR <= h - 1) & (GC <= w - 1) & (h >= 2) & (w >= 2)
+    r0c = np.clip(np.floor(GR).astype(np.int64), 0, h - 2)
+    c0c = np.clip(np.floor(GC).astype(np.int64), 0, w - 2)
+    fr = (GR - r0c)[..., None]
+    fc = (GC - c0c)[..., None]
     # Accumulate one corner at a time in the original order, rounding only at the end.
     pts = p[r0c, c0c] * (1 - fr) * (1 - fc)
     pts += p[r0c, c0c + 1] * (1 - fr) * fc
