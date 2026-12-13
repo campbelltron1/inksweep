@@ -891,6 +891,16 @@ def _validate_render_outputs(out: Path) -> None:
             raise ValueError(f"unexpected render output type at {dest}")
 
 
+def _finite_z_range(z: np.ndarray) -> list[float] | None:
+    """Reduce the strided height plane without copying all finite nodes."""
+    lo, hi = np.inf, -np.inf
+    for block in np.nditer(z, flags=["external_loop", "buffered", "zerosize_ok"], order="C", buffersize=65536):
+        finite = np.isfinite(block)
+        lo = block.min(where=finite, initial=lo)
+        hi = block.max(where=finite, initial=hi)
+    return [float(lo), float(hi)] if lo <= hi else None
+
+
 def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: dict) -> None:
     """Stage the render, then replace its three outputs with rollback on publication failure."""
     out.mkdir(parents=True, exist_ok=True)
@@ -978,7 +988,8 @@ def cmd_render(a: argparse.Namespace) -> int:
         _validate_render_outputs(out)
 
     t0 = time.time()
-    p, _, meta = load_tifxyz(a.tifxyz)
+    p, valid, meta = load_tifxyz(a.tifxyz)
+    del valid
     scale = meta.get("scale") if isinstance(meta, dict) else None
     try:
         gs = float(scale[0]) if isinstance(scale, list) and scale else math.nan
@@ -1002,6 +1013,9 @@ def cmd_render(a: argparse.Namespace) -> int:
         blocks = partial(_plan_blocks, p, n, H, W, gs, a.render_scale)
     else:
         pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
+        # Only the height range is needed from the mesh once the render grid exists.
+        z_range = _finite_z_range(p[..., 2])
+        del p, n
     fout, npx = (float("nan"), 0)
     if a.umbilicus:
         axis = load_umbilicus(a.umbilicus)
@@ -1054,6 +1068,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     store_args = (a.volume, str(a.cache), store.workers)
     t_r = time.time()
     layers = render_layers(pts, nrm, a.layers, store_args, a.step, flip, procs=a.procs)
+    del pts, nrm
     render_s = time.time() - t_r
     if outward_share is None:
         plus_d = None
@@ -1064,9 +1079,6 @@ def cmd_render(a: argparse.Namespace) -> int:
             positive_d = "mixed (equal inward and outward shares)"
         else:
             positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
-    z = p[..., 2]
-    finite_z = z[np.isfinite(z)]
-    z_range = [float(finite_z.min()), float(finite_z.max())] if finite_z.size else None
     surface = dict(
         sample=a.sample, volume_id=a.volume_id, volume=a.volume, voxel_size_um=float(a.voxel_um),
         n_layers=a.layers, layer_rule="layer i at (i - (n-1)/2) * step voxels along the normal; d = i - n//2",

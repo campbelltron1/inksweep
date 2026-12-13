@@ -1470,3 +1470,20 @@ def test_plan_only_bounds_interpolation_and_matches_full_grid(tmp_path, monkeypa
     assert seen == expected
     assert plan["outward_share"] == (share if sign == "auto" else None)
     assert plan["flip_normals"] is True
+
+
+def test_finite_z_range_bounds_masks_across_wide_rows(monkeypatch):
+    z = np.full((4, 65539, 3), np.nan, np.float32)[..., 2]
+    z.flat[65535], z.flat[65536] = 12.5, 43.0
+    z[-1, :2] = [-np.inf, np.inf]
+    isfinite = np.isfinite
+
+    def bounded(block):
+        assert block.size <= 65536
+        return isfinite(block)
+
+    monkeypatch.setattr(np, "isfinite", bounded)
+    assert R._finite_z_range(z) == [12.5, 43.0]
+    assert R._finite_z_range(z[::-1, ::-1]) == [12.5, 43.0]
+    assert R._finite_z_range(z[1:]) is None
+    assert R._finite_z_range(z[:0]) is None
