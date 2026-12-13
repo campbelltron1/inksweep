@@ -607,8 +607,9 @@ def test_repeated_pads_only_conflict_when_saving_phases(merge):
         cfg.validate()
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
 @pytest.mark.parametrize("prune", [False, True])
-def test_fast_select_resume_rebuilds_changed_batches(tmp_path, prune):
+def test_select_resume_rebuilds_after_pruning_change(tmp_path, mode, prune):
     vol = synthetic_volume(3)
     mask = np.zeros(vol.shape[1:], bool)
     mask[30:38, 40:50] = True
@@ -620,14 +621,15 @@ def test_fast_select_resume_rebuilds_changed_batches(tmp_path, prune):
 
     def run(folder, use_masks):
         cfg = SweepConfig(depths=[0], orientations=("reverse",), phases=((0, 0), (8, 20)),
-                          phase_merge="select", mode="fast", batch=4, need_masks=use_masks)
+                          phase_merge="select", mode=mode, batch=4, need_masks=use_masks)
         sweep = Sweep(surface_of(vol), tmp_path / folder, cfg, device="cpu", phase_mask=mask)
         records = sweep.run_reader(spec, None, module=BatchMean().eval())
         return records, sweep.raw_path(spec, "reading", 0).read_bytes()
 
     _, original = run("resume", prune)
     _, expected = run("fresh", not prune)
-    assert original != expected
+    if mode == "fast":
+        assert original != expected  # the batch mean changes when individual tiles are dropped
     records, actual = run("resume", not prune)
     assert len(records) == 1
     assert actual == expected
@@ -649,17 +651,21 @@ def test_full_phase_request_rebuilds_pruned_tiffs(tmp_path):
     pruned = sweep("resume", True)
     pruned.run_reader(spec, None)
     phase = pruned.raw_path(spec, "reading", 0, pad)
+    original_phase = phase.read_bytes()
     merged = pruned.map_path(spec, "reading", 0).read_bytes()
     full = sweep("fresh", False)
     full.run_reader(spec, None)
     expected = full.raw_path(spec, "reading", 0, pad).read_bytes()
-    assert phase.read_bytes() != expected
+    assert original_phase != expected
     assert full.map_path(spec, "reading", 0).read_bytes() == merged
 
     resumed = sweep("resume", False)
     assert len(resumed.run_reader(spec, None)) == 1
     assert phase.read_bytes() == expected
-    assert resumed.run_reader(spec, None) == pruned.run_reader(spec, None) == []
+    assert resumed.run_reader(spec, None) == []
+    assert len(pruned.run_reader(spec, None)) == 1
+    assert phase.read_bytes() == original_phase
+    assert pruned.run_reader(spec, None) == []
 
 
 @pytest.mark.parametrize("device", [

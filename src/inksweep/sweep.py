@@ -483,8 +483,8 @@ class Sweep:
         # Validate inputs above even for an interrupted write. A retry must use the same inputs.
         if rec.get("write_pending") or rec.get("pending"):
             return None
-        # Fast selection prunes individual tiles before batching, which can change even the merged map.
-        if cfg.mode == "fast" and cfg.phase_merge == "select" and rec.get("need_masks") is not bool(cfg.need_masks):
+        # Pruning can change batch composition in fast mode and group strides in either mode.
+        if cfg.phase_merge == "select" and rec.get("need_masks") is not bool(cfg.need_masks):
             return None
         files = rec.get("files")
         expected = {"map": self.map_path(spec, side, d)}
@@ -821,7 +821,7 @@ class Sweep:
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
-        if cfg.mode == "fast" and cfg.phase_merge == "select":
+        if cfg.phase_merge == "select":
             provenance["need_masks"] = bool(cfg.need_masks)
         if spec._plugin_source_sha256 is not None:
             provenance["plugin_source_sha256"] = spec._plugin_source_sha256

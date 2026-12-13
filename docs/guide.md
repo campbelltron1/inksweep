@@ -193,9 +193,11 @@ weights, large batches, vectorised blending, GPU resampling, and optionally `--c
 `--cuda-graphs`. Acceptance: r ≥ 0.999 for every map.
 
 With a `select` merge, exact mode skips whole batches that contribute no selected pixels. Fast mode
-drops individual tiles before batching. This can change the merged result for a batch-sensitive reader.
-Changing `--no-need-masks` therefore rebuilds fast select maps even when phase TIFFs are not requested.
-Older fast select markers without the pruning setting also rebuild once.
+drops individual tiles before batching, which can change the result for a batch-sensitive reader.
+In either mode, pruning can change the size of a preprocessing group and the tensor strides seen
+by the reader. Changing `--no-need-masks` rebuilds select maps even without `--keep-phases`.
+With `--keep-phases`, switching back to pruning replaces the full phase TIFFs with pruned ones.
+Older select markers without the pruning setting rebuild once.
 
 ## GPU memory
 
