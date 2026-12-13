@@ -405,6 +405,18 @@ class Sweep:
         counts = integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
         return counts.cpu().long().numpy()
 
+    def _occupied_tiles(self, mask: torch.Tensor, origins: np.ndarray, tile: int) -> np.ndarray:
+        # A hit proves occupancy. On CPU, probe the centres first when they cost less than a mask.
+        if mask.device.type == "cpu" and 0 < origins.nbytes < mask.numel():
+            h, w = mask.shape
+            y, x = (origins.astype(np.int64, copy=False) + tile // 2).T
+            if y.min() >= 0 and y.max() < h and x.min() >= 0 and x.max() < w:
+                hits = mask.numpy()[y, x]
+                if hits.all():
+                    return hits
+        # A missing or out-of-bounds centre says nothing about the rest of the tile.
+        return self._box_counts(mask, origins, tile) > 0
+
     def tile_batches(self, spec: ReaderSpec, canvas: torch.Tensor, need: Optional[np.ndarray], pad: tuple[int, int],
                      batch_size: int) -> list[np.ndarray]:
         """The batches of tile origins ``(y, x)`` to run, in the reference's order.
@@ -426,17 +438,17 @@ class Sweep:
         scheduled_on_window = spec.schedule == "occupancy" and spec.needs_resampling(self.voxel_um)
         if spec.schedule == "occupancy":
             if scheduled_on_window:
-                occupied = self._box_counts(self._window_mask(canvas), grid, tile) > 0
+                occupied = self._occupied_tiles(self._window_mask(canvas), grid, tile)
             else:
                 # Shift tile origins instead of padding the full mask. _box_counts clips at the edges.
-                occupied = self._box_counts(self.occupancy, grid - pad if any(pad) else grid, tile) > 0
+                occupied = self._occupied_tiles(self.occupancy, grid - pad if any(pad) else grid, tile)
             if not occupied.all():
                 grid = grid[occupied]
                 if len(grid) == 0:
                     return []
         nonempty = None
         if not scheduled_on_window and spec.skip_empty != "none":
-            nonempty = self._box_counts(self._window_mask(canvas), grid, tile) > 0
+            nonempty = self._occupied_tiles(self._window_mask(canvas), grid, tile)
         if need is None and (nonempty is None or nonempty.all()):
             # No tiles to drop in either mode. Keep views, including the partial last batch.
             return [grid[i:i + batch_size] for i in range(0, len(grid), batch_size)]

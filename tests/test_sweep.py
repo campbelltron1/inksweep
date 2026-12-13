@@ -314,6 +314,24 @@ def test_unfiltered_batches_slice_the_grid(tmp_path, monkeypatch, mode, schedule
     assert all(np.shares_memory(b, grid) for b in batches)
 
 
+@pytest.mark.parametrize("centred", [True, False])
+def test_tile_centres_prove_occupancy_but_cannot_rule_it_out(tmp_path, monkeypatch, centred):
+    spec = fake_spec()
+    spec.stride = TILE
+    vol = np.zeros((W_LAYERS, TILE, TILE * 3), dtype=np.uint8)
+    offset = TILE // 2 if centred else 0
+    vol[-1, offset, offset::TILE] = 255
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+
+    def reject_counts(*args):
+        pytest.fail("every tile already has a nonzero centre")
+
+    if centred:
+        monkeypatch.setattr(sweep, "_box_counts", reject_counts)
+    batches = sweep.tile_batches(spec, sweep.vol, None, (0, 0), batch_size=2)
+    assert [b.tolist() for b in batches] == [[[0, 0], [0, TILE]], [[0, TILE * 2]]]
+
+
 def test_resampled_occupancy_scans_window_once(tmp_path, monkeypatch):
     spec = fake_spec()
     spec.voxel_size_um = 18.0
