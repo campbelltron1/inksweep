@@ -139,6 +139,52 @@ def test_virtual_padding_equals_physical_padding(tmp_path):
     assert np.array_equal(raw, np.where(mask, padded, plain))
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize("column", [4, 16])  # an empty column and an ordinary pixel
+def test_nonfinite_tile_prevents_resume(tmp_path, mode, value, column):
+    spec = fake_spec(zero_empty=True)
+    original = spec.postprocess
+    calls = 0
+
+    def corrupt_first_batch(output):
+        nonlocal calls
+        calls += 1
+        prob = original(output)
+        if calls == 1:
+            prob[0, 0, 16, column] = value
+        return prob
+
+    spec.postprocess = corrupt_first_batch
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), mode=mode, batch=2)
+    sweep = Sweep(surface_of(synthetic_volume(h=32, w=64)), tmp_path, cfg, device="cpu")
+    with pytest.raises(ValueError, match="fake.*nonfinite"):
+        sweep.run_reader(spec, None)
+    assert not sweep.is_done(spec, "reverse", 0)
+    assert not sweep.raw_path(spec, "reading", 0).exists()
+    assert not sweep.map_path(spec, "reading", 0).exists()
+    spec.postprocess = original
+    assert sweep.run_reader(spec, None)[0].tiles == 3
+
+
+def test_nonfinite_padding_is_ignored(tmp_path):
+    spec = fake_spec()
+    original = spec.postprocess
+
+    def pad_with_nan(output):
+        prob = original(output)
+        assert len(prob) == 4
+        prob[1:] = float("nan")
+        return prob
+
+    spec.postprocess = pad_with_nan
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), mode="fast", compile=True, batch=4)
+    vol = synthetic_volume(h=32, w=32)
+    raw, _, rec = run_one(tmp_path, vol, spec, cfg, 0, "reverse")
+    assert rec.tiles == 1
+    np.testing.assert_allclose(raw, villa_reference_map(vol, 0, "reverse"), atol=1e-6)
+
+
 def test_need_masks_change_no_taken_pixel(tmp_path):
     vol = synthetic_volume(3)
     mask = np.zeros(vol.shape[1:], bool)

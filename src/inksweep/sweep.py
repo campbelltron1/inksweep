@@ -547,6 +547,11 @@ class Sweep:
                             num.view(-1).index_add_(0, lin, contrib.reshape(-1))
                             den.view(-1).index_add_(0, lin, wden.expand(k, p, p).reshape(-1))
                 bi = bj
+            # Check the weighted sum before masking or division. Empty pixels still have a zero
+            # numerator here. Reduce once per phase without allocating a full-size finite mask.
+            if not (torch.isfinite(num.amin()) & torch.isfinite(num.amax())):
+                raise ValueError(f"{spec.name}: nonfinite tile contributions at depth {d} "
+                                 f"({orientation}, phase {phase_index})")
         with stage("blend"):
             if spec.stitch == "clamp":
                 m = num / torch.clamp(den, min=spec.min_weight)
