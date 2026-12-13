@@ -157,13 +157,19 @@ class RobustMadGPU:
         divisor = torch.where(fallback, torch.ones_like(scaled), scaled).to(torch.float32)
         view = (batch,) + (1,) * (len(shape) - 1)
         x = patches.to(torch.float32)
-        x = torch.minimum(torch.maximum(x, lo.view(view)), hi.view(view))
-        x = (x - median.view(view)) / divisor.view(view)
+        if device.type == "cpu":
+            # The uint8 to float32 conversion owns fresh storage, even for strided patches.
+            torch.maximum(x, lo.view(view), out=x)
+            torch.minimum(x, hi.view(view), out=x)
+            x.sub_(median.view(view)).div_(divisor.view(view))
+        else:
+            x = torch.minimum(torch.maximum(x, lo.view(view)), hi.view(view))
+            x = (x - median.view(view)) / divisor.view(view)
         if bool(fallback.any()):
             rows = torch.nonzero(fallback).flatten().cpu().tolist()
             self.n_fallback += len(rows)
             self._fill_fallbacks(patches, x, rows)
-        return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0, out=x if device.type == "cpu" else None)
 
     def _fill_fallbacks(self, patches: torch.Tensor, x: torch.Tensor, rows: list[int]) -> None:
         if patches.device.type == "cpu" and all(0 <= q <= 100 for q in self.percentiles):

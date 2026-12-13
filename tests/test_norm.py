@@ -119,6 +119,27 @@ def test_cpu_fallback_reuses_centered_strided_rows(monkeypatch, threads):
     assert np.array_equal(batch, before)
 
 
+def test_cpu_normalisation_reuses_float_conversion(monkeypatch):
+    rng = np.random.default_rng(8)
+    batch = torch.from_numpy(np.stack([patches(rng, (5, 32, 32), kind) for kind in KINDS], axis=1)).transpose(0, 1)
+    before = batch.clone()
+    convert = torch.Tensor.to
+    converted = []
+
+    def track(t, *args, **kwargs):
+        result = convert(t, *args, **kwargs)
+        if t is batch and result.dtype == torch.float32:
+            converted.append(result)
+        return result
+
+    monkeypatch.setattr(torch.Tensor, "to", track)
+    result = RobustMadGPU(batch[0].numel())(batch)
+    assert len(converted) == 1 and result is converted[0]
+    assert torch.equal(batch, before)
+    assert result.stride() == batch.stride()
+    assert np.array_equal(result.numpy(), np.stack([villa_normalize_robust(row.numpy()) for row in batch]))
+
+
 def test_against_installed_villa():
     norm_mod = pytest.importorskip("vesuvius.image_proc.intensity.normalization")
     rng = np.random.default_rng(4)
