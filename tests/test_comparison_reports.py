@@ -513,6 +513,10 @@ def test_render_report_json_without_overlap(tmp_path):
     {"reading": "reveres"},
     {"readers": "dnative"},
     {"depths": [0, 1, 0]},
+    {"depths": [0.001, 0.002]},
+    {"depths": [0, "1"]},
+    {"depths": [False]},
+    {"depths": [np.bool_(True)]},
 ])
 def test_reference_api_rejects_ambiguous_map_selection(tmp_path, operation, selection):
     # Distinct sides expose the case where an invalid reading side exports
@@ -559,3 +563,17 @@ def test_reference_aliases_follow_the_filesystem(tmp_path, operation):
     else:
         assert first.read_bytes() == original
         assert len(list(ref.iterdir())) == 1
+
+
+def test_reference_depths_use_integer_arithmetic(tmp_path):
+    # Adding the recipe offset to a narrow NumPy scalar can wrap the file label.
+    raw = tmp_path / "ink" / "dnative" / "raw" / "reading"
+    raw.mkdir(parents=True)
+    tifffile.imwrite(raw / "d+100.tif", np.ones((3, 4), np.float32))
+    ref = tmp_path / "ref"
+    args = (tmp_path, ref, "sample", ["dnative"], np.array([100], dtype=np.int8), ["reverse"])
+    assert compare.export_reference(*args, n_layers=242) == 1
+    assert (ref / "sample__dnative__L242s213_reverse.tif").is_file()
+    report = compare.compare(*args, n_layers=242)
+    assert report["summary"]["passed"] == 1
+    assert report["maps"][0]["depth"] == 100

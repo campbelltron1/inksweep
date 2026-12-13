@@ -20,6 +20,7 @@ import json
 import math
 from dataclasses import asdict, dataclass
 from itertools import combinations
+from operator import index
 from os.path import samestat
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,15 +38,27 @@ REFERENCE_KEYS = {"dnative": "dnative", "ink9_s42": "hybrid_3d2d-seed42", "ink9_
 
 
 def _validate_reference_selection(readers: Sequence[str], depths: Sequence[int],
-                                  orientations: Sequence[str], reading: str) -> None:
-    """Check the Python API before mapping each selection to a side and a file name."""
+                                  orientations: Sequence[str], reading: str) -> list[int]:
+    """Validate the selection and return plain integer offsets for recipe arithmetic."""
     sides = ("forward", "reverse")
     if reading not in sides:
         raise ValueError("reading must be forward or reverse")
     if (isinstance(orientations, str) or any(o not in sides for o in orientations)
             or len(set(orientations)) != len(orientations)):
         raise ValueError("orientations must be a sequence of distinct forward or reverse entries")
-    if isinstance(depths, str) or len(set(depths)) != len(depths):
+    # depth_tag truncates floats, whereas reference_name uses the original
+    # offset. Use one integer for both and avoid narrow NumPy arithmetic.
+    offsets = []
+    try:
+        if isinstance(depths, str):
+            raise TypeError
+        for d in depths:
+            if isinstance(d, (bool, np.bool_)):
+                raise TypeError
+            offsets.append(index(d))
+    except TypeError:
+        raise ValueError("depths must be a sequence of integer offsets") from None
+    if len(set(offsets)) != len(offsets):
         raise ValueError("depths must be a sequence of distinct offsets")
     if isinstance(readers, str):
         raise ValueError("readers must be a sequence of names, not a single string")
@@ -57,6 +70,7 @@ def _validate_reference_selection(readers: Sequence[str], depths: Sequence[int],
         if key in seen:
             raise ValueError(f"readers {seen[key]!r} and {reader!r} share reference key {key!r}")
         seen[key] = reader
+    return offsets
 
 
 def reference_name(name: str, reader: str, orientation: str, d: int, n_layers: int = 66) -> str:
@@ -269,7 +283,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             r_min: float = 0.9999, max_diff: float = 1 / 255, n_layers: int = 66,
             storages: Optional[dict] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
-    _validate_reference_selection(readers, depths, orientations, reading)
+    depths = _validate_reference_selection(readers, depths, orientations, reading)
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
                              n_layers, exporting=False)
     out, ref_dir = Path(out_dir), Path(reference_dir)
@@ -358,7 +372,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     """Write inksweep raw maps as the recipe's files (names and 8-bit encodings). Returns the number written."""
     import cv2
 
-    _validate_reference_selection(readers, depths, orientations, reading)
+    depths = _validate_reference_selection(readers, depths, orientations, reading)
     _check_reference_aliases(Path(out_dir), Path(dest), name, readers, depths, orientations, reading,
                              n_layers, exporting=True)
     out, dest = Path(out_dir), Path(dest)
