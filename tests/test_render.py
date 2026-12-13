@@ -1419,3 +1419,54 @@ def test_outward_fraction_rejects_an_extra_row_of_normals():
     axis = (np.zeros(1),) * 3
     with pytest.raises(ValueError, match="same grid shape"):
         R.outward_fraction(np.ones((1, 2, 3)), np.ones((2, 2, 3)), axis, every=1)
+
+
+@pytest.mark.parametrize("sign", ["auto", "flip"])
+def test_plan_only_bounds_interpolation_and_matches_full_grid(tmp_path, monkeypatch, capsys, sign):
+    import tifffile
+
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=14, cols=28)
+    # Normals point along -x. The axis crosses the plane partway along z.
+    x, z = (tifffile.imread(mesh / f"{coord}.tif") for coord in ("x", "z"))
+    tifffile.imwrite(mesh / "x.tif", z)
+    tifffile.imwrite(mesh / "z.tif", x)
+    axis = tmp_path / "axis.json"
+    axis.write_text(json.dumps({"control_points": [{"x": 0, "y": 0, "z": 0}, {"x": 48, "y": 0, "z": 560}]}))
+    volume = tmp_path / "ct"
+    (volume / "0").mkdir(parents=True)
+    (volume / "0/.zarray").write_text(json.dumps({"shape": [640] * 3, "chunks": [32] * 3, "dtype": "|u1"}))
+    store = R.ChunkStore(str(volume), tmp_path / "cache")
+    p, _, meta = R.load_tifxyz(mesh)
+    scale = meta["scale"][0]
+    h, w = R.render_shape(p, scale)
+    points, normals = R.surface_at_pixels(p, R.vertex_normals(p), np.arange(h), np.arange(w), scale)
+    expected = R.plan_chunks(points, normals, np.array([-1.5, 1.5]), store)
+    share, _ = R.outward_fraction(points, normals, R.load_umbilicus(axis))
+    assert 0 < share < 0.5
+
+    sample = R.surface_at_pixels
+    path = R.ChunkStore.path
+    seen = []
+
+    def bounded(p, n, rows, cols, *args):
+        assert len(rows) * len(cols) <= 128 * 128
+        return sample(p, n, rows, cols, *args)
+
+    def record(self, key):
+        seen.append(key)
+        return path(self, key)
+
+    monkeypatch.setattr(R, "surface_at_pixels", bounded)
+    monkeypatch.setattr(R.ChunkStore, "path", record)
+    options = ["--umbilicus", str(axis), "--force"] if sign == "auto" else []
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(store.cache),
+        "--out", str(tmp_path / "out"), "--voxel-um", "8", "--layers", "4",
+        "--normal-sign", sign, "--plan-only", *options,
+    ]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert seen == expected
+    assert plan["outward_share"] == (share if sign == "auto" else None)
+    assert plan["flip_normals"] is True

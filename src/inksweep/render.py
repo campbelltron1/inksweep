@@ -49,7 +49,7 @@ from itertools import chain, islice, product
 from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
-from typing import Optional, Sequence
+from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
@@ -152,12 +152,24 @@ def load_umbilicus(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, np.
 def outward_fraction(pts: np.ndarray, nrm: np.ndarray, umb: tuple[np.ndarray, np.ndarray, np.ndarray],
                      every: int = 4) -> tuple[float, int]:
     """Outward share and count among samples with a nonzero radial normal component."""
-    zu, xu, yu = umb
     if pts.shape != nrm.shape:
         raise ValueError("points and normals must have the same grid shape")
-    # Subsample before splitting so every strip stays on the same sampling grid.
-    points = pts[::every, ::every]
-    normals = nrm[::every, ::every]
+    return _block_outward_fraction([(pts[::every, ::every], nrm[::every, ::every])], umb)
+
+
+def _block_outward_fraction(blocks: Iterable[tuple[np.ndarray, np.ndarray]],
+                            umb: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[float, int]:
+    outward = count = 0
+    for points, normals in blocks:
+        votes, samples = _radial_votes(points, normals, umb)
+        outward += votes
+        count += samples
+    return (outward / count, count) if count else (float("nan"), 0)
+
+
+def _radial_votes(points: np.ndarray, normals: np.ndarray,
+                  umb: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[int, int]:
+    zu, xu, yu = umb
     rows = max(1, 32768 // max(1, points.shape[1]))
     outward = count = 0
     for start in range(0, len(points), rows):
@@ -174,7 +186,7 @@ def outward_fraction(pts: np.ndarray, nrm: np.ndarray, umb: tuple[np.ndarray, np
         finite = np.isfinite(radial_dot)
         outward += int(np.count_nonzero(finite & (radial_dot > 0)))
         count += int(np.count_nonzero(finite & (radial_dot != 0)))
-    return (outward / count, count) if count else (float("nan"), 0)
+    return outward, count
 
 
 # ----------------------------------------------------------------------------------------------- CT chunks
@@ -931,6 +943,17 @@ def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: di
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def _plan_blocks(p: np.ndarray, n: np.ndarray, height: int, width: int, grid_scale: float,
+                 render_scale: float, every: int = 1) -> Iterable[tuple[np.ndarray, np.ndarray]]:
+    """Sample global pixel coordinates in blocks aligned with plan_chunks' 64-pixel tiles."""
+    span = 128 * every
+    for i in range(0, height, span):
+        rows = np.arange(i, min(i + span, height), every)
+        for j in range(0, width, span):
+            cols = np.arange(j, min(j + span, width), every)
+            yield surface_at_pixels(p, n, rows, cols, grid_scale, render_scale)
+
+
 def cmd_render(a: argparse.Namespace) -> int:
     if a.fetch_workers < 1:
         raise SystemExit("--fetch-workers must be positive")
@@ -975,14 +998,21 @@ def cmd_render(a: argparse.Namespace) -> int:
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
     n = vertex_normals(p)
-    pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
+    if a.plan_only:
+        blocks = partial(_plan_blocks, p, n, H, W, gs, a.render_scale)
+    else:
+        pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
     fout, npx = (float("nan"), 0)
     if a.umbilicus:
         axis = load_umbilicus(a.umbilicus)
-        fout, npx = outward_fraction(pts, nrm, axis)
-        if not npx:
-            # The coarse grid can miss regions with directional normals.
-            fout, npx = outward_fraction(pts, nrm, axis, every=1)
+        # Only fall back to dense sampling if the entire coarse grid missed.
+        for every in (4, 1):
+            if a.plan_only:
+                fout, npx = _block_outward_fraction(blocks(every), axis)
+            else:
+                fout, npx = outward_fraction(pts, nrm, axis, every)
+            if npx:
+                break
     if a.normal_sign == "auto":
         if not a.umbilicus:
             raise SystemExit("--normal-sign auto needs --umbilicus")
@@ -1000,7 +1030,12 @@ def cmd_render(a: argparse.Namespace) -> int:
         _check_ct_output_paths(out, a.volume, a.cache)
     # The chunk bounds only depend on the outermost layers.
     endpoints = (np.array([0, a.layers - 1]) - 0.5 * (a.layers - 1)) * a.step
-    keys = plan_chunks(pts, nrm, -endpoints if flip else endpoints, store)
+    offsets = -endpoints if flip else endpoints
+    if a.plan_only:
+        keys = sorted({key for points, normals in blocks()
+                       for key in plan_chunks(points, normals, offsets, store)})
+    else:
+        keys = plan_chunks(pts, nrm, offsets, store)
     missing = [k for k in keys if not store.path(k).exists() and store.key(k) not in store.absent]
     decoded_bytes = len(missing) * store.chunk_bytes
     outward_share = fout if npx else None
