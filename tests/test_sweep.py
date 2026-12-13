@@ -175,6 +175,30 @@ def test_releases_tile_group_before_preprocessing_next(tmp_path):
     np.testing.assert_array_equal(raw, villa_reference_map(vol, 0, "reverse"))
 
 
+@pytest.mark.parametrize("layers", [0, 1, 11])
+def test_cpu_occupancy_reuses_reduction_buffer(tmp_path, monkeypatch, layers):
+    vol = np.zeros((layers, 16, 16), dtype=np.uint8)
+    if layers:
+        vol[-1] = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    original = vol.copy()
+    reduced = []
+    amax = torch.Tensor.amax
+
+    def track(t, *args, **kwargs):
+        result = amax(t, *args, **kwargs)
+        reduced.append(result.data_ptr())
+        return result
+
+    monkeypatch.setattr(torch.Tensor, "amax", track)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    if layers:
+        assert reduced == [sweep.occupancy.data_ptr()]
+    assert sweep.occupancy.dtype == torch.bool
+    assert sweep.occupancy.numpy().tobytes() == original.any(axis=0).tobytes()
+    sweep.occupancy.logical_not_()
+    np.testing.assert_array_equal(vol, original)
+
+
 def test_occupancy_is_boolean_across_all_layers(tmp_path):
     vol = np.zeros((11, 16, 16), dtype=np.uint8)
     vol[0] = np.arange(256, dtype=np.uint8).reshape(16, 16)

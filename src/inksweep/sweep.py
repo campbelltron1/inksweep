@@ -383,7 +383,11 @@ class Sweep:
             self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
             self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         # Reduce before converting to bool: a per-voxel comparison needs another volume on the device.
-        self.occupancy = self.vol.any(0).bool()
+        if self.device.type == "cpu" and self.vol.dtype == torch.uint8 and self.L:
+            # Reuse the reduced plane. Only canonical 0/1 bytes are safe to view as bool.
+            self.occupancy = self.vol.amax(0).clamp_max_(1).view(torch.bool)
+        else:
+            self.occupancy = self.vol.any(0).bool()
         self._graphs: dict[Any, Any] = {}
 
     def _stage(self, name: str) -> contextlib.AbstractContextManager:
