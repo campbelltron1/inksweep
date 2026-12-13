@@ -610,8 +610,12 @@ class Sweep:
         with self._stage("blend"):
             merged_gpu = self.merge(spec, maps)
         with self._stage("storage"):
-            merged = merged_gpu.cpu().numpy().astype(np.float32)
-            del merged_gpu
+            del maps, m  # release both the list and the last phase before the host transfer
+            host = merged_gpu.cpu()
+            # Reuse a compact float32 plane, but don't keep a padded canvas alive through a crop.
+            padded = host.untyped_storage().nbytes() > host.nbytes
+            merged = host.numpy().astype(np.float32, order="C", copy=padded)
+            del merged_gpu, host
             files = {}
             if cfg.keep_raw:
                 files["raw"] = str(iox.write_tif(self.raw_path(spec, side, d), merged).relative_to(self.out))
