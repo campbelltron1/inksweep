@@ -548,6 +548,41 @@ def test_export_propagates_source_http_error_before_publication(tmp_path, monkey
     assert json.loads((dest / ".zgroup").read_bytes())["updated"] is True
 
 
+@pytest.mark.parametrize("key", [".zgroup", ".zattrs", "0/.zattrs", "0"])
+def test_export_missing_metadata_source_preserves_previous_export(tmp_path, monkeypatch, key):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))
+    (src / ".zgroup").write_text('{"zarr_format": 2, "name": "original"}')
+    (src / "0" / ".zattrs").write_text('{"units": "voxels"}')
+    cache = tmp_path / "cache"
+    dest = tmp_path / "export.zarr"
+    R.export_level(str(src), cache, dest)
+    previous = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+    saved = tmp_path / "saved"
+    if key == "0":
+        # Lose the level after .zarray was read but before its optional .zattrs.
+        get_bytes = R.ChunkStore._get_bytes
+
+        def move_level(store, name):
+            if name == "0/.zattrs":
+                (src / key).rename(saved)
+            return get_bytes(store, name)
+
+        monkeypatch.setattr(R.ChunkStore, "_get_bytes", move_level)
+    else:
+        (src / key).rename(saved)
+        (src / key).symlink_to(tmp_path / "missing")
+
+    with pytest.raises(FileNotFoundError):
+        R.export_level(str(src), cache, dest)
+    assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
+
+    monkeypatch.undo()
+    saved.rename(src / key if key == "0" else tmp_path / "missing")
+    R.export_level(str(src), cache, dest)
+    assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
+
+
 @pytest.mark.parametrize("remote", [False, True])
 def test_export_allows_missing_optional_source_metadata(tmp_path, monkeypatch, remote):
     src = raw_volume(tmp_path, np.zeros((2, 2, 2), dtype=np.uint8))

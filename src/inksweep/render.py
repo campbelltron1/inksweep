@@ -708,8 +708,18 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     for key in optional_metadata:
         try:
             data = store._get_bytes(key)
-        except FileNotFoundError:
-            continue
+        except FileNotFoundError as exc:
+            # Only a missing entry permits deleting or resetting exported metadata.
+            # Check the path actually opened, including any resolved level link.
+            if store._is_url() or exc.filename is None:
+                raise
+            path = Path(exc.filename)
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                path.parent.stat()
+                continue
+            raise  # A dangling link also reports ENOENT on open.
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 raise
