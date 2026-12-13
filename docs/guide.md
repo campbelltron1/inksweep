@@ -192,6 +192,11 @@ acceptance for exact mode is therefore r ≥ 0.9999 and max |difference| ≤ 1/2
 weights, large batches, vectorised blending, GPU resampling, and optionally `--compile` (torch.compile) and
 `--cuda-graphs`. Acceptance: r ≥ 0.999 for every map.
 
+Only fast mode uses `--compile`. It pads short batches with zeros for a fixed input shape, which
+can affect readers that mix samples within a batch. Switching compilation on or off in fast mode
+rebuilds the maps. Older markers without this setting rebuild once in both modes because earlier
+versions could also pad exact batches.
+
 With a `select` merge, exact mode skips whole batches that contribute no selected pixels. Fast mode
 drops individual tiles before batching, which can change the result for a batch-sensitive reader.
 In either mode, pruning can change the size of a preprocessing group and the tensor strides seen

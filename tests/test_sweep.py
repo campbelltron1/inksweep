@@ -608,6 +608,31 @@ def test_repeated_pads_only_conflict_when_saving_phases(merge):
 
 
 @pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_compile_padding_and_resume(tmp_path, mode):
+    spec = fake_spec()
+    surface = surface_of(synthetic_volume(h=32, w=32))
+    seen = []
+
+    class RecordBatch(nn.Module):
+        def forward(self, x):
+            seen.append(len(x))
+            return x.mean(2)
+
+    def run(folder, flag):
+        cfg = SweepConfig(depths=[0], orientations=("reverse",), mode=mode, batch=4, compile=flag)
+        sweep = Sweep(surface, tmp_path / folder, cfg, device="cpu")
+        # Supply a prepared module to test the engine's batch shapes without invoking the compiler.
+        sweep.run_reader(spec, None, module=RecordBatch().eval())
+
+    run("fresh", True)
+    assert seen == [4 if mode == "fast" else 1]
+    seen.clear()
+    for flag in (False, True, True, False):
+        run("resume", flag)
+    assert seen == ([1, 4, 1] if mode == "fast" else [1])
+
+
+@pytest.mark.parametrize("mode", ["exact", "fast"])
 @pytest.mark.parametrize("prune", [False, True])
 def test_select_resume_rebuilds_after_pruning_change(tmp_path, mode, prune):
     vol = synthetic_volume(3)

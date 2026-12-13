@@ -139,6 +139,10 @@ class SweepConfig:
         if self.cuda_graphs:
             raise ValueError("cuda_graphs requires a CUDA device")
 
+    @property
+    def compile_enabled(self) -> bool:
+        return self.mode == "fast" and bool(self.compile)
+
     def side(self, orientation: str) -> str:
         return "reading" if orientation == self.reading else "blind"
 
@@ -483,6 +487,9 @@ class Sweep:
         # Validate inputs above even for an interrupted write. A retry must use the same inputs.
         if rec.get("write_pending") or rec.get("pending"):
             return None
+        # Older markers cannot tell us whether short batches were padded.
+        if rec.get("compile_enabled") is not cfg.compile_enabled:
+            return None
         # Pruning can change batch composition in fast mode and group strides in either mode.
         if cfg.phase_merge == "select" and rec.get("need_masks") is not bool(cfg.need_masks):
             return None
@@ -646,7 +653,7 @@ class Sweep:
             with ctx:
                 return spec.forward(module, x)
 
-        if not (self.cfg.cuda_graphs and self.device.type == "cuda" and not self.cfg.compile):
+        if not (self.cfg.cuda_graphs and self.device.type == "cuda" and not self.cfg.compile_enabled):
             return plain
         state: dict[str, Any] = {}
         any_shape = self.cfg.mode == "exact"          # exact batches vary in size (the reference's composition)
@@ -736,7 +743,7 @@ class Sweep:
                     k = a1 - a0
                     with stage("forward"):
                         x = x_g[a0:a1]
-                        if self.cfg.compile and k < batch_size:              # fixed shapes for the compiled graph
+                        if self.cfg.compile_enabled and k < batch_size:  # fixed shapes for the compiled graph
                             x = torch.cat([x, x.new_zeros((batch_size - k,) + tuple(x.shape[1:]))])
                         prob = as_probability_batch(spec.postprocess(forward(x)), p)[:k]
                     with stage("blend"):
@@ -817,7 +824,7 @@ class Sweep:
         forward = self._forward_fn(spec, module, bs, amp)
         provenance = dict(reader=spec.name, side=side, depth=int(d),
                           digest=cfg.digest(spec), orientation=orientation, batch=bs, amp=str(amp),
-                          group_tiles=self._group_tiles(spec, bs),
+                          group_tiles=self._group_tiles(spec, bs), compile_enabled=cfg.compile_enabled,
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
@@ -877,7 +884,7 @@ class Sweep:
                     prm.data = prm.data.contiguous(memory_format=torch.channels_last)
                 elif prm.ndim == 5:
                     prm.data = prm.data.contiguous(memory_format=torch.channels_last_3d)
-        if self.cfg.compile:
+        if self.cfg.compile_enabled:
             mode = "reduce-overhead" if self.cfg.cuda_graphs else "max-autotune-no-cudagraphs"
             module = torch.compile(module, mode=mode, dynamic=False)
         return module
