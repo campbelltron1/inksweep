@@ -16,6 +16,21 @@ def test_duplicate_layer_index(tmp_path, nested):
 
 
 @pytest.mark.parametrize("nested", [False, True])
+def test_broken_layer_link_does_not_shift_depth(tmp_path, nested):
+    folder = tmp_path / "layers" if nested else tmp_path
+    folder.mkdir(exist_ok=True)
+    for i in (0, 2):
+        tifffile.imwrite(folder / f"{i}.tif", np.full((4, 5), i, np.uint8))
+    target = folder / "middle.tif"
+    (folder / "1.tif").symlink_to(target.name)
+    with pytest.raises(FileNotFoundError, match=r"1\.tif"):
+        open_surface(tmp_path)
+
+    tifffile.imwrite(target, np.ones((4, 5), np.uint8))
+    np.testing.assert_array_equal(open_surface(tmp_path).read()[:, 0, 0], [0, 1, 2])
+
+
+@pytest.mark.parametrize("nested", [False, True])
 def test_unique_layer_indices_sort_numerically(tmp_path, nested):
     folder = tmp_path / "layers" if nested else tmp_path
     folder.mkdir(exist_ok=True)

@@ -105,10 +105,13 @@ def _open_zarr(path: Path) -> Any:
 
 
 def _layer_files(folder: Path) -> list[Path]:
+    from stat import S_ISREG
+
     indexed_files = []
     for path in folder.iterdir():
         match = LAYER_FILE.match(path.name)
-        if match and path.is_file():
+        # is_file() can hide lookup errors and silently shift the depth of later layers.
+        if match and S_ISREG(path.stat().st_mode):
             indexed_files.append((int(match.group(1)), path))
     indexed_files.sort()
     for (previous_index, previous_path), (index, path) in pairwise(indexed_files):
