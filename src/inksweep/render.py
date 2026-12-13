@@ -824,7 +824,10 @@ def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not copy:
                     try:
-                        os.link(p, target)
+                        # link() may hard-link the symlink itself. A relative link
+                        # would then resolve against the export instead of the cache.
+                        source = p.resolve(strict=True) if p.is_symlink() else p
+                        os.link(source, target)
                     except OSError:                        # another file system: copy instead
                         pass
                     else:

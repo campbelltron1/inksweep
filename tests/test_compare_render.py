@@ -361,6 +361,33 @@ def test_export_refuses_another_volumes_cache(tmp_path):
         R.export_level(str(src), tmp_path / "cache", tmp_path / "local.zarr")
 
 
+@pytest.mark.parametrize("copy", [False, True])
+def test_export_relative_cache_link_survives_detaching_cache(tmp_path, monkeypatch, copy):
+    vol = np.arange(8, dtype=np.uint8).reshape(2, 2, 2)
+    src = raw_volume(tmp_path, vol, chunks=vol.shape)
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    key = (0, 0, 0)
+    store.ensure([key])
+    entry = store.path(key)
+    payload = entry.rename(entry.with_name("payload"))
+    entry.symlink_to(payload.name)
+    dest = tmp_path / "export.zarr"
+    link = os.link
+
+    def link_file(source, target):
+        # Some systems hard-link the symlink itself. Require the data file on all platforms.
+        assert not os.path.islink(source)
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", link_file)
+    summary = R.export_level(str(src), store.cache, dest, copy=copy)
+    exported = dest / "0" / store.key(key)
+    assert not exported.is_symlink()
+    assert os.path.samefile(exported, payload) == bool(summary["linked"])
+    store.cache.rename(tmp_path / "detached")
+    np.testing.assert_array_equal(iox.open_surface(dest).read(), vol)
+
+
 @pytest.mark.parametrize("mode", ["copy", "fallback", "encoded", "link"])
 def test_export_chunk_publication_preserves_previous_output(tmp_path, monkeypatch, mode):
     vol = np.arange(8, dtype=np.uint8).reshape(2, 2, 2)
