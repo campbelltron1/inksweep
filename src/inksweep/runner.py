@@ -46,7 +46,7 @@ def make_specs(names: Sequence[str], plugins: Sequence[str] = (), overrides: Opt
         if "tile" in changes and spec.family == "villa":
             from .readers.villa import resize_villa_reader
 
-            spec = resize_villa_reader(spec, int(changes.pop("tile")))
+            spec = resize_villa_reader(spec, changes.pop("tile"))
         if changes:
             spec = spec.with_options(**changes)
         out.append(spec)

@@ -230,6 +230,13 @@ def villa_reader(name: str, checkpoints: Sequence[str], *, kind: str = "pth", me
 
 def resize_villa_reader(spec: ReaderSpec, tile: int) -> ReaderSpec:
     """Update the tile-dependent parts of villa_reader without replacing a plugin's callbacks."""
+    value = tile
+    try:
+        tile = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{spec.name}: tile must be a positive integer, got {value!r}") from exc
+    if tile <= 0 or (not isinstance(value, str) and tile != value):
+        raise ValueError(f"{spec.name}: tile must be a positive integer, got {value!r}")
     changes: dict[str, Any] = dict(tile=tile, stride=max(1, round(tile * 0.5)))
     if isinstance(spec.load, partial) and spec.load.func is _load:
         expect = dict(spec.load.keywords["expect"], crop_size=[spec.window_layers, tile, tile])

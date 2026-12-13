@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from inksweep.runner import make_specs
 
 
@@ -31,8 +33,16 @@ def test_tile_override_retains_custom_tile_callbacks(tmp_path):
     assert resized.load.__name__ == "custom"
 
 
-def test_tile_override_updates_builtin_tile_callbacks():
-    resized, = make_specs(["ink9_s42"], overrides={"ink9_s42": {"tile": 64}})
+@pytest.mark.parametrize("tile", [64.75, float("inf"), float("nan"), 0])
+def test_invalid_villa_tile_override(tile):
+    with pytest.raises(ValueError, match="tile must be a positive integer"):
+        make_specs(["ink9_s42"], overrides={"ink9_s42": {"tile": tile}})
+
+
+@pytest.mark.parametrize("tile", [64, 64.0, "64"])
+def test_tile_override_updates_builtin_tile_callbacks(tile):
+    resized, = make_specs(["ink9_s42"], overrides={"ink9_s42": {"tile": tile}})
+    assert type(resized.tile) is int
     assert (resized.tile, resized.stride) == (64, 32)
     assert resized.load.keywords["expect"]["crop_size"] == [17, 64, 64]
     assert resized.preprocess.keywords["normaliser"].n == 17 * 64 * 64
