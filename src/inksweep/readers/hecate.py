@@ -80,7 +80,8 @@ def _preprocess(stack: torch.Tensor, *, divisor: float, table: torch.Tensor) -> 
         # Use the same float32 division as division_table, directly in the image channel.
         # This avoids a full int64 index volume and a separate float32 support volume.
         out = torch.empty((len(stack), 2, *stack.shape[1:]), dtype=torch.float32, device=stack.device)
-        np.divide(stack.resolve_neg().numpy(), np.float32(divisor), out=out[:, 0].numpy())
+        image = out[:, 0].copy_(stack.resolve_neg()).numpy()
+        np.divide(image, np.float32(divisor), out=image)
         out[:, 1].copy_(stack.any(1, keepdim=True))
         return out
     if table.device != stack.device:
