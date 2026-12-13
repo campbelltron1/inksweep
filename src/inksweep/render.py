@@ -81,9 +81,9 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
         del plane
     meta = json.loads((d / "meta.json").read_text())
     x, y, z = np.moveaxis(p, -1, 0)
-    # Keep the all-zero sentinel. A single zero coordinate is valid.
-    valid = (x != 0) | (y != 0) | (z != 0)
-    for coord in (x, y, z):
+    # QuadSurface also discards extrapolated nodes at Z = 0 before rendering.
+    valid = (z > 0) & np.isfinite(z)
+    for coord in (x, y):
         valid &= coord >= 0
         valid &= np.isfinite(coord)
     # Boolean indexing allocates two index arrays proportional to the number of holes.

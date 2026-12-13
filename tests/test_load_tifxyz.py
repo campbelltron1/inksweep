@@ -9,7 +9,7 @@ from inksweep import render
 def test_load_mixed_coordinate_planes(tmp_path):
     x = np.array([[-1, 0, 0, 7], [np.nan, np.inf, 1, 2]], np.float64)
     y = np.array([[3, 0, 65535, 4], [5, 6, 7, 8]], np.uint16)
-    z = np.array([[9, 0, 0, -1], [2, 3, np.nan, np.inf]], np.float32)
+    z = np.array([[9, 0, 0.125, -1], [2, 3, np.nan, np.inf]], np.float32)
     for name, plane in zip("xyz", (x, y, z)):
         tifffile.imwrite(tmp_path / f"{name}.tif", plane)
     (tmp_path / "meta.json").write_text('{"scale": [0.5, 0.5]}')
@@ -33,9 +33,11 @@ def test_missing_coordinate_invalidates_whole_node(tmp_path, axis):
     (tmp_path / "meta.json").write_text("{}")
 
     p, valid, _ = render.load_tifxyz(tmp_path)
-    np.testing.assert_array_equal(valid, [[False] * 5 + [True, True]])
-    assert np.isnan(p[0, :5]).all()
-    np.testing.assert_array_equal(p[0, 5:], points[0, 5:])
+    # X and Y may lie on the boundary. QuadSurface drops extrapolations at Z = 0.
+    keep = np.array([[False] * 5 + [axis != 2, True]])
+    np.testing.assert_array_equal(valid, keep)
+    assert np.isnan(p[~keep]).all()
+    np.testing.assert_array_equal(p[keep], points[keep])
 
 
 @pytest.mark.parametrize("axis", ["y", "z"])
@@ -77,7 +79,7 @@ def test_single_row_or_column(tmp_path, shape):
 
 def test_sparse_mesh_preserves_isolated_nodes(tmp_path):
     points = np.zeros((2, 65539, 3), np.float32)
-    points[0, 65534:] = [[0, 0, 2], [-1, 3, 4], [5, 6, 7], [np.inf, 1, 2], [0, 8, 0]]
+    points[0, 65534:] = [[0, 0, 2], [-1, 3, 4], [5, 6, 7], [np.inf, 1, 2], [0, 8, 1]]
     points[1, 0] = [np.nan, 8, 9]
     points[1, -1] = [3, np.inf, -1]
     for axis, plane in zip("xyz", np.moveaxis(points, -1, 0)):
