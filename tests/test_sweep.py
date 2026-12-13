@@ -173,6 +173,19 @@ def test_need_mask_preserves_source_and_padding(tmp_path, pad):
     assert sweep.need_mask(spec, 0, pad, shape) is None
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.int64])
+def test_box_counts_clips_tiles_and_preserves_mask(tmp_path, dtype):
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    mask = torch.zeros((140, 130), dtype=torch.bool).T
+    mask[0, 0] = mask[-1, -1] = True
+    original = mask.clone()
+    origins = np.array([[120, 120], [-1, -1], [-40, -40], [40, 40], [0, 0]], dtype=dtype)
+    counts = sweep._box_counts(mask, origins, 32)
+    assert counts.dtype == np.int64
+    np.testing.assert_array_equal(counts, [1, 1, 0, 0, 1])
+    assert torch.equal(mask, original)
+
+
 def test_fast_mode_close_to_exact(tmp_path):
     vol = synthetic_volume(4)
     e, _, _ = run_one(tmp_path, vol, fake_spec(), SweepConfig(depths=[0], orientations=("reverse",), mode="exact"),

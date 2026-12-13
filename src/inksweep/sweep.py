@@ -381,13 +381,18 @@ class Sweep:
     def _box_counts(self, mask: torch.Tensor, origins: np.ndarray, tile: int) -> np.ndarray:
         """Number of True pixels of ``mask`` (GPU, ``[h, w]``) inside each tile, for origins ``[N, 2]``."""
         h, w = mask.shape
-        integral = torch.nn.functional.pad(mask.to(torch.int32).cumsum(0).cumsum(1), (1, 0, 1, 0))
-        o = torch.from_numpy(origins).to(mask.device)
+        # Every prefix fits in int32 if the entire boolean mask does.
+        small = mask.dtype == torch.bool and mask.numel() <= torch.iinfo(torch.int32).max
+        integral = torch.zeros((h + 1, w + 1), device=mask.device, dtype=torch.int32 if small else torch.int64)
+        integral[1:, 1:] = mask
+        integral.cumsum_(0).cumsum_(1)
+        o = torch.as_tensor(origins, device=mask.device, dtype=torch.int64)
         y0 = torch.clamp(o[:, 0], 0, h)
         x0 = torch.clamp(o[:, 1], 0, w)
         y1 = torch.clamp(o[:, 0] + tile, 0, h)
         x1 = torch.clamp(o[:, 1] + tile, 0, w)
-        return (integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]).cpu().numpy()
+        counts = integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+        return counts.cpu().long().numpy()
 
     def tile_batches(self, spec: ReaderSpec, canvas: torch.Tensor, need: Optional[np.ndarray], pad: tuple[int, int],
                      batch_size: int) -> list[np.ndarray]:
