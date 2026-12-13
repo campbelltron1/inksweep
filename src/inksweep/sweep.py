@@ -456,12 +456,25 @@ class Sweep:
         nonempty = None
         if not scheduled_on_window and spec.skip_empty != "none":
             nonempty = self._occupied_tiles(self._window_mask(canvas), grid, tile)
-        if need is None and (nonempty is None or nonempty.all()):
-            # No tiles to drop in either mode. Keep views, including the partial last batch.
+        if need is not None and need.shape == (hc, wc) and tile <= min(hc, wc) and grid.nbytes < need.size:
+            # Every tile fits the canvas. A hit at each far corner proves selection
+            # even with top/left padding. On any miss, count the full tiles below.
+            y, x = grid.T
+            if need[y + (tile - 1), x + (tile - 1)].all():
+                need = None
+        needed = tiles_touching(grid, tile, need) if need is not None else None
+        if nonempty is None or nonempty.all():
+            if needed is not None and not needed.all():
+                if self.cfg.mode == "exact":
+                    # Keep whole reference batches, including a partial last one.
+                    # Copy selected slices so a sparse result does not retain the full grid.
+                    starts = np.arange(0, len(grid), batch_size)
+                    selected = np.logical_or.reduceat(needed, starts)
+                    return [grid[i:i + batch_size].copy() for i in starts[selected]]
+                grid = grid[needed]
             return [grid[i:i + batch_size] for i in range(0, len(grid), batch_size)]
-        if nonempty is None:
-            nonempty = np.ones(len(grid), bool)
-        needed = tiles_touching(grid, tile, need) if need is not None else np.ones(len(grid), bool)
+        if needed is None:
+            needed = np.ones(len(grid), bool)
         if self.cfg.mode == "fast":
             keep = grid[nonempty & needed]
             return [keep[i:i + batch_size] for i in range(0, len(keep), batch_size)]
@@ -539,6 +552,7 @@ class Sweep:
                 del canvas
                 return torch.zeros(self.model_shape(spec), dtype=torch.float32, device=self.device), 0
             batches = self.tile_batches(spec, canvas, need, pad, batch_size)
+            del need  # The padded selection mask is only used for scheduling.
         p = spec.tile
         if not batches:
             # Every pixel has zero contributions. Blend one pixel to preserve the reader's weight checks,

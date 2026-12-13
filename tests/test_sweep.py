@@ -315,6 +315,63 @@ def test_unfiltered_batches_slice_the_grid(tmp_path, monkeypatch, mode, schedule
     assert all(np.shares_memory(b, grid) for b in batches)
 
 
+def test_phase_releases_selection_mask_before_forward(tmp_path, monkeypatch):
+    import weakref
+
+    vol = synthetic_volume()
+    cfg = SweepConfig(depths=[0], phases=((0, 0), (8, 20)), phase_merge="select")
+    sweep = Sweep(surface_of(vol), tmp_path, cfg, device="cpu", phase_mask=vol[0] > 0)
+    masks = []
+    make_mask = sweep.need_mask
+
+    def record(*args):
+        mask = make_mask(*args)
+        masks.append(weakref.ref(mask))
+        return mask
+
+    def forward(x):
+        assert masks[-1]() is None
+        return x[:, :, 0]
+
+    monkeypatch.setattr(sweep, "need_mask", record)
+    _, count = sweep.phase_map(fake_spec(), None, 0, "reverse", cfg.phases[1], 1, forward, 3)
+    assert count > 0
+
+
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_selected_tiles_reuse_grid_without_integral(tmp_path, monkeypatch, mode):
+    spec = fake_spec()
+    spec.stride = TILE
+    vol = np.ones((W_LAYERS, TILE, TILE * 3), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0], mode=mode), device="cpu")
+    grid = np.array([[0, 0], [0, TILE], [0, TILE * 2]])
+    monkeypatch.setattr("inksweep.sweep.sliding_grid", lambda *args: grid)
+    need = np.zeros(vol.shape[1:], bool)
+    need[-1, TILE - 1::TILE] = True
+
+    def reject_integral(mask):
+        pytest.fail("each tile already has a selected pixel at the far corner")
+
+    monkeypatch.setattr("inksweep.tiling._mask_integral", reject_integral)
+    batches = sweep.tile_batches(spec, sweep.vol, need, (0, 0), batch_size=2)
+    assert [len(b) for b in batches] == [2, 1]
+    np.testing.assert_array_equal(np.concatenate(batches), grid)
+    assert all(np.shares_memory(b, grid) for b in batches)
+
+
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_selection_keeps_reference_batches_only_in_exact_mode(tmp_path, mode):
+    spec = fake_spec()
+    spec.stride = TILE
+    vol = np.ones((W_LAYERS, TILE, TILE * 5), dtype=np.uint8)
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0], mode=mode), device="cpu")
+    need = np.zeros(vol.shape[1:], bool)
+    need[0, [TILE, TILE * 4]] = True
+    batches = sweep.tile_batches(spec, sweep.vol, need, (0, 0), batch_size=2)
+    expected = [[0, TILE], [TILE * 4]] if mode == "exact" else [[TILE, TILE * 4]]
+    assert [b[:, 1].tolist() for b in batches] == expected
+
+
 @pytest.mark.parametrize("centred", [True, False])
 def test_tile_centres_prove_occupancy_but_cannot_rule_it_out(tmp_path, monkeypatch, centred):
     spec = fake_spec()
