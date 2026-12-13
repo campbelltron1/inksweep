@@ -1127,6 +1127,7 @@ def _check_ct_output_paths(out: Path, volume: str, cache: str) -> None:
                                  "choose a separate --out directory")
 
 
+_MESH_FILES = ("x.tif", "y.tif", "z.tif", "meta.json")
 _RENDER_OUTPUTS = ("mesh.tifxyz", "layers.zarr", "surface.json")
 
 
@@ -1150,8 +1151,8 @@ def _finite_z_range(z: np.ndarray) -> list[float] | None:
     return [float(lo), float(hi)] if lo <= hi else None
 
 
-def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: dict) -> None:
-    """Stage the render, then replace its three outputs with rollback on publication failure."""
+def _publish_render_snapshot(out: Path, mesh_snapshot: Path, layers: np.ndarray, surface: dict) -> None:
+    """Consume the private mesh snapshot and publish all three outputs with rollback on failure."""
     out.mkdir(parents=True, exist_ok=True)
     staging = Path(mkdtemp(prefix=".render.", dir=out))
     new = staging / "new"
@@ -1161,9 +1162,9 @@ def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: di
         new.mkdir()
         previous.mkdir()
         mesh_copy = new / "mesh.tifxyz"
-        shutil.copytree(mesh, mesh_copy)
+        mesh_snapshot.rename(mesh_copy)
         mesh_hashes = {
-            name: iox.sha256_file(mesh_copy / name) for name in ("x.tif", "y.tif", "z.tif", "meta.json")
+            name: iox.sha256_file(mesh_copy / name) for name in _MESH_FILES
         }
         try:
             mesh_hashes["mask.tif"] = iox.sha256_file(mesh_copy / "mask.tif")
@@ -1241,7 +1242,25 @@ def cmd_render(a: argparse.Namespace) -> int:
         _validate_render_outputs(out)
 
     t0 = time.time()
-    p, valid, meta = load_tifxyz(a.tifxyz)
+    if a.plan_only:
+        return _render_from_mesh(a, out, Path(a.tifxyz), t0)
+
+    # Avoid recursively copying an unrelated directory passed by mistake.
+    for name in _MESH_FILES:
+        path = Path(a.tifxyz) / name
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError(f"{path}: expected a regular mesh file")
+
+    # Render and publish the same bytes even if the input changes during a long fetch.
+    # Stay on the output filesystem without creating the output before validation.
+    parent = next(path for path in (out, *out.parents) if path.is_dir())
+    with TemporaryDirectory(dir=parent, prefix=".render-mesh.") as tmp:
+        snapshot = shutil.copytree(a.tifxyz, Path(tmp) / "mesh.tifxyz")
+        return _render_from_mesh(a, out, snapshot, t0)
+
+
+def _render_from_mesh(a: argparse.Namespace, out: Path, mesh: Path, t0: float) -> int:
+    p, valid, meta = load_tifxyz(mesh)
     del valid
     scale = meta.get("scale") if isinstance(meta, dict) else None
     try:
@@ -1345,6 +1364,6 @@ def cmd_render(a: argparse.Namespace) -> int:
         command=" ".join(sys.argv), chunks=chunk_count, absent_chunks=absent_count,
         seconds=dict(fetch=round(fetch_s, 1), render=round(render_s, 1), total=round(time.time() - t0, 1)),
         z_range=z_range)
-    _write_render_outputs(out, Path(a.tifxyz), layers, surface)
+    _publish_render_snapshot(out, mesh, layers, surface)
     print(json.dumps(dict(out=str(out), shape=list(layers.shape), flip_normals=flip, seconds=surface["seconds"])))
     return 0

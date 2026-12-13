@@ -1108,18 +1108,79 @@ def test_render_rejects_overlapping_mesh_paths(tmp_path, overlap):
 
 @pytest.mark.parametrize("missing", ["x.tif", "y.tif", "z.tif", "meta.json"])
 def test_render_rejects_incomplete_mesh_copy(tmp_path, missing):
+    import shutil
+
     mesh = make_mesh(tmp_path)
     out = tmp_path / "out"
     layers = np.ones((1, 4, 4), dtype=np.uint8)
-    R._write_render_outputs(out, mesh, layers, {})
+    snapshot = shutil.copytree(mesh, tmp_path / "snapshot")
+    R._publish_render_snapshot(out, snapshot, layers, {})
     original = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
 
-    # A required input can disappear between loading the mesh and copying it.
-    (mesh / missing).unlink()
+    # A required file missing from the staged mesh must still abort publication.
+    snapshot = shutil.copytree(mesh, tmp_path / "snapshot")
+    (snapshot / missing).unlink()
     with pytest.raises(FileNotFoundError, match=missing):
-        R._write_render_outputs(out, mesh, layers + 1, {})
+        R._publish_render_snapshot(out, snapshot, layers + 1, {})
     assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == original
     assert not list(out.glob(".render.*"))
+
+
+def test_render_checks_mesh_before_copy(tmp_path, monkeypatch):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path)
+    out = tmp_path / "out"
+    args = [
+        "render", str(mesh), "--volume", str(make_volume(tmp_path)), "--cache", str(tmp_path / "cache"),
+        "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1",
+    ]
+    monkeypatch.setattr(R.shutil, "copytree", lambda *a, **kw: pytest.fail("unexpected mesh copy"))
+    assert main(args + ["--plan-only"]) == 0
+    (mesh / "meta.json").unlink()
+    with pytest.raises(FileNotFoundError, match="meta.json"):
+        main(args)
+    assert not out.exists()
+
+
+def test_render_publishes_rendered_mesh(tmp_path, monkeypatch):
+    import tifffile
+
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2, z0=12)
+    source = tmp_path / "linked.tifxyz"
+    source.symlink_to(mesh, target_is_directory=True)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "nested" / "out"
+    args = [
+        "render", str(source), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8",
+        "--layers", "1", "--procs", "1", "--fetch-workers", "1",
+    ]
+    z = mesh / "z.tif"
+    original = z.read_bytes()
+    render = R.render_layers
+
+    def edit_source(*args, **kwargs):
+        layers = render(*args, **kwargs)
+        tifffile.imwrite(z, tifffile.imread(z) + 5)
+        return layers
+
+    with monkeypatch.context() as patch:
+        patch.setattr(R, "render_layers", edit_source)
+        assert main(args) == 0
+    assert z.read_bytes() != original
+    assert (out / "mesh.tifxyz" / "z.tif").read_bytes() == original
+    manifest = json.loads((out / "surface.json").read_text())
+    attrs = json.loads((out / "layers.zarr" / ".zattrs").read_text())
+    assert manifest["mesh"] == source.name
+    assert manifest["mesh_sha256"] == attrs["inksweep_render"]["mesh_sha256"]
+    assert manifest["mesh_sha256"]["z.tif"] == hashlib.sha256(original).hexdigest()
+    assert iox.open_surface(out).read().max() == 12
+    assert main(args) == 0
+    assert iox.open_surface(out).read().max() == 17
+    assert (out / "mesh.tifxyz" / "z.tif").read_bytes() == z.read_bytes()
 
 
 def test_render_hashes_optional_mesh_mask_on_rerun(tmp_path):
@@ -1189,6 +1250,7 @@ def test_render_rerun_preserves_previous_outputs(tmp_path, monkeypatch, failure)
         with pytest.raises(OSError, match="injected render failure") as error:
             main(args + ["--layers", "3"])
 
+    assert not list(out.glob(".render-mesh.*"))
     if failure == "rollback":
         recovery, = out.glob(".render.*")
         backup = recovery / "previous" / "layers.zarr"
