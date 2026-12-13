@@ -1670,6 +1670,84 @@ def test_render_samples_deep_tiles_in_batches(tmp_path, monkeypatch):
     np.testing.assert_array_equal(layers, expected)
 
 
+@pytest.mark.parametrize("remote", [False, True])
+def test_raw_ct_fetch_stops_at_first_extra_byte(tmp_path, monkeypatch, remote):
+    from io import BytesIO
+    from pathlib import Path
+
+    class Source(BytesIO):
+        def close(self):
+            reads.append(self.tell())
+            super().close()
+
+    reads = []
+    meta = json.dumps(dict(dtype="|u1", shape=[2] * 3, chunks=[2] * 3)).encode()
+    if remote:
+        def open_url(req, timeout):
+            return BytesIO(meta) if req.full_url.endswith(".zarray") else Source(bytes(4096))
+
+        monkeypatch.setattr(R.urllib.request, "urlopen", open_url)
+        volume = "https://example.invalid/ct"
+    else:
+        volume = tmp_path / "ct"
+        (volume / "0").mkdir(parents=True)
+        (volume / "0/.zarray").write_bytes(meta)
+        original = Path.open
+
+        def open_file(path, *args, **kwargs):
+            return Source(bytes(4096)) if path == volume / "0/0.0.0" else original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_file)
+
+    store = R.ChunkStore(str(volume), tmp_path / "cache")
+    key = (0, 0, 0)
+    with pytest.raises(RuntimeError, match="expected 8"):
+        store.ensure([key])
+    assert reads == [9]
+    assert not store.path(key).exists() and not store.absent and store.fetched_bytes == 0
+
+
+def test_raw_ct_fetch_across_read_boundaries(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    size = 1024 * 1024 + 7
+    meta = json.dumps(dict(dtype="|u1", shape=[1, 1, size], chunks=[1, 1, size])).encode()
+    payload = bytes(size - 7) + b"lastfew"
+    responses = iter([BytesIO(meta), BytesIO(payload + b"!"), BytesIO(payload)])
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout: next(responses))
+    store = R.ChunkStore("https://example.invalid/ct", tmp_path)
+    key = (0, 0, 0)
+    with pytest.raises(RuntimeError, match=f"at least {size + 1} bytes, expected {size}"):
+        store.ensure([key])
+    assert not store.path(key).exists()
+    store.ensure([key])
+    assert store.path(key).read_bytes() == payload
+    assert store.fetched_bytes == size
+
+
+def test_raw_ct_fetch_retries_truncated_http_body(tmp_path, monkeypatch):
+    from http.client import HTTPResponse
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    # Exactly eight bytes arrived, but the response promised nine.
+    socket = Mock()
+    socket.makefile.return_value = BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcdefgh")
+    truncated = HTTPResponse(socket)
+    truncated.begin()
+    meta = json.dumps(dict(dtype="|u1", shape=[2] * 3, chunks=[2] * 3)).encode()
+    responses = iter([BytesIO(meta), truncated, BytesIO(b"12345678")])
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout: next(responses))
+    sleep = Mock()
+    monkeypatch.setattr(R.time, "sleep", sleep)
+    store = R.ChunkStore("https://example.invalid/ct", tmp_path)
+    key = (0, 0, 0)
+    store.ensure([key])
+    sleep.assert_called_once_with(2)
+    assert store.path(key).read_bytes() == b"12345678"
+    assert store.fetched_bytes == 8
+
+
 @pytest.mark.parametrize("size", [0, 7, 9])
 def test_cached_chunk_size_before_decode(tmp_path, monkeypatch, size):
     volume = tmp_path / "ct"

@@ -45,6 +45,8 @@ import urllib.error
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from functools import partial
+from http.client import IncompleteRead
+from io import BytesIO
 from itertools import chain, islice, product
 from math import prod
 from pathlib import Path
@@ -362,9 +364,35 @@ class ChunkStore:
     def _get_bytes(self, key: str) -> bytes:
         if self._is_url():
             req = urllib.request.Request(f"{self.volume}/{key}", headers={"User-Agent": f"inksweep/{__version__}"})
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return resp.read()
-        return (Path(self.volume) / key).read_bytes()
+            source = urllib.request.urlopen(req, timeout=120)
+        else:
+            source = (Path(self.volume) / key).open("rb", buffering=0)
+        with source:
+            # Zarr metadata (including .zarray during construction) and compressed
+            # chunks have no fixed wire size.
+            if key.rsplit("/", 1)[-1].startswith(".") or self.codec is not None:
+                return source.read()
+
+            # One extra byte proves a size mismatch. Don't allocate a whole
+            # chunk from metadata alone when the source may be much shorter.
+            limit = self.chunk_bytes + 1
+            block_size = 1024 * 1024
+            if limit > block_size and not self._is_url():
+                # Keep a single read for large local files of the expected size.
+                if os.fstat(source.fileno()).st_size == self.chunk_bytes:
+                    return source.read(limit)
+            data = BytesIO(source.read(min(limit, block_size)))
+            data.seek(0, os.SEEK_END)
+            while data.tell() < limit:
+                block = source.read(min(limit - data.tell(), block_size))
+                if not block:
+                    # Unlike read(), HTTPResponse.read(n) can silently return
+                    # EOF with part of Content-Length still outstanding.
+                    if getattr(source, "length", None):
+                        raise IncompleteRead(data.getvalue(), source.length)
+                    break
+                data.write(block)
+            return data.getvalue()
 
     def key(self, c: tuple[int, int, int]) -> str:
         return self.sep.join(str(v) for v in c)
@@ -408,7 +436,8 @@ class ChunkStore:
             raise RuntimeError(f"fetch failed: {self.volume}/{self.level}/{k}")
         raw = self.codec.decode(data) if self.codec is not None else data
         if len(raw) != self.chunk_bytes:
-            raise RuntimeError(f"chunk {k}: {len(raw)} bytes, expected {self.chunk_bytes}")
+            prefix = "at least " if self.codec is None and len(raw) > self.chunk_bytes else ""
+            raise RuntimeError(f"chunk {k}: {prefix}{len(raw)} bytes, expected {self.chunk_bytes}")
         iox.write_bytes(self.path(c), bytes(raw))
         with self.lock:
             self.fetched_bytes += len(raw)
