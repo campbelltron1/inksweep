@@ -1093,10 +1093,14 @@ def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: di
         previous.mkdir()
         mesh_copy = new / "mesh.tifxyz"
         shutil.copytree(mesh, mesh_copy)
-        surface["mesh_sha256"] = {
-            name: iox.sha256_file(mesh_copy / name)
-            for name in ("x.tif", "y.tif", "z.tif", "meta.json", "mask.tif") if (mesh_copy / name).exists()
+        mesh_hashes = {
+            name: iox.sha256_file(mesh_copy / name) for name in ("x.tif", "y.tif", "z.tif", "meta.json")
         }
+        try:
+            mesh_hashes["mask.tif"] = iox.sha256_file(mesh_copy / "mask.tif")
+        except FileNotFoundError:
+            pass  # Only the mask is optional.
+        surface["mesh_sha256"] = mesh_hashes
         iox.write_zarr_layers(new / "layers.zarr", layers, attrs=dict(inksweep_render=surface))
         surface["layers_tree_sha256"] = tree_sha256(new / "layers.zarr")
         iox.write_json(new / "surface.json", surface)

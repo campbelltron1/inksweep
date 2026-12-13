@@ -957,6 +957,22 @@ def test_render_rejects_overlapping_mesh_paths(tmp_path, overlap):
     assert not cache.exists()
 
 
+@pytest.mark.parametrize("missing", ["x.tif", "y.tif", "z.tif", "meta.json"])
+def test_render_rejects_incomplete_mesh_copy(tmp_path, missing):
+    mesh = make_mesh(tmp_path)
+    out = tmp_path / "out"
+    layers = np.ones((1, 4, 4), dtype=np.uint8)
+    R._write_render_outputs(out, mesh, layers, {})
+    original = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+    # A required input can disappear between loading the mesh and copying it.
+    (mesh / missing).unlink()
+    with pytest.raises(FileNotFoundError, match=missing):
+        R._write_render_outputs(out, mesh, layers + 1, {})
+    assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == original
+    assert not list(out.glob(".render.*"))
+
+
 def test_render_hashes_optional_mesh_mask_on_rerun(tmp_path):
     import tifffile
 
