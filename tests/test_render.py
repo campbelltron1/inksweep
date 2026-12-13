@@ -557,6 +557,22 @@ def test_absent_history_reopen_after_404(tmp_path, monkeypatch):
     assert R.ChunkStore(*args).absent == {"0.0.0", "0.0.1", "0.0.2", "0.0.3"}
 
 
+def test_remote_ct_file_error_does_not_mark_chunk_absent(tmp_path, monkeypatch):
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    meta = json.dumps(dict(dtype="|u1", shape=[1, 1, 1], chunks=[1, 1, 1])).encode()
+    responses = [BytesIO(meta), FileNotFoundError("transport failure"), BytesIO(b"*")]
+    monkeypatch.setattr(R.urllib.request, "urlopen", Mock(side_effect=responses))
+    store = R.ChunkStore("https://example.invalid/ct", tmp_path)
+    key = (0, 0, 0)
+    with pytest.raises(FileNotFoundError, match="transport failure"):
+        store.ensure([key])
+    assert not store.absent and not store.absent_file.exists()
+    assert store.ensure([key]) == 1
+    assert store.chunk(key).item() == 42
+
+
 @pytest.mark.parametrize("status", [403, 404])
 def test_remote_ct_cache_distinguishes_forbidden_and_missing_chunks(tmp_path, monkeypatch, status):
     from urllib.error import HTTPError

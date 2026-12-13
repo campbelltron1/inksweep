@@ -497,7 +497,8 @@ class ChunkStore:
                 if 400 <= exc.code < 500 and exc.code not in (408, 429):
                     raise
             except FileNotFoundError:
-                if not self._is_url() and not self._is_sparse_chunk(k):
+                # Only HTTP 404 establishes absence for a remote chunk.
+                if self._is_url() or not self._is_sparse_chunk(k):
                     raise
                 with self.lock:
                     self.absent.add(k)
