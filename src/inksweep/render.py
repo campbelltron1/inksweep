@@ -127,13 +127,18 @@ def render_shape(p: np.ndarray, grid_scale: _GridScale, render_scale: float = 1.
     max_index = int(np.iinfo(np.intp).max)
 
     def dimension(size: int, scale: float) -> int:
-        scaled = size / scale * render_scale
-        if not math.isfinite(scaled):
-            # Dividing by a tiny grid scale can overflow even when the final size fits.
-            scaled = size * (render_scale / scale)
+        # VC3D stores the scales as floats, then computes the extent in double.
+        with np.errstate(over="ignore", under="ignore"):
+            grid, zoom = float(np.float32(scale)), float(np.float32(render_scale))
+        if not (0 < grid < math.inf and 0 < zoom < math.inf):
+            # Preserve ratios that fit even when the individual scales need float64.
+            grid, zoom = scale, render_scale
+        scaled = size * (zoom / grid)
         if not math.isfinite(scaled) or scaled > max_index:
             raise ValueError("raster dimension exceeds the NumPy index range")
-        return math.floor(scaled)
+        # Nearest pixel, with half ties rounded up. Truncation can lose a whole
+        # row or column even at a nominal 20 pixels per node (float32 0.05).
+        return math.floor(scaled + 0.5)
 
     sx, sy = _scale_xy(grid_scale)
     height, width = dimension(p.shape[0], sy), dimension(p.shape[1], sx)

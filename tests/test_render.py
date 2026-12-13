@@ -951,8 +951,8 @@ def test_render_layers_rejects_nonfinite_layer_offsets_before_io(tmp_path):
 
 @pytest.mark.parametrize("rows, cols, scale, shape", [
     (5, 5, "0.01", "0 × 0"),
-    (3, 5, "0.0625", "0 × 1"),
-    (5, 3, "0.0625", "1 × 0"),
+    (3, 5, "0.03125", "0 × 1"),
+    (5, 3, "0.03125", "1 × 0"),
 ])
 def test_render_rejects_empty_raster(tmp_path, rows, cols, scale, shape):
     from inksweep.cli import main
@@ -1020,6 +1020,29 @@ def test_render_axis_scales(tmp_path, capsys, sx, sy):
     inner = (np.rint(row) > 0) & (np.rint(row) < 9) & (np.rint(col) > 0) & (np.rint(col) < 13)
     expected = np.where(inner, np.floor(40 + 4 * row + 0.5), 0)
     np.testing.assert_array_equal(iox.open_surface(output).read()[0], expected)
+
+
+@pytest.mark.parametrize("shape, scale, expected", [
+    ((12, 16), [0.05000000074505806] * 2, [240, 320]),  # float32 grid scale in Paris 4
+    ((11, 17), [0.3, 0.375], [29, 57]),
+    ((5, 7), [2, 2], [3, 4]),  # positive half ties round up
+    ((7, 8), [0.6, 0.45], [16, 13]),
+    ((5, 7), [0.4, 0.4], [12, 17]),  # float32 0.4 puts both extents just below a tie
+])
+def test_rounds_render_size(tmp_path, capsys, shape, scale, expected):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=shape[0], cols=shape[1], step=1)
+    (mesh / "meta.json").write_text(json.dumps({"scale": scale}))
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    args = ["render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+            "--out", str(out), "--voxel-um", "8", "--normal-sign", "keep", "--layers", "1",
+            "--procs", "1", "--fetch-workers", "1"]
+    assert main([*args, "--plan-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["render_hw"] == expected
+    assert main(args) == 0
+    assert iox.open_surface(out).read().shape == (1, *expected)
 
 
 def test_render_axis_scale_range():
