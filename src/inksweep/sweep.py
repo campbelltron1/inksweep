@@ -573,30 +573,33 @@ class Sweep:
             # All origins go to the GPU once; tiles are gathered and preprocessed in groups of whole batches (the
             # preprocessing is per tile, so grouping changes no value) and the forward passes then run batch by batch
             # in the reference's composition, with no host synchronisation inside a group.
-            sizes = [len(b) for b in batches]
-            bounds = np.cumsum([0] + sizes)
-            n = int(bounds[-1])
+            sizes = list(map(len, batches))
+            n = sum(sizes)
             origins = torch.from_numpy(np.concatenate(batches)).to(self.device)
             group_tiles = max(batch_size, int(self.cfg.group_bytes // max(1, spec.window_layers * p * p * 4)))
             bi = 0
-            while bi < len(batches):
+            if not exact:
+                del batches  # Only exact blending needs the original host coordinates.
+            start = 0
+            while bi < len(sizes):
                 bj, count = bi, 0
-                while bj < len(batches) and (count == 0 or count + sizes[bj] <= group_tiles):
+                while bj < len(sizes) and (count == 0 or count + sizes[bj] <= group_tiles):
                     count += sizes[bj]
                     bj += 1
-                g0, g1 = int(bounds[bi]), int(bounds[bj])
                 with stage("read"):
-                    og = origins[g0:g1]
+                    og = origins[start:start + count]
+                    start += count
                     rows_g = (og[:, 0:1] + ar)[:, :, None]                   # [G, p, 1]
                     cols_g = (og[:, 1:2] + ar)[:, None, :]                   # [G, 1, p]
                     tiles_g = canvas[:, rows_g, cols_g].permute(1, 0, 2, 3)  # [G, W, p, p] uint8
+                a1 = 0  # Batch offsets within this group.
                 with stage("normalise"):
                     x_g = (spec.preprocess(tiles_g) if spec.batched
                            else torch.stack([spec.preprocess(t) for t in tiles_g]))
                     support_g = tiles_g.any(1) if spec.zero_empty_columns else None
                 for b in range(bi, bj):
-                    a0, a1 = int(bounds[b]) - g0, int(bounds[b + 1]) - g0
-                    k = a1 - a0
+                    k = sizes[b]
+                    a0, a1 = a1, a1 + k
                     with stage("forward"):
                         x = x_g[a0:a1]
                         if self.cfg.compile and k < batch_size:              # fixed shapes for the compiled graph
@@ -625,7 +628,7 @@ class Sweep:
         plain = self.model_shape(spec)
         scale = xy_scale(self.voxel_um, spec.voxel_size_um) if spec.needs_resampling(self.voxel_um) else 1.0
         dr, dc = crop_offsets((hc, wc), plain, pad, scale) if pad != (0, 0) else (0, 0)
-        if not batches:
+        if n == 0:
             return m.expand(plain).contiguous(), 0
         return m[dr:dr + plain[0], dc:dc + plain[1]], n
 

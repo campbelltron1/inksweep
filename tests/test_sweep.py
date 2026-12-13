@@ -315,6 +315,30 @@ def test_unfiltered_batches_slice_the_grid(tmp_path, monkeypatch, mode, schedule
     assert all(np.shares_memory(b, grid) for b in batches)
 
 
+def test_fast_phase_releases_batch_arrays_before_forward(tmp_path, monkeypatch):
+    import weakref
+
+    cfg = SweepConfig(depths=[0], mode="fast", group_bytes=1)
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    refs = []
+    sizes = []
+
+    def schedule(*args):
+        grid = np.array([[0, 0], [0, 3], [2, 0], [1, 1], [3, 2]], dtype=np.int64)
+        batches = [grid[2:4], grid[:1], grid[4:]]
+        refs.extend(weakref.ref(b) for b in [grid, *batches])
+        return batches
+
+    def forward(x):
+        assert all(ref() is None for ref in refs)
+        sizes.append(len(x))
+        return x[:, :, 0]
+
+    monkeypatch.setattr(sweep, "tile_batches", schedule)
+    _, count = sweep.phase_map(fake_spec(), None, 0, "reverse", (0, 0), 0, forward, 2)
+    assert count == 4 and sizes == [2, 1, 1]
+
+
 def test_phase_releases_selection_mask_before_forward(tmp_path, monkeypatch):
     import weakref
 
