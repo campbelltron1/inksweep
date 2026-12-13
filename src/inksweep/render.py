@@ -170,22 +170,26 @@ def _block_outward_fraction(blocks: Iterable[tuple[np.ndarray, np.ndarray]],
 def _radial_votes(points: np.ndarray, normals: np.ndarray,
                   umb: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[int, int]:
     zu, xu, yu = umb
-    rows = max(1, 32768 // max(1, points.shape[1]))
+    # Limit both dimensions since a single row can exceed the sample budget.
+    limit = 32768
+    rows = max(1, limit // max(1, points.shape[1]))
     outward = count = 0
-    for start in range(0, len(points), rows):
-        q = points[start:start + rows].reshape(-1, 3)
-        m = normals[start:start + rows].reshape(-1, 3)
-        ok = np.isfinite(q).all(1) & np.isfinite(m).all(1)
-        q, m = q[ok], m[ok]
-        dx = q[:, 0] - np.interp(q[:, 2], zu, xu)
-        dy = q[:, 1] - np.interp(q[:, 2], zu, yu)
-        length = np.sqrt(dx * dx + dy * dy) + 1e-9
-        dx /= length
-        dy /= length
-        radial_dot = m[:, 0] * dx + m[:, 1] * dy
-        finite = np.isfinite(radial_dot)
-        outward += int(np.count_nonzero(finite & (radial_dot > 0)))
-        count += int(np.count_nonzero(finite & (radial_dot != 0)))
+    for top in range(0, len(points), rows):
+        for left in range(0, points.shape[1], limit):
+            block = np.s_[top:top + rows, left:left + limit]
+            q = points[block].reshape(-1, 3)
+            m = normals[block].reshape(-1, 3)
+            ok = np.isfinite(q).all(1) & np.isfinite(m).all(1)
+            q, m = q[ok], m[ok]
+            dx = q[:, 0] - np.interp(q[:, 2], zu, xu)
+            dy = q[:, 1] - np.interp(q[:, 2], zu, yu)
+            length = np.sqrt(dx * dx + dy * dy) + 1e-9
+            dx /= length
+            dy /= length
+            radial_dot = m[:, 0] * dx + m[:, 1] * dy
+            finite = np.isfinite(radial_dot)
+            outward += int(np.count_nonzero(finite & (radial_dot > 0)))
+            count += int(np.count_nonzero(finite & (radial_dot != 0)))
     return outward, count
 
 

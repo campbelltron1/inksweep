@@ -1421,14 +1421,16 @@ def test_render_fractional_offsets_in_zyx_order(tmp_path, dtype):
 
 
 @pytest.mark.parametrize("every", [1, 4])
-def test_outward_fraction_counts_across_strips(monkeypatch, every):
-    # Only three votes in the last row. A mean of strip fractions would be wrong.
-    points = np.broadcast_to([1., 0., 0.], (65 * every, 512 * every, 3))
+@pytest.mark.parametrize("shape", [(65, 512), (1, 33280)])
+def test_outward_fraction_counts_across_strips(monkeypatch, every, shape):
+    # Three votes past the first 32768 samples. A mean of strip fractions would be wrong.
+    points = np.broadcast_to([1., 0., 0.], (shape[0] * every, shape[1] * every, 3))
     normals = np.zeros_like(points, dtype=np.float32)
-    normals[:-every, :, 0] = 1
-    normals[-every, :3 * every, 0] = -1
-    normals[-every, 3 * every, 1] = 1  # tangent
-    normals[-every, 4 * every, 0] = np.nan
+    sampled = normals[::every, ::every]
+    sampled[..., 0].flat[:32768] = 1
+    sampled[..., 0].flat[32768:32771] = -1
+    sampled[..., 1].flat[32771] = 1  # tangent
+    sampled[..., 0].flat[32772] = np.nan
     axis = (np.zeros(1),) * 3
     interp = np.interp
 
