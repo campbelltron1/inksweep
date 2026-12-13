@@ -1824,6 +1824,25 @@ def test_select_checks_mask_values_before_surface_read(tmp_path, monkeypatch, va
         S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=mask)
 
 
+def test_resume_accepts_equivalent_boolean_mask_bytes(tmp_path):
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], orientations=("reverse",),
+                        phases=((0, 0), (8, 12)), phase_merge="select")
+    labels = np.zeros((source.height, source.width), dtype=np.uint8)
+    labels[::2, ::3] = 255
+    spec = fake_spec()
+    first = S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=labels != 0)
+    first.run_reader(spec, None)
+
+    # A bool view of a byte mask need not store True as 1.
+    labels.setflags(write=False)
+    retry = S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=labels.view(bool))
+    resumed = []
+    retry.run_reader(spec, None, on_resume=resumed.append)
+    assert len(resumed) == 1
+    assert labels[0, 0] == 255
+
+
 def test_select_snapshots_numeric_mask_in_render_order(tmp_path):
     source = surface()
     cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")

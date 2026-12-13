@@ -385,7 +385,9 @@ class Sweep:
                     raise ValueError("phase mask contains non-finite values")
                 np.not_equal(phase_mask, 0, out=self.phase_mask)
             else:
-                self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
+                # A bool copy can preserve noncanonical true bytes (e.g. 255).
+                # Hash the selection, independent of its underlying byte values.
+                self.phase_mask = np.not_equal(np.asarray(phase_mask), 0, order="C")
             self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         self.cfg = cfg
         # Keep the ordered checkpoint identities stable across writes and resumes.
