@@ -410,7 +410,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
 
 def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str = "*.png",
                    *, report_path: Optional[Path] = None) -> dict:
-    """Compare 8- or 16-bit images at matching relative paths under the two directories."""
+    """Compare 8- or 16-bit integer images at matching relative paths under the two directories."""
     ours, reference = Path(ours_dir), Path(reference_dir)
     if ".." in Path(pattern).parts:
         raise ValueError("image pattern must not contain '..'")
@@ -452,6 +452,11 @@ def _compare_image(mine: Path, ref: Path) -> dict:
         s = _pixel_sums(a, b, require_u8=False)
         return dict(frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
                     pearson_r=_pixel_pearson(s))
+    # Casting floats to int32 can hide sub-unit differences. Wider integers
+    # can overflow the signed subtraction even when both samples fit.
+    for side, image in (("ours", a), ("reference", b)):
+        if image.dtype.kind not in "iu" or image.dtype.itemsize > 2:
+            return dict(note=f"expected 8- or 16-bit integer samples in {side}, got {image.dtype}")
     diff = np.abs(a.astype(np.int32) - b.astype(np.int32))
     return dict(frac_equal=float((diff == 0).mean()), max_abs_diff=int(diff.max()),
                 pearson_r=pearson(a, b))

@@ -1353,3 +1353,40 @@ def test_compare_reference_changes(tmp_path, monkeypatch, change):
         with pytest.raises(RuntimeError, match="changed during comparison") as error:
             compare.compare(*args, n_layers=layers)
         assert (second if change == "appear" else first).name in str(error.value)
+
+
+@pytest.mark.parametrize("side", ["ours", "reference"])
+@pytest.mark.parametrize("dtype,value", [(np.float32, 0.25), (np.float32, np.nan), (np.int32, -(2**31))])
+def test_grey_diagnostics_skip_unsupported_samples(tmp_path, monkeypatch, side, dtype, value):
+    import cv2
+
+    ours, ref = tmp_path / "ours", tmp_path / "reference"
+    for folder in (ours, ref):
+        folder.mkdir()
+        for name in ("a.tif", "b.tif"):
+            (folder / name).touch()
+
+    def read(path, flags):
+        if path == str(tmp_path / side / "a.tif"):
+            return np.full((3, 4), value, dtype)
+        return np.zeros((3, 4), dtype=np.uint16)
+
+    monkeypatch.setattr(cv2, "imread", read)
+    bad, good = compare.compare_images(ours, ref, "*.tif")["images"]
+    assert bad["image"] == "a.tif" and np.dtype(dtype).name in bad["note"]
+    assert not {"frac_equal", "max_abs_diff", "pearson_r"}.intersection(bad)
+    assert good["image"] == "b.tif" and good["frac_equal"] == 1
+
+
+def test_signed_grey_diagnostics_keep_full_difference(tmp_path, monkeypatch):
+    import cv2
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for folder in (a, b):
+        folder.mkdir()
+        (folder / "grey.tif").touch()
+    images = {str(a / "grey.tif"): np.array([[-32768, 0]], dtype=np.int16),
+              str(b / "grey.tif"): np.array([[65535, 0]], dtype=np.uint16)}
+    monkeypatch.setattr(cv2, "imread", lambda path, flags: images[path])
+    row, = compare.compare_images(a, b, "*.tif")["images"]
+    assert row["frac_equal"] == 0.5 and row["max_abs_diff"] == 98303
