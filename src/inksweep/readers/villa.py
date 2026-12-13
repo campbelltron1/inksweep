@@ -195,7 +195,8 @@ def _forward(module: nn.Module, batch: torch.Tensor, *, tta: bool) -> torch.Tens
 
 def _to_probability(logits: torch.Tensor, hw: tuple[int, int]) -> torch.Tensor:
     """villa ``logits_to_probabilities``: float sigmoid, bilinear resize to the patch size if needed."""
-    p = logits.float().sigmoid_()
+    # Float32 logits may alias the input or a model buffer. Only mutate a fresh cast.
+    p = logits.sigmoid() if logits.dtype == torch.float32 else logits.float().sigmoid_()
     if tuple(p.shape[-2:]) != tuple(hw):
         p = F.interpolate(p, size=hw, mode="bilinear", align_corners=False)
     return p
