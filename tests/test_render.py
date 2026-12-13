@@ -864,6 +864,31 @@ def test_render_rejects_overlapping_mesh_paths(tmp_path, overlap):
     assert not cache.exists()
 
 
+def test_render_hashes_optional_mesh_mask_on_rerun(tmp_path):
+    import tifffile
+
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = make_volume(tmp_path, shape=(32, 64, 64))
+    out = tmp_path / "out"
+    mask = mesh / "mask.tif"
+    for value in (255, 0, None):
+        if value is None:
+            mask.unlink()
+        else:
+            tifffile.imwrite(mask, np.full((4, 4), value, dtype=np.uint8))
+        assert main([
+            "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+            "--out", str(out), "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+        ]) == 0
+        expected = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in mesh.iterdir()}
+        manifest = json.loads((out / "surface.json").read_text())
+        attrs = json.loads((out / "layers.zarr" / ".zattrs").read_text())
+        assert manifest["mesh_sha256"] == attrs["inksweep_render"]["mesh_sha256"] == expected
+        assert (out / "mesh.tifxyz" / "mask.tif").exists() == mask.exists()
+
+
 @pytest.mark.parametrize("failure", ["copy", "manifest", "publish", "rollback"])
 def test_render_rerun_preserves_previous_outputs(tmp_path, monkeypatch, failure):
     from pathlib import Path

@@ -915,7 +915,7 @@ def _write_render_outputs(out: Path, mesh: Path, layers: np.ndarray, surface: di
         shutil.copytree(mesh, mesh_copy)
         surface["mesh_sha256"] = {
             name: iox.sha256_file(mesh_copy / name)
-            for name in ("x.tif", "y.tif", "z.tif", "meta.json") if (mesh_copy / name).exists()
+            for name in ("x.tif", "y.tif", "z.tif", "meta.json", "mask.tif") if (mesh_copy / name).exists()
         }
         iox.write_zarr_layers(new / "layers.zarr", layers, attrs=dict(inksweep_render=surface))
         surface["layers_tree_sha256"] = tree_sha256(new / "layers.zarr")
