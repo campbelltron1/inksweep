@@ -74,10 +74,19 @@ _TABLE = torch.from_numpy(np.minimum(np.arange(256), 200).astype(np.float32) / n
 
 
 def _preprocess(stack: torch.Tensor) -> torch.Tensor:
-    """uint8 ``[B, 62, p, p]`` -> float32 ``[B, 1, 62, p, p]`` = ``clip(x, 0, 200) / 200`` (true division, as the
-    reference's numpy; a table lookup, because CUDA divides by a Python scalar via its reciprocal)."""
+    """uint8 ``[B, 62, p, p]`` -> float32 ``[B, 1, 62, p, p]`` = ``clip(x, 0, 200) / 200``.
+    Match NumPy's true division. CUDA uses a lookup because it divides by a Python scalar via its reciprocal."""
     if stack.ndim == 3:
         stack = stack[None]
+    if stack.device.type == "cpu" and stack.dtype == torch.uint8:
+        # Avoid an int64 index per voxel. Match the lookup's packed single tiles
+        # and gathered batch strides, leaving ambiguous singleton layouts to it.
+        if min(stack.shape[1:]) > 1 and (len(stack) > 1 or stack.is_contiguous()):
+            layout = torch.contiguous_format if stack.is_contiguous() else torch.preserve_format
+            image = stack.resolve_neg().float(memory_format=layout).clamp_max_(CLIP_MAX)
+            values = image.numpy()
+            np.divide(values, np.float32(CLIP_MAX), out=values)
+            return image[:, None]
     return _TABLE.to(stack.device)[stack.long()][:, None]
 
 
