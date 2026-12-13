@@ -131,9 +131,12 @@ def _sample_grid(p: np.ndarray, n: np.ndarray, gr: np.ndarray, gc: np.ndarray) -
     ok = (r0 >= 0) & (c0 >= 0) & (r0 + 1 < h) & (c0 + 1 < w)
     r0c = np.clip(r0, 0, h - 2)
     c0c = np.clip(c0, 0, w - 2)
-    p00, p01 = p[r0c, c0c], p[r0c, c0c + 1]
-    p10, p11 = p[r0c + 1, c0c], p[r0c + 1, c0c + 1]
-    pts = (p00 * (1 - fr) * (1 - fc) + p01 * (1 - fr) * fc + p10 * fr * (1 - fc) + p11 * fr * fc).astype(np.float32)
+    # Accumulate one corner at a time in the original order, rounding only at the end.
+    pts = p[r0c, c0c] * (1 - fr) * (1 - fc)
+    pts += p[r0c, c0c + 1] * (1 - fr) * fc
+    pts += p[r0c + 1, c0c] * fr * (1 - fc)
+    pts += p[r0c + 1, c0c + 1] * fr * fc
+    pts = pts.astype(np.float32)
     rn = np.clip(np.rint(GR).astype(np.int64), 0, h - 1)
     cn = np.clip(np.rint(GC).astype(np.int64), 0, w - 1)
     nrm = n[rn, cn].astype(np.float32)

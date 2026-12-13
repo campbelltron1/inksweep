@@ -73,3 +73,27 @@ def test_sample_large_grid_in_strips(monkeypatch, height, width):
     for result, pieces in zip(actual, zip(*parts)):
         assert np.isfinite(result).any()
         np.testing.assert_array_equal(result, np.concatenate(pieces, axis=1))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_sample_grid_matches_pixelwise_interpolation(dtype):
+    p = np.random.default_rng(31).normal(size=(7, 9, 3)).astype(dtype)[:, ::-1]
+    p[2, 4] = np.nan
+    n = render.vertex_normals(p)
+    p.flags.writeable = n.flags.writeable = False
+    rows = np.array([4.9, 2, 1.25, -0.1, 0, 6, 2], dtype=dtype)
+    cols = np.array([3, 4.2, 8, 0, 7.75, 1.1, 3], dtype=dtype)[::-1]
+
+    expected = np.full((rows.size, cols.size, 3), np.nan, np.float32)
+    for i, row in enumerate(rows):
+        for j, col in enumerate(cols):
+            if 0 <= row < 6 and 0 <= col < 8:
+                r, c = int(row), int(col)
+                u, v = float(row) - r, float(col) - c
+                a, b = p[r:r + 2, c:c + 2].astype(np.float64)
+                expected[i, j] = (a[0] * (1 - u) * (1 - v) + a[1] * (1 - u) * v
+                                  + b[0] * u * (1 - v) + b[1] * u * v)
+
+    actual, _ = render._sample_grid(p, n, rows, cols)
+    assert actual.dtype == np.float32
+    np.testing.assert_array_equal(actual, expected)
