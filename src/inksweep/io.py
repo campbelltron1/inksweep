@@ -350,22 +350,27 @@ def matches_receipt(out: Path, tiff: Path, rec: dict, *, verify_hash: bool) -> b
     return True
 
 
-def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: Path, *, raw: bool = False) -> None:
-    """Check a sweep input before using it in derived maps or references."""
+def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: Path, *,
+                          raw: bool = False) -> Optional[str]:
+    """Check a published map and return its surface fingerprint, if recorded."""
     path = receipt_path(out, reader, side, depth)
     rec = read_receipt(path, reader, side, depth)
     if rec is None:
-        return
+        return None
     if rec.get("write_pending") or rec.get("pending"):
         raise RuntimeError(f"{path}: map write is pending. Resume the original sweep before using this map")
     files = rec.get("files")
     key = "raw" if raw else "map"
     if "files" in rec and (not isinstance(files, dict) or files.get(key) != str(tiff.relative_to(out))):
         raise RuntimeError(f"{path}: no recorded {key} at {tiff}. Resume the original sweep")
+    digest = rec.get("surface_digest")
+    if "surface_digest" in rec and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise RuntimeError(f"{path}: invalid surface_digest. Restore the receipt or use a new output folder")
     hashed = "output_sha256" in rec
     if not matches_receipt(out, tiff, rec, verify_hash=hashed):
         hint = " with --verify-output-hashes" if hashed else ""
         raise RuntimeError(f"{path}: missing or damaged output {tiff}. Resume the original sweep{hint}")
+    return digest
 
 
 def write_json(path: str | os.PathLike, obj: Any) -> Path:

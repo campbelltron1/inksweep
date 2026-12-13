@@ -62,3 +62,69 @@ def test_invalid_receipt_is_not_an_import(tmp_path, payload):
     marker.write_text(payload)
     with pytest.raises(RuntimeError, match="invalid completion receipt"):
         io.read_receipt(marker, "test", "reading", 0)
+
+
+def _record_map(out, reader, side, depth, digest):
+    path = map_file(out, reader, side, depth)
+    io.write_tif(path, np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16))
+    name = str(path.relative_to(out))
+    return io.write_json(io.receipt_path(out, reader, side, depth),
+                         dict(surface_digest=digest, files={"map": name}, output_sha256={name: io.sha256_file(path)}))
+
+
+@pytest.mark.parametrize("case", ["stat_only", "other_reader", "blind", "mean_offset", "mean_blind"])
+def test_mixed_surfaces_preserve_outputs(tmp_path, case):
+    surface = io.SurfaceVolume(tmp_path, "sample", np.full((5, 16, 16), 90, np.uint8), "mem", 2.4)
+    readers = ["first", "second"] if case == "other_reader" else ["first"]
+    for reader in readers:
+        for side in ("reading", "blind"):
+            for depth in (0, 1):
+                _record_map(tmp_path, reader, side, depth, "a" * 64)
+
+    def run():
+        if case.startswith("mean"):
+            depth_mean(tmp_path, "first", [0, 1], [0])
+        else:
+            compute(tmp_path, surface, EnsembleConfig(readers, [0, 1], [0], display_depth=0))
+
+    run()
+    if case == "other_reader":
+        # Each reader is internally consistent.
+        for side in ("reading", "blind"):
+            for depth in (0, 1):
+                _record_map(tmp_path, "second", side, depth, "b" * 64)
+    else:
+        side = "blind" if case.endswith("blind") else "reading"
+        _record_map(tmp_path, "first", side, 0 if case == "blind" else 1, "b" * 64)
+
+    def snapshot():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    with pytest.raises(RuntimeError, match="different surface"):
+        run()
+    assert snapshot() == before
+
+
+def test_only_selected_fingerprints_count(tmp_path):
+    surface = io.SurfaceVolume(tmp_path, "sample", np.full((5, 16, 16), 90, np.uint8), "mem", 2.4)
+    _record_map(tmp_path, "test", "reading", 0, "a" * 64)
+    legacy = _record_map(tmp_path, "test", "reading", 1, "a" * 64)
+    io.write_json(legacy, {"depth": 1})
+    _record_map(tmp_path, "test", "blind", 0, "a" * 64).unlink()  # imported
+    _record_map(tmp_path, "test", "blind", 1, "b" * 64)  # only reading contributes to statistics
+    cfg = EnsembleConfig(["test"], [0, 1], [0], display_depth=0)
+    compute(tmp_path, surface, cfg)
+    depth_mean(tmp_path, "test", [0], [0])
+    # An unknown fingerprint between two known ones must not reset the comparison.
+    _record_map(tmp_path, "test", "blind", 0, "b" * 64)
+    with pytest.raises(RuntimeError, match="different surface"):
+        compute(tmp_path, surface, cfg)
+
+
+@pytest.mark.parametrize("digest", [None, [], "a" * 63, "g" * 64])
+def test_invalid_surface_fingerprint_is_not_an_import(tmp_path, digest):
+    marker = _record_map(tmp_path, "test", "reading", 0, digest)
+    with pytest.raises(RuntimeError, match="surface_digest") as error:
+        depth_mean(tmp_path, "test", [0], [0])
+    assert str(marker) in str(error.value)

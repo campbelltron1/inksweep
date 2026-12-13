@@ -97,6 +97,23 @@ def map_file(out: Path, model: str, side: str, d: int) -> Path:
     return (base if side == "reading" else base / "blind") / f"{depth_tag(d)}.tif"
 
 
+def _check_maps(out: Path, models: Sequence[str], reading: Sequence[int], blind: Sequence[int]) -> None:
+    """Check all selected maps before writing anything, including depths used only for statistics."""
+    first = None
+    for model in models:
+        for side, depths in (("reading", reading), ("blind", blind)):
+            for d in depths:
+                path = map_file(out, model, side, d)
+                digest = iox.require_published_map(out, model, side, d, path)
+                if digest is None:  # imported map or legacy receipt
+                    continue
+                if first is None:
+                    first = digest, path
+                elif digest != first[0]:
+                    raise RuntimeError(f"{path} and {first[1]} come from different surfaces. "
+                                       "Use a separate output folder for each surface")
+
+
 def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[np.ndarray, list, dict]:
     mid = surface.n_layers // 2
     lo_l, hi_l = max(0, mid - 15), min(surface.n_layers - 1, mid + 15)
@@ -120,10 +137,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     out = Path(out_dir)
     flip = parse_flip(cfg.orientation)
     outputs = set(cfg.write_depths) | {cfg.display_depth}
-    for model in cfg.models:
-        for side, depths in (("reading", outputs.union(cfg.stat_depths)), ("blind", outputs)):
-            for d in sorted(depths):
-                iox.require_published_map(out, model, side, d, map_file(out, model, side, d))
+    _check_maps(out, cfg.models, sorted(outputs.union(cfg.stat_depths)), sorted(outputs))
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
     sub = np.zeros_like(valid)
@@ -282,9 +296,7 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
     the z-window average of ``zavg_infer.sh``); written as ``ink/<new_name>/dNN.tif`` (and ``blind/``)."""
     out = Path(out_dir)
     inputs = sorted({d + offset for d in depths for offset in offsets})
-    for side in ("reading", "blind"):
-        for d in inputs:
-            iox.require_published_map(out, model, side, d, map_file(out, model, side, d))
+    _check_maps(out, [model], inputs, inputs)
     name = new_name or f"{model}_dmean{'_'.join(str(o) for o in offsets)}"
     for side in ("reading", "blind"):
         for d in depths:
