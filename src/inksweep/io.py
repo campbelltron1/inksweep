@@ -231,7 +231,11 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
         node_px = min(node_px, max(hh, ww, 1))
         rows = np.arange(0, hh, node_px)
         cols = np.arange(0, ww, node_px)
-        nodes = np.isin(source[:rows.size, :cols.size], values)
+        visible = source[:rows.size, :cols.size]
+        # NaN and infinity never match a source ID and would silently select the first phase.
+        if visible.dtype.kind in "fc" and not np.isfinite(visible).all():
+            raise ValueError(f"{path}: phase mask contains non-finite source values")
+        nodes = np.isin(visible, values)
         mask = nodes.repeat(np.minimum(node_px, ww - cols), axis=1)
         mask = mask.repeat(np.minimum(node_px, hh - rows), axis=0)
         if mask.shape == (h, w):

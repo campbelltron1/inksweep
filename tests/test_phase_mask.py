@@ -34,6 +34,21 @@ def test_crop_selects_only_intersecting_nodes(tmp_path, monkeypatch):
     assert load_phase_mask(f"npz:{path}", (4, 21)).all()
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf, complex(1, np.nan)])
+def test_nonfinite_node_cannot_silently_select_first_phase(tmp_path, bad):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=np.array([[1, 0], [4, bad]]))
+    with pytest.raises(ValueError, match=r"nodes\.npz.*non-finite"):
+        load_phase_mask(f"npz:{path}::3", (4, 4))
+
+
+def test_ignore_nonfinite_nodes_outside_render(tmp_path):
+    path = tmp_path / "nodes.npz"
+    np.savez(path, source=np.array([[1., 0., np.nan], [np.inf, 4., 1.]]))
+    mask = load_phase_mask(f"npz:{path}::2", (1, 3))
+    np.testing.assert_array_equal(mask, [[True, True, False]])
+
+
 @pytest.mark.parametrize("pitch", [0, -1])
 def test_node_pitch_must_be_positive(tmp_path, pitch):
     path = tmp_path / "nodes.npz"
