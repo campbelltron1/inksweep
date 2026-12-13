@@ -41,6 +41,31 @@ def test_numbered_color_tiff_reads_first_sample(tmp_path, planarconfig, axes):
     np.testing.assert_array_equal(surface.read(rows=(1, 4), cols=(2, 6))[0], first[1:4, 2:6])
 
 
+@pytest.mark.parametrize("planarconfig", ["contig", "separate"])
+def test_numbered_cache_keeps_only_the_first_sample(tmp_path, planarconfig):
+    plane = np.arange(35, dtype=np.uint8).reshape(5, 7)
+    for i in range(2):
+        rgb = np.stack((plane + i, plane + 50, plane + 100), axis=-1 if planarconfig == "contig" else 0)
+        tifffile.imwrite(tmp_path / f"{i}.tif", rgb, photometric="rgb", planarconfig=planarconfig)
+    stack = open_surface(tmp_path).layers
+    for i in range(2):
+        np.testing.assert_array_equal(stack[i], plane + i)
+        # A contiguous planar view can still keep the other two samples alive.
+        assert stack[i].flags.owndata
+
+
+def test_numbered_cache_reuses_negative_indices(tmp_path):
+    for i in range(2):
+        tifffile.imwrite(tmp_path / f"{i}.tif", np.full((5, 7), i, np.uint8))
+    stack = open_surface(tmp_path).layers
+    assert stack[-1] is stack[1]
+    assert stack[0] is stack[-2]
+    np.testing.assert_array_equal(stack[[-1, 0]], stack[::-1])
+    for bad in (-3, 2):
+        with pytest.raises(IndexError):
+            stack[bad]
+
+
 @pytest.mark.parametrize("index", [0, 1])
 def test_numbered_tiff_requires_one_image_per_file(tmp_path, index):
     gray = np.arange(35, dtype=np.uint8).reshape(5, 7)

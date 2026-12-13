@@ -131,10 +131,11 @@ def _read_tiff_layer(path: Path) -> np.ndarray:
             raise ValueError(f"{path}: expected a single 2D layer, got TIFF shape {tif.series[0].shape}")
         if page.axes == "YX":
             return page.asarray()
-        if page.axes == "YXS":
-            return page.asarray()[..., 0]
-        if page.axes == "SYX":
-            return page.asarray()[0]
+        if page.axes in ("YXS", "SYX"):
+            pixels = page.asarray()
+            first = pixels[..., 0] if page.axes == "YXS" else pixels[0]
+            # A view retains every sample. uint16 is already copied by to_uint8.
+            return first.copy() if first.dtype == np.uint8 else first
         raise ValueError(f"{path}: expected a single 2D layer, got TIFF axes {page.axes}")
 
 
@@ -149,6 +150,7 @@ class TiffStack:
         self._cache: dict[int, np.ndarray] = {0: to_uint8(first)}
 
     def _layer(self, i: int) -> np.ndarray:
+        i = range(len(self.files))[i]  # One cache key for both -1 and the last layer.
         if i not in self._cache:
             a = _read_tiff_layer(self.files[i])
             if a.shape != self.shape[1:]:
