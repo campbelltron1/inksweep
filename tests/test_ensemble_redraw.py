@@ -479,3 +479,73 @@ def test_blind_only_output_creates_missing_parent(tmp_path, redraw):
     ens.compute(tmp_path, surface, cfg)
     assert ens.map_file(tmp_path, "ensemble", "blind", 1).is_file()
     assert not ens.map_file(tmp_path, "ensemble", "reading", 1).exists()
+
+
+def test_reader_replaced_between_statistics_and_output(tmp_path, redraw, monkeypatch):
+    source = ens.map_file(tmp_path, "other", "reading", 0)
+    read = iox.read_tif
+    replacement = read(source) * 0.5
+    redraw()
+    before = snapshot(tmp_path)
+    reads = []
+
+    def replace_on_second_read(path):
+        if path == source:
+            reads.append(path)
+            if len(reads) == 2:
+                iox.write_tif(source, replacement)
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(iox, "read_tif", replace_on_second_read)
+        with pytest.raises(ValueError, match="changed") as error:
+            redraw()
+    assert str(source) in str(error.value)
+    assert len(reads) == 2
+    before[source] = source.read_bytes()
+    assert snapshot(tmp_path) == before
+    assert redraw()["models"]["other"]["mean"] == pytest.approx(replacement.mean())
+
+
+@pytest.mark.parametrize("change", ["statistics", "blind", "appears", "removed", "marker", "unselected"])
+def test_reader_change_after_staging(tmp_path, redraw, monkeypatch, change):
+    # Reading d0 is used only for statistics. Blind d0 is never used.
+    surface = iox.SurfaceVolume(path=None, name="test", layers=np.ones((3, 9, 11), np.uint8), kind="mem")
+    cfg = ens.EnsembleConfig(["hecate", "other"], [0], [1], display_depth=1)
+    side = "reading" if change == "statistics" else "blind"
+    depth = 0 if change in ("statistics", "unselected") else 1
+    source = ens.map_file(tmp_path, "other", side, depth)
+    if change == "marker":
+        source = tmp_path / "ink" / "other" / ".done" / f"blind_{ens.depth_tag(depth)}.json"
+    if change == "appears":
+        source.unlink()
+    ens.compute(tmp_path, surface, cfg)
+    mask = tmp_path / "ink" / "valid.tif"
+    mask.write_bytes(b"old mask")
+    before = snapshot(tmp_path)
+    write = iox.write_json
+
+    def change_after_encoding(path, data):
+        result = write(path, data)
+        if change == "removed":
+            source.unlink()
+        elif change == "marker":
+            write(source, {"pending": True})
+        else:
+            tifffile.imwrite(source, np.zeros((9, 11), dtype=np.float32))
+        return result
+
+    monkeypatch.setattr(iox, "write_json", change_after_encoding)
+    if change == "unselected":
+        ens.compute(tmp_path, surface, cfg)
+        assert mask.read_bytes() != b"old mask"
+        return
+    with pytest.raises(ValueError, match="changed") as error:
+        ens.compute(tmp_path, surface, cfg)
+    assert str(source) in str(error.value)
+    if change == "removed":
+        del before[source]
+    else:
+        before[source] = source.read_bytes()
+    assert snapshot(tmp_path) == before
+    assert not list(tmp_path.rglob(".redraw-*"))

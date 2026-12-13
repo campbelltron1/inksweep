@@ -27,12 +27,18 @@ def _backup(target: Path, previous: Path) -> Path | None:
     return backup
 
 
-def _file_id(path: Path) -> tuple[int, int] | None:
+def _input_version(path: Path) -> tuple[int, int, int, int, int] | None:
     try:
         info = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return info.st_dev, info.st_ino
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    # Backing up a hard link can change ctime without changing the linked file.
+    version = _input_version(path)
+    return version[:2] if version is not None else None
 
 
 def _publish(out: Path, roots: dict[str, Path], retained: set[Path], readers: list[Path]) -> None:
@@ -111,7 +117,7 @@ def _publish(out: Path, roots: dict[str, Path], retained: set[Path], readers: li
 
 
 @contextmanager
-def staged_outputs(out: Path, readers: list[Path]) -> Iterator[Callable[[str], Path]]:
+def staged_outputs(out: Path, readers: list[Path], inputs: list[Path]) -> Iterator[Callable[[str], Path]]:
     """Yield a temporary root per output directory, then publish with stats.json last."""
     with ExitStack() as stack:
         roots: dict[str, Path] = {}
@@ -135,5 +141,10 @@ def staged_outputs(out: Path, readers: list[Path]) -> Iterator[Callable[[str], P
                 roots[subdir] = root
             return roots[subdir]
 
+        # Statistics and output can read the same map in separate passes.
+        before = {path: _input_version(path) for path in inputs}
         yield stage
+        for path, version in before.items():
+            if _input_version(path) != version:
+                raise ValueError(f"{path}: reader input changed during redraw. Retry after writes finish")
         _publish(out, roots, retained, readers)

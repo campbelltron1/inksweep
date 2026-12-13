@@ -204,6 +204,8 @@ Keep the reading and blind ensemble directories separate from one another and fr
 including when using symbolic links. Reader TIFFs can link to separate storage. If publishing a redraw
 changes which file a reader link points to or makes a broken link resolve, InkSweep rolls back the redraw.
 InkSweep finishes reading the maps and encoding the new files before replacing any previous results.
+It rechecks file metadata for the selected maps and resume markers before replacement. If an input
+changed, wait for the reader to finish and retry. This check does not lock the files.
 A bad map or encoding error leaves the previous results intact. Files are then replaced individually,
 with `stats.json` last. On a rename error or Ctrl-C, InkSweep tries to restore the previous files.
 If a restore fails, the error identifies the retained backup. Run only one writer per output directory.

@@ -169,6 +169,18 @@ def _reader_directories(out: Path, cfg: EnsembleConfig) -> list[Path]:
     return directories
 
 
+def _redraw_inputs(out: Path, cfg: EnsembleConfig) -> list[Path]:
+    """Include absent maps and resume markers, which can appear while staging."""
+    outputs = set(cfg.write_depths) | {cfg.display_depth}
+    paths = []
+    for model in cfg.models:
+        for side, depths in (("reading", outputs.union(cfg.stat_depths)), ("blind", outputs)):
+            for d in depths:
+                paths.append(map_file(out, model, side, d))
+                paths.append(out / "ink" / model / ".done" / f"{side}_{depth_tag(d)}.json")
+    return paths
+
+
 def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[int]) -> dict:
     """Check the maps needed at each output depth before replacing any ensemble files."""
     ens = stats["ensemble"]
@@ -204,7 +216,7 @@ def _output_maps(out: Path, cfg: EnsembleConfig, stats: dict, depths: Sequence[i
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
     out = Path(out_dir)
-    with staged_outputs(out, _reader_directories(out, cfg)) as stage:
+    with staged_outputs(out, _reader_directories(out, cfg), _redraw_inputs(out, cfg)) as stage:
         return _compute(out, surface, cfg, stage)
 
 
