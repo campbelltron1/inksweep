@@ -699,6 +699,7 @@ class Sweep:
                     x_g = (spec.preprocess(tiles_g) if spec.batched
                            else torch.stack([spec.preprocess(t) for t in tiles_g]))
                     support_g = tiles_g.any(1) if spec.zero_empty_columns else None
+                del tiles_g
                 for b in range(bi, bj):
                     a0, a1 = int(bounds[b]) - g0, int(bounds[b + 1]) - g0
                     k = a1 - a0
@@ -719,6 +720,10 @@ class Sweep:
                             lin = (rows_g[a0:a1] * wb + cols_g[a0:a1]).reshape(-1)   # linear pixel indices
                             num.view(-1).index_add_(0, lin, contrib.reshape(-1))
                             den.view(-1).index_add_(0, lin, wden.expand(k, p, p).reshape(-1))
+                            del lin
+                    del x, prob, contrib
+                # Release the group before allocating the next one or blending the final map.
+                del x_g, support_g
                 bi = bj
         with stage("blend"):
             if spec.stitch == "clamp":

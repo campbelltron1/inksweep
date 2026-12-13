@@ -119,6 +119,27 @@ def test_exact_map_equals_villa_reference(tmp_path, d, orientation):
     assert rec.tiles > 0
 
 
+def test_releases_tile_group_before_preprocessing_next(tmp_path):
+    import weakref
+
+    spec = fake_spec()
+    preprocess = spec.preprocess
+    groups = []
+
+    def track(tiles):
+        assert not groups or groups[-1]() is None
+        inputs = preprocess(tiles)
+        groups.append(weakref.ref(inputs))
+        return inputs
+
+    spec.preprocess = track
+    cfg = SweepConfig(depths=[0], group_bytes=1)  # one batch per group
+    vol = synthetic_volume()
+    raw, _, _ = run_one(tmp_path, vol, spec, cfg, 0, "reverse")
+    assert len(groups) > 1
+    np.testing.assert_array_equal(raw, villa_reference_map(vol, 0, "reverse"))
+
+
 def test_occupancy_is_boolean_across_all_layers(tmp_path):
     vol = np.zeros((11, 16, 16), dtype=np.uint8)
     vol[0] = np.arange(256, dtype=np.uint8).reshape(16, 16)
