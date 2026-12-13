@@ -1557,3 +1557,37 @@ def test_read_box_releases_chunks_before_loading_the_next(tmp_path, monkeypatch)
     monkeypatch.setattr(store, "chunk", tracked_chunk)
     np.testing.assert_array_equal(store.read_box(0, 1, 0, 2, 1, 5), data[:, :, 1:5])
     assert len(refs) == 3
+
+
+def test_fetch_queue_stays_bounded(tmp_path, monkeypatch):
+    submitted = []
+
+    class TrackingPool(ThreadPoolExecutor):
+        def submit(self, fn, key):
+            submitted.append(key)
+            return super().submit(fn, key)
+
+    def fail(key):
+        raise OSError("fetch failed")
+
+    monkeypatch.setattr(R, "ThreadPoolExecutor", TrackingPool)
+    store = R.ChunkStore(str(make_volume(tmp_path, (2, 2, 2))), tmp_path / "cache", workers=2)
+    keys = [(0, 0, x) for x in range(64)]
+    monkeypatch.setattr(store, "_fetch", fail)
+    with pytest.raises(OSError, match="fetch failed"):
+        store.ensure(keys)
+    assert len(submitted) <= 2 * store.workers
+
+    fetched = []
+    monkeypatch.setattr(store, "_fetch", fetched.append)
+    assert store.ensure(keys) == len(keys)
+    assert sorted(fetched) == keys
+
+
+def test_fetch_window_does_not_wrap_numpy_worker_count(tmp_path, monkeypatch):
+    volume = make_volume(tmp_path, (2, 2, 2))
+    store = R.ChunkStore(str(volume), tmp_path / "cache", workers=np.uint8(128))
+    fetched = []
+    monkeypatch.setattr(store, "_fetch", fetched.append)
+    assert store.ensure([(0, 0, 0)]) == 1
+    assert fetched == [(0, 0, 0)]

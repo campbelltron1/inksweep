@@ -398,7 +398,15 @@ class ChunkStore:
         todo = [c for c in keys if not self.path(c).exists() and self.key(c) not in self.absent]
         if todo:
             with ThreadPoolExecutor(self.workers) as pool:
-                list(pool.map(self._fetch, todo))
+                # Keep the pool fed without allocating a future for every missing chunk.
+                remaining = iter(todo)
+                window = min(len(todo), 2 * int(self.workers))
+                pending = {pool.submit(self._fetch, c) for c in islice(remaining, window)}
+                while pending:
+                    completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        future.result()
+                    pending.update(pool.submit(self._fetch, c) for c in islice(remaining, len(completed)))
         return len(todo)
 
     def render_filters(self) -> list[dict]:
