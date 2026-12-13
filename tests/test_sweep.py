@@ -194,6 +194,23 @@ def test_orientation_changes_the_map(tmp_path):
     assert np.array_equal(r, villa_reference_map(vol, 0, "reverse"))
 
 
+def test_two_phase_mean_without_stack(tmp_path, monkeypatch):
+    cfg = SweepConfig(depths=[0], phases=((0, 0), (1, 2)), phase_merge="mean")
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    a = torch.linspace(0, 1, 35).reshape(5, 7)
+    b = torch.linspace(1, 0, 54).reshape(6, 9)[1:, 2:]
+    originals = [a.clone(), b.clone()]
+    expected = torch.stack(originals).mean(0)
+
+    def unexpected_stack(*args, **kwargs):
+        pytest.fail("two phases should only allocate the output map")
+
+    monkeypatch.setattr(torch, "stack", unexpected_stack)
+    result = sweep.merge(fake_spec(), [a, b])
+    assert torch.equal(result, expected)
+    assert torch.equal(a, originals[0]) and torch.equal(b, originals[1])
+
+
 def test_virtual_padding_equals_physical_padding(tmp_path):
     vol = synthetic_volume(2)
     pad = (8, 20)

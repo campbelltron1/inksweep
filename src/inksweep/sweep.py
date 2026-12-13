@@ -765,6 +765,11 @@ class Sweep:
         if len(maps) == 1:
             return maps[0]
         if self.cfg.phase_merge == "mean":
+            # Average two probability maps in one output buffer, without stacking two more full planes.
+            if len(maps) == 2:
+                a, b = maps
+                if a.device.type in ("cpu", "mps") and a.dtype == b.dtype == torch.float32 and a.shape == b.shape:
+                    return (a + b).mul_(0.5)
             return torch.stack(maps).mean(0)
         take_second = torch.from_numpy(mask_to_grid(self.phase_mask, tuple(maps[0].shape))).to(maps[0].device)
         return torch.where(take_second, maps[1], maps[0])
