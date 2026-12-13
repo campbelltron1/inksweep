@@ -104,6 +104,7 @@ def _check_maps(out: Path, models: Sequence[str], reading: Sequence[int], blind:
         for side, depths in (("reading", reading), ("blind", blind)):
             for d in depths:
                 selection.check(model, side, d, map_file(out, model, side, d))
+    selection.check_unchanged()
     return selection
 
 
@@ -186,6 +187,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
         e /= len(ens_models)
         ens["p1"], ens["p99_5"] = (float(x) for x in np.percentile(e.ravel(), [P_LO, P_HI]))
         ens["n_grid"] = int(e.size)
+    selection.check_unchanged()
     stats["ensemble"] = ens
     stats["orientation"] = cfg.orientation
     iox.write_tif(out / "ink" / "valid.tif", valid.astype(np.uint8))

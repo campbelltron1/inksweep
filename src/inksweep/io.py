@@ -432,19 +432,36 @@ class _CheckedSurface(SurfaceVolume):
                                "Use the original surface and --voxel-um")
 
 
+def file_identity(path: Path) -> Optional[tuple[int, int, int, int, int]]:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class MapSelection:
     """Check published maps from one surface, allowing imports without a recorded fingerprint."""
 
     def __init__(self, out: Path) -> None:
+        self._before: dict[Path, Optional[tuple[int, int, int, int, int]]] = {}
         self.out = out
         self._first: Optional[tuple[str, Path]] = None
         self._layers: Optional[tuple[str, Path]] = None
+
+    def check_unchanged(self) -> None:
+        """Recheck all selected inputs, including the ones verified before the last hash."""
+        for path, before in self._before.items():
+            if file_identity(path) != before:
+                raise RuntimeError(f"{path}: changed during verification. Retry after writes finish")
 
     def for_redraw(self, surface: SurfaceVolume) -> SurfaceVolume:
         expected = self._first if isinstance(surface.layers, (np.ndarray, TiffStack)) else self._layers
         return surface if expected is None else _CheckedSurface(surface, *expected)
 
     def check(self, reader: str, side: str, depth: int, path: Path, *, raw: bool = False) -> None:
+        for source in (receipt_path(self.out, reader, side, depth), path):
+            self._before.setdefault(source, file_identity(source))
         rec = require_published_map(self.out, reader, side, depth, path, raw=raw)
         if rec is None:
             return

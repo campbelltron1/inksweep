@@ -139,6 +139,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                    mean_frac_equal=float(np.mean([r.frac_equal for r in compared])) if compared else float("nan"),
                    criteria=dict(r_min=r_min, max_abs_diff=max_diff))
     summary["all_passed"] = bool(compared) and summary["passed"] == len(rows)
+    selection.check_unchanged()
     return dict(summary=summary, maps=[asdict(r) for r in rows])
 
 
@@ -238,6 +239,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
             del q
             staged.append((tmp, target))
 
+        selection.check_unchanged()
         # Each rename is atomic, but the set of renames is not.
         for tmp, target in staged:
             tmp.replace(target)

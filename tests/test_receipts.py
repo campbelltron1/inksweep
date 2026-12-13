@@ -360,3 +360,54 @@ def test_resume_checks_recorded_layer_digest(tmp_path):
     io.write_json(marker, dict(json.loads(marker.read_text()), surface_layers_digest="a" * 64))
     with pytest.raises(RuntimeError, match="different surface"):
         sweep.run_reader(fake_spec(), None)
+
+
+@pytest.mark.parametrize("operation", ["ensemble", "mean", "compare", "export"])
+@pytest.mark.parametrize("change", ["last", "earlier", "pending"])
+def test_selection_rechecks_inputs_after_last_hash(tmp_path, monkeypatch, operation, change):
+    out, refs = tmp_path / "maps", tmp_path / "refs"
+    pixels = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
+    paths = []
+    raw = operation in ("compare", "export")
+    for side in ("reading", "blind"):
+        path = out / f"ink/test/raw/{side}/d+00.tif" if raw else map_file(out, "test", side, 0)
+        paths.append(io.write_tif(path, pixels))
+        name = str(path.relative_to(out))
+        io.write_json(io.receipt_path(out, "test", side, 0), {"output_sha256": {name: io.sha256_file(path)}})
+
+    def run():
+        if operation == "ensemble":
+            surface = io.SurfaceVolume(tmp_path, "sample", np.full((5, 16, 16), 90, np.uint8), "mem", 2.4)
+            compute(out, surface, EnsembleConfig(["test"], [0], [0], display_depth=0))
+        elif operation == "mean":
+            depth_mean(out, "test", [0], [0])
+        else:
+            (compare if operation == "compare" else export_reference)(out, refs, "sample", ["test"], [0])
+
+    def outputs():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.rglob("*")
+                if p.is_file() and out / "ink/test" not in p.parents}
+
+    if raw:
+        assert export_reference(out, refs, "sample", ["test"], [0]) == 2
+    run()
+    before = outputs()
+    assert before
+    sha = io.sha256_file
+    hashed = []
+
+    def hash_and_change(path):
+        digest = sha(path)
+        hashed.append(path)
+        if path == paths[-1]:
+            if change == "pending":
+                io.write_json(io.receipt_path(out, "test", "reading", 0), {"write_pending": True})
+            else:
+                io.write_tif(paths[-1 if change == "last" else 0], 1 - pixels)
+        return digest
+
+    monkeypatch.setattr(io, "sha256_file", hash_and_change)
+    with pytest.raises(RuntimeError, match="changed during verification"):
+        run()
+    assert hashed == paths
+    assert outputs() == before

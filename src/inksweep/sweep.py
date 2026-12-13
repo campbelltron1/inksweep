@@ -336,26 +336,18 @@ def fast_batch(spec: ReaderSpec) -> int:
 
 
 # ----------------------------------------------------------------------------------------------- the engine
-def _file_identity(path: Path) -> Optional[tuple[int, int, int, int, int]]:
-    try:
-        info = path.stat()
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
 class _CheckpointPaths(list):
     """Carry the local file identities through worker spawn, keeping resume keys content-based."""
 
     def __init__(self, paths: Iterable[str]) -> None:
         super().__init__(paths)
-        self._snapshot = [(p, _file_identity(Path(p))) for p in self]
+        self._snapshot = [(p, iox.file_identity(Path(p))) for p in self]
 
     def check(self) -> None:
         if len(self) != len(self._snapshot):
             raise RuntimeError("checkpoint list changed")
         for path, (original, identity) in zip(self, self._snapshot):
-            if path != original or identity is None or _file_identity(Path(path)) != identity:
+            if path != original or identity is None or iox.file_identity(Path(path)) != identity:
                 raise RuntimeError(f"checkpoint changed during verification or loading: {original}")
 
 
@@ -465,7 +457,7 @@ class Sweep:
         cfg = self.cfg
         side = cfg.side(orientation)
         p = self.done_path(spec, side, d)
-        before = {p: _file_identity(p)} if cfg.verify_output_hashes else {}
+        before = {p: iox.file_identity(p)} if cfg.verify_output_hashes else {}
         rec = iox.read_receipt(p, spec.name, side, d)
         if rec is None:
             return None
@@ -554,13 +546,13 @@ class Sweep:
                 return None
             paths.extend(phases)
         if cfg.verify_output_hashes:
-            before.update((path, _file_identity(path)) for path in paths)
+            before.update((path, iox.file_identity(path)) for path in paths)
         matches = all(iox.matches_receipt(self.out, path, rec, verify_hash=cfg.verify_output_hashes)
                       for path in paths)
         # A writer can replace an earlier TIFF or start a repair while we hash a later file.
         # Check even on a mismatch, before deciding to overwrite the writer's work.
         for path, identity in before.items():
-            if _file_identity(path) != identity:
+            if iox.file_identity(path) != identity:
                 raise RuntimeError(f"{path}: file changed during verification. Retry when writes have finished")
         return rec if matches else None
 
