@@ -71,7 +71,8 @@ def test_export_reference_png_replaces_the_file_only_on_success(tmp_path, monkey
     io.write_tif(raw, values)
     original = raw.read_bytes()
     dest = tmp_path / "refs"
-    args = ["export-reference", str(tmp_path), str(dest), "--name", "seg", "--readers", "hecate", "--depths=0"]
+    args = ["export-reference", str(tmp_path), str(dest), "--name", "seg", "--readers", "hecate",
+            "--depths=0", "--orientations=reverse"]
     dest.mkdir()
     png = dest / "seg__hecate__L66zc32.50_reverse.png"
     if case == "write_failure":
