@@ -267,6 +267,7 @@ def test_box_counts_clips_tiles_and_preserves_mask(tmp_path, dtype):
     counts = sweep._box_counts(mask, origins, 32)
     assert counts.dtype == np.int64
     np.testing.assert_array_equal(counts, [1, 1, 0, 0, 1])
+    np.testing.assert_array_equal(sweep._box_counts(mask, origins[::-1], 32), counts[::-1])
     assert torch.equal(mask, original)
 
 

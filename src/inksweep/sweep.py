@@ -50,7 +50,7 @@ from . import io as iox
 from .readers.spec import ReaderSpec, as_probability_batch
 from .resample import (crop_offsets, mask_to_grid, resample_window_cpu, resample_window_gpu, resampled_shape,
                        to_render_grid, xy_scale)
-from .tiling import (_mask_integral, blend_window, centre_out, depth_tag, inside_mask_positions, sliding_grid,
+from .tiling import (_tile_counts, blend_window, centre_out, depth_tag, inside_mask_positions, sliding_grid,
                      tiles_touching, v8in_coverage, window_indices, window_positions)
 
 LOG = logging.getLogger("inksweep")
@@ -388,15 +388,14 @@ class Sweep:
     def _box_counts(self, mask: torch.Tensor, origins: np.ndarray, tile: int) -> np.ndarray:
         """Number of True pixels of ``mask`` (``[h, w]``) inside each tile, for origins ``[N, 2]``."""
         h, w = mask.shape
+        if mask.device.type == "cpu" and mask.dtype == torch.bool:
+            return _tile_counts(origins, tile, mask.numpy()).astype(np.int64, copy=False)
         # Every prefix fits in int32 if the entire boolean mask does.
         small = mask.dtype == torch.bool and mask.numel() <= torch.iinfo(torch.int32).max
-        if small and mask.device.type == "cpu" and mask.is_contiguous() and h and w:
-            integral = torch.from_numpy(_mask_integral(mask.numpy()))
-        else:
-            dtype = torch.int32 if small else torch.int64
-            integral = torch.zeros((h + 1, w + 1), device=mask.device, dtype=dtype)
-            integral[1:, 1:] = mask
-            integral.cumsum_(0).cumsum_(1)
+        dtype = torch.int32 if small else torch.int64
+        integral = torch.zeros((h + 1, w + 1), device=mask.device, dtype=dtype)
+        integral[1:, 1:] = mask
+        integral.cumsum_(0).cumsum_(1)
         o = torch.as_tensor(origins, device=mask.device, dtype=torch.int64)
         y0 = torch.clamp(o[:, 0], 0, h)
         x0 = torch.clamp(o[:, 1], 0, w)

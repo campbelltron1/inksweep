@@ -101,13 +101,13 @@ def inside_mask_positions(mask: np.ndarray, tile: int, stride: int) -> np.ndarra
     return np.column_stack((ys[rows], xs[cols]))
 
 
-def tiles_touching(origins: np.ndarray, tile: int, need: np.ndarray) -> np.ndarray:
-    """Boolean per origin: does the tile overlap any True pixel of ``need`` (same grid as the origins)?"""
+def _tile_counts(origins: np.ndarray, tile: int, need: np.ndarray) -> np.ndarray:
+    """Count selected pixels in each tile, clipping at the mask boundaries."""
     if len(origins) == 0:
-        return np.zeros(0, bool)
+        return np.zeros(0, np.int32)
     h, w = need.shape
     if not h or not w:
-        return np.zeros(len(origins), bool)
+        return np.zeros(len(origins), np.int32)
     integral = _mask_integral(np.asarray(need, dtype=bool))
     # Promote narrow coordinates before adding the tile width.
     origins = np.asarray(origins, dtype=np.int64)
@@ -116,7 +116,12 @@ def tiles_touching(origins: np.ndarray, tile: int, need: np.ndarray) -> np.ndarr
     x0 = np.clip(origins[:, 1], 0, w)
     y1 = np.clip(origins[:, 0] + tile, 0, h)
     x1 = np.clip(origins[:, 1] + tile, 0, w)
-    return (integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]) > 0
+    return integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+
+
+def tiles_touching(origins: np.ndarray, tile: int, need: np.ndarray) -> np.ndarray:
+    """Boolean per origin: does the tile overlap any True pixel of ``need`` (same grid as the origins)?"""
+    return _tile_counts(origins, tile, need) > 0
 
 
 # ----------------------------------------------------------------------------------------------- blend windows
