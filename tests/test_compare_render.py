@@ -855,6 +855,37 @@ def test_ct_rejects_invalid_chunk_order_before_claiming_cache(tmp_path, order):
 
 
 @pytest.mark.parametrize("separator", [".", "/"])
+def test_export_checks_retained_raw_chunk_size(tmp_path, separator):
+    src = tmp_path / "source.zarr"
+    level = src / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps(dict(
+        dtype="|u1", shape=[2, 2, 4], chunks=[2] * 3, dimension_separator=separator,
+    )))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    dest = tmp_path / "export.zarr"
+    first, second = (0, 0, 0), (0, 0, 1)
+    iox.write_bytes(store.path(first), bytes(8))
+    R.export_level(str(src), store.cache, dest)
+    manifest = dest / "inksweep_export.json"
+    previous = manifest.read_bytes()
+    store.path(first).unlink()
+    retained = dest / "0" / store.key(first)
+    iox.write_bytes(store.path(second), bytes(8))
+    for size in (7, 9):
+        retained.write_bytes(bytes(size))
+        with pytest.raises(ValueError, match=f"retained CT chunk has {size} bytes, expected 8"):
+            R.export_level(str(src), store.cache, dest)
+        assert manifest.read_bytes() == previous
+        assert not (dest / "0" / store.key(second)).exists()
+
+    # A fresh copy in the cache can replace the damaged destination.
+    iox.write_bytes(store.path(first), bytes(8))
+    assert R.export_level(str(src), store.cache, dest)["total_chunks"] == 2
+    assert retained.read_bytes() == bytes(8)
+
+
+@pytest.mark.parametrize("separator", [".", "/"])
 def test_export_reports_retained_chunks_for_selected_level(tmp_path, separator):
     from inksweep.cli import main
 

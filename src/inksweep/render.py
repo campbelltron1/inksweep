@@ -697,7 +697,14 @@ def _count_retained_chunks(level_dir: Path, store: ChunkStore, cached_keys: set[
             continue
         match = key_pattern.fullmatch(key)
         if match and all(int(i) * chunk < size for i, chunk, size in zip(match.groups(), store.chunks, store.shape)):
-            if path.is_file():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                # Only raw Zarr chunks have a fixed size on disk.
+                if store.codec is None and info.st_size != store.chunk_bytes:
+                    raise ValueError(f"{path}: retained CT chunk has {info.st_size} bytes, expected {store.chunk_bytes}")
                 retained += 1
     return retained
 
