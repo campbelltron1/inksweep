@@ -150,7 +150,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--report", default=None, help="report path (.json; a .md table is written next to it)")
     c.add_argument("--ref-stats", help="the reference ensemble_maps.py stats.json")
     c.add_argument("--ref-grey", help="folder of the reference ensemble_maps.py images")
-    x = sub.add_parser("export-reference", help="write maps under the reference pipeline's names and encodings")
+    x = sub.add_parser("export-reference", help="write maps under the reference pipeline's names and encodings",
+                       description="Write available maps and exit with status 1 if any requested map is missing.")
     x.add_argument("out")
     x.add_argument("dest")
     x.add_argument("--name", required=True)
@@ -326,10 +327,15 @@ def cmd_compare(a: argparse.Namespace) -> int:
 def cmd_export(a: argparse.Namespace) -> int:
     from . import compare as cmp
 
-    n = cmp.export_reference(a.out, a.dest, a.name, _csv(a.readers), parse_depths(a.depths),
-                             orientations=_orientations(a.orientations, a.reading), reading=a.reading,
-                             n_layers=a.layers)
+    readers, depths = _csv(a.readers), parse_depths(a.depths)
+    orientations = _orientations(a.orientations, a.reading)
+    n = cmp.export_reference(a.out, a.dest, a.name, readers, depths, orientations=orientations,
+                             reading=a.reading, n_layers=a.layers)
     print(f"{n} maps written to {a.dest}")
+    expected = len(readers) * len(depths) * len(orientations)
+    if n != expected:
+        print(f"Incomplete export: wrote {n} of {expected} requested maps", file=sys.stderr)
+        return 1
     return 0 if n else 1
 
 

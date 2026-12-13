@@ -269,6 +269,35 @@ def test_reference_cli_uses_the_requested_sides(tmp_path, reading, selection):
     assert sorted(row["orientation"] for row in report["maps"]) == expected
 
 
+@pytest.mark.parametrize("readers, depths, orientations", [
+    ("dnative,hecate", "0", "reading"),
+    ("dnative", "0..1,0", "reverse"),
+    ("dnative", "0", "both"),
+])
+def test_export_cli_reports_partial_selection(tmp_path, capsys, readers, depths, orientations):
+    raw = tmp_path / "ink/dnative/raw/reading"
+    raw.mkdir(parents=True)
+    tifffile.imwrite(raw / "d+00.tif", np.ones((3, 4), np.float32))
+    ref = tmp_path / "ref"
+    args = ["export-reference", str(tmp_path), str(ref), "--name", "sample", "--readers", readers,
+            "--depths", depths, "--orientations", orientations]
+    assert cli.main(args) == 1
+    assert "1 of 2 requested maps" in capsys.readouterr().err
+    assert list(ref.iterdir()) == [ref / compare.reference_name("sample", "dnative", "reverse", 0)]
+
+
+def test_export_cli_counts_unique_depths(tmp_path, capsys):
+    raw = tmp_path / "ink/dnative/raw/reading"
+    raw.mkdir(parents=True)
+    tifffile.imwrite(raw / "d+00.tif", np.ones((3, 4), np.float32))
+    ref = tmp_path / "ref"
+    args = ["export-reference", str(tmp_path), str(ref), "--name", "sample", "--readers", "dnative",
+            "--orientations", "reading", "--depths"]
+    assert cli.main([*args, "0,0"]) == 0
+    assert capsys.readouterr().out == f"1 maps written to {ref}\n"
+    assert cli.main([*args, ""]) == 1
+
+
 @pytest.mark.parametrize("command", ["compare", "export-reference"])
 @pytest.mark.parametrize("option, value", [
     ("--reading", "foward"), ("--orientations", "forward,foward"), ("--orientations", "reverse,reverse"),
