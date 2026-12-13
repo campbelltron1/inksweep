@@ -142,9 +142,20 @@ def blend_window(mode: str, tile: int, floor: float = 0.001) -> torch.Tensor:
 
 
 # ----------------------------------------------------------------------------------------------- depth windows
+def _integer_depth(depth: int | str) -> int:
+    """Keep fractional inputs from sharing a window and filename with an integer depth."""
+    try:
+        value = int(depth)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"depth must be an integer, got {depth!r}") from exc
+    if not isinstance(depth, str) and depth != value:
+        raise ValueError(f"depth must be an integer, got {depth!r}")
+    return value
+
+
 def window_start(n_layers: int, depth: int, window: int) -> int:
     """First layer of the ``window``-layer window for depth ``depth``: ``n_layers // 2 + depth - window // 2``."""
-    return int(n_layers) // 2 + int(depth) - int(window) // 2
+    return int(n_layers) // 2 + _integer_depth(depth) - int(window) // 2
 
 
 def window_indices(n_layers: int, depth: int, window: int, orientation: str = "forward") -> list[int]:
@@ -195,7 +206,7 @@ def depth_range(n_layers: int, window: int, step: float = 1.0) -> tuple[int, int
 # ----------------------------------------------------------------------------------------------- depth labels
 def depth_tag(depth: int) -> str:
     """``d+01``, ``d-15``: the file label of a depth."""
-    return f"d{int(depth):+03d}"
+    return f"d{_integer_depth(depth):+03d}"
 
 
 def parse_depths(spec: str | Sequence[str] | Iterable[int]) -> list[int]:
@@ -215,10 +226,10 @@ def parse_depths(spec: str | Sequence[str] | Iterable[int]) -> list[int]:
             lo, hi = min(a, b), max(a, b)
             out.update(range(lo, hi + 1, step))
         else:
-            out.add(int(part))
+            out.add(_integer_depth(part))
     return sorted(out)
 
 
 def centre_out(depths: Iterable[int]) -> list[int]:
     """Depths ordered 0, -1, +1, -2, +2, ... (``run_depth_sweep.sh``), so partial runs hold the central depths."""
-    return sorted(set(int(d) for d in depths), key=lambda d: (abs(d), d > 0))
+    return sorted({_integer_depth(d) for d in depths}, key=lambda d: (abs(d), d > 0))

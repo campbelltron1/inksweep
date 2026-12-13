@@ -175,3 +175,23 @@ def test_depth_labels_and_order():
     assert T.parse_depths("-2..2") == [-2, -1, 0, 1, 2]
     assert T.parse_depths(["-4..4:4", "7"]) == [-4, 0, 4, 7]
     assert T.centre_out(range(-2, 3)) == [0, -1, 1, -2, 2]
+
+
+@pytest.mark.parametrize("depth", [-0.75, np.float32(1.5)])
+def test_fractional_depth_cannot_alias_an_integer_map(depth):
+    with pytest.raises(ValueError, match="depth"):
+        T.centre_out([0, depth, 1])
+    with pytest.raises(ValueError, match="depth"):
+        T.parse_depths([depth])
+    with pytest.raises(ValueError, match="depth"):
+        T.depth_tag(depth)
+    with pytest.raises(ValueError, match="depth"):
+        T.window_indices(33, depth, 17)
+    with pytest.raises(ValueError, match="depth"):
+        T.window_positions(33, depth, 17, 1.1)
+
+
+def test_integer_depths_keep_labels_and_order():
+    assert T.centre_out(iter([np.int64(2), -1.0, 0, 2])) == [0, -1, 2]
+    assert T.parse_depths(["-2..2:2", "+3"]) == [-2, 0, 2, 3]
+    assert T.depth_tag(np.int32(-2)) == "d-02"
