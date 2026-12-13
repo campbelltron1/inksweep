@@ -659,12 +659,9 @@ def _single_level_attrs(attrs: dict, level: str) -> bytes:
 
 
 def _chunk_paths(folder: Path, depth: int) -> Iterable[Path]:
-    # glob silently skips unreadable directories, which can turn cached data into fill voxels.
-    try:
-        entries = os.scandir(folder)
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    with entries:
+    # Both roots already exist. A missing entry after enumeration (including
+    # a dangling link) is a failed scan, not a sparse region of the volume.
+    with os.scandir(folder) as entries:
         for entry in entries:
             if depth == 1:
                 yield folder / entry.name
@@ -689,10 +686,7 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     for p in sorted(_chunk_paths(root, 3)):
         if not p.name.isdigit():  # Skip temporary files.
             continue
-        try:
-            info = p.stat()
-        except FileNotFoundError:
-            continue
+        info = p.stat()
         if not stat.S_ISREG(info.st_mode):
             continue
         parts = p.relative_to(root).parts
@@ -759,10 +753,7 @@ def _count_retained_chunks(level_dir: Path, store: ChunkStore, cached_keys: set[
             continue
         match = key_pattern.fullmatch(key)
         if match and all(int(i) * chunk < size for i, chunk, size in zip(match.groups(), store.chunks, store.shape)):
-            try:
-                info = path.stat()
-            except FileNotFoundError:
-                continue
+            info = path.stat()
             if stat.S_ISREG(info.st_mode):
                 # Only raw Zarr chunks have a fixed size on disk.
                 if store.codec is None and info.st_size != store.chunk_bytes:

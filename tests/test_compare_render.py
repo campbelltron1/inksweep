@@ -875,6 +875,38 @@ def test_ct_rejects_invalid_chunk_order_before_claiming_cache(tmp_path, order):
     np.testing.assert_array_equal(store.chunk((0, 0, 0)), np.arange(8).reshape(2, 2, 2))
 
 
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_export_broken_link_preserves_previous_manifest(tmp_path, retained, depth):
+    vol = np.array([29, 71], dtype=np.uint8).reshape(2, 1, 1)
+    src = raw_volume(tmp_path, vol, chunks=(1, 1, 1))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    dest = tmp_path / "export.zarr"
+    first, second = (0, 0, 0), (1, 0, 0)
+    store.ensure([first])
+    R.export_level(str(src), store.cache, dest)
+    manifest = dest / "inksweep_export.json"
+    previous = manifest.read_bytes()
+    store.path(first).unlink()
+    store.ensure([second])
+
+    entry = dest / "0" / store.key(first) if retained else store.path(second)
+    for _ in range(depth):
+        entry = entry.parent
+    saved = tmp_path / "saved"
+    entry.rename(saved)
+    target = tmp_path / "target"
+    entry.symlink_to(target, target_is_directory=saved.is_dir())
+    with pytest.raises(FileNotFoundError):
+        R.export_level(str(src), store.cache, dest)
+    assert manifest.read_bytes() == previous
+    assert not (dest / "0" / store.key(second)).exists()
+
+    saved.rename(target)
+    assert R.export_level(str(src), store.cache, dest)["total_chunks"] == 2
+    np.testing.assert_array_equal(iox.open_surface(dest).read(), vol)
+
+
 @pytest.mark.parametrize("separator", [".", "/"])
 @pytest.mark.parametrize("failure", ["cache", "subdir", "chunk", "retained"])
 def test_export_scan_error_preserves_previous_export(tmp_path, monkeypatch, separator, failure):
