@@ -503,6 +503,8 @@ class ChunkStore:
                 with self.lock:
                     self.absent.add(k)
                 return
+            except (IsADirectoryError, NotADirectoryError, PermissionError):
+                raise
             except Exception:
                 pass  # Retry the fetch on the next attempt.
         if data is None:

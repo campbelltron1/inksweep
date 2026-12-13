@@ -557,6 +557,26 @@ def test_absent_history_reopen_after_404(tmp_path, monkeypatch):
     assert R.ChunkStore(*args).absent == {"0.0.0", "0.0.1", "0.0.2", "0.0.3"}
 
 
+@pytest.mark.parametrize("error", [IsADirectoryError, NotADirectoryError, PermissionError])
+def test_ct_path_errors_need_repair_before_retry(tmp_path, monkeypatch, error):
+    from unittest.mock import Mock
+
+    store = R.ChunkStore(str(make_volume(tmp_path, (2, 1, 1))), tmp_path / "cache")
+    key = (0, 0, 0)
+    sleep = Mock()
+    monkeypatch.setattr(R.time, "sleep", sleep)
+    with monkeypatch.context() as patch:
+        read = Mock(side_effect=error("bad chunk path"))
+        patch.setattr(store, "_get_bytes", read)
+        with pytest.raises(error, match="bad chunk path"):
+            store.ensure([key])
+        read.assert_called_once()
+    sleep.assert_not_called()
+    assert not store.absent and not store.absent_file.exists() and not store.path(key).exists()
+    assert store.ensure([key]) == 1
+    assert store.chunk(key).ravel().tolist() == [0, 1]
+
+
 def test_remote_ct_file_error_does_not_mark_chunk_absent(tmp_path, monkeypatch):
     from io import BytesIO
     from unittest.mock import Mock
