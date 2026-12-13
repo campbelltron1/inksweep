@@ -239,18 +239,20 @@ _PIXEL_KEYS = ("n", "sa", "sb", "saa", "sbb", "sab", "max", "sum_abs", "equal", 
 
 
 def _accumulate_pixels(s: dict, x: np.ndarray, y: np.ndarray) -> None:
-    """Add one pair of uint8 blocks to the map or render statistics."""
+    """Add a pair of unsigned 8- or 16-bit blocks to the comparison statistics."""
     if not x.size:
         return
-    diff = np.subtract(x, y, dtype=np.int16)
+    wide = x.dtype == np.uint16 or y.dtype == np.uint16
+    diff = np.subtract(x, y, dtype=np.int32 if wide else np.int16)
     np.abs(diff, out=diff)
     s["n"] += int(x.size)
     s["sa"] += int(x.sum())
     s["sb"] += int(y.sum())
-    # A uint8 product fits in uint16. Its block sum can exceed 32 bits.
-    s["saa"] += int(np.multiply(x, x, dtype=np.uint16).sum(dtype=np.int64))
-    s["sbb"] += int(np.multiply(y, y, dtype=np.uint16).sum(dtype=np.int64))
-    s["sab"] += int(np.multiply(x, y, dtype=np.uint16).sum(dtype=np.int64))
+    # 65535**2 fits in uint32. Sum each block in int64.
+    product = np.uint32 if wide else np.uint16
+    s["saa"] += int(np.multiply(x, x, dtype=product).sum(dtype=np.int64))
+    s["sbb"] += int(np.multiply(y, y, dtype=product).sum(dtype=np.int64))
+    s["sab"] += int(np.multiply(x, y, dtype=product).sum(dtype=np.int64))
     s["max"] = max(s["max"], int(diff.max()))
     s["sum_abs"] += int(diff.sum())
     s["equal"] += int((diff == 0).sum())
@@ -261,7 +263,8 @@ def _pixel_pearson(s: dict) -> float:
     return pearson_from_sums(s["n"], s["sa"], s["sb"], s["saa"], s["sbb"], s["sab"], s["equal"])
 
 
-def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray] = None) -> dict:
+def _pixel_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray] = None,
+                *, require_u8: bool = True) -> dict:
     # Iterate the views together, including zeros. Even a strided map or dense
     # integer mask only needs temporary arrays for one block at a time.
     s = dict.fromkeys(_PIXEL_KEYS, 0)
@@ -271,7 +274,9 @@ def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray] = No
         if mask is not None:
             selected = block[2].astype(bool, copy=False)
             x, y = x[selected], y[selected]
-        _accumulate_pixels(s, _grey_levels(x, "ours"), _grey_levels(y, "reference"))
+        if require_u8:
+            x, y = _grey_levels(x, "ours"), _grey_levels(y, "reference")
+        _accumulate_pixels(s, x, y)
     return s
 
 
@@ -294,7 +299,7 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
             raise ValueError(f"mask shape {mask.shape} != map shape {ours.shape}")
         if mask.dtype.kind not in "bui":
             raise ValueError("expected a boolean or integer pixel mask")
-    s = _map_sums(ours, ref, mask)
+    s = _pixel_sums(ours, ref, mask)
     n = s["n"]
     if not n:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
@@ -359,7 +364,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
 
 def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str = "*.png",
                    *, report_path: Optional[Path] = None) -> dict:
-    """Pixel equality of same-named 8-bit images (e.g. the recipe's grey ensemble images)."""
+    """Pixel equality of same-named 8- or 16-bit images (e.g. the recipe's grey ensemble images)."""
     ours = Path(ours_dir)
     images = []
     for ref in sorted(Path(reference_dir).glob(pattern)):
@@ -380,9 +385,9 @@ def _compare_image(mine: Path, ref: Path) -> dict:
     b = cv2.imread(str(ref), cv2.IMREAD_UNCHANGED)
     if a is None or b is None or a.shape != b.shape:
         return dict(image=ref.name, note="unreadable or shape differs")
-    if a.dtype == b.dtype == np.uint8:
+    if a.dtype in (np.uint8, np.uint16) and b.dtype in (np.uint8, np.uint16):
         # As before, count each channel as a sample, including alpha.
-        s = _map_sums(a, b)
+        s = _pixel_sums(a, b, require_u8=False)
         return dict(image=ref.name, frac_equal=s["equal"] / s["n"], max_abs_diff=s["max"],
                     pearson_r=_pixel_pearson(s))
     diff = np.abs(a.astype(np.int32) - b.astype(np.int32))

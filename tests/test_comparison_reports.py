@@ -434,6 +434,36 @@ def test_compare_images_preserves_channel_statistics(tmp_path, shape, dtype):
     assert row["pearson_r"] == pytest.approx(-1 / (a.size - 1))
 
 
+@pytest.mark.parametrize("left,right", [(np.uint16, np.uint16), (np.uint8, np.uint16), (np.uint16, np.uint8)])
+def test_compare_images_wide_png_blocks(tmp_path, monkeypatch, left, right):
+    import cv2
+
+    ours, ref = tmp_path / "ours", tmp_path / "ref"
+    ours.mkdir()
+    ref.mkdir()
+    a = np.full((7, 13, 4), np.iinfo(left).max, dtype=left)
+    b = np.full(a.shape, np.iinfo(right).max, dtype=right)
+    a[::2, :, 3] = 0
+    b[1::2, :, 0] = 0
+    assert cv2.imwrite(str(ours / "map.png"), a)
+    assert cv2.imwrite(str(ref / "map.png"), b)
+
+    sizes = []
+    accumulate = compare._accumulate_pixels
+
+    def record(stats, x, y):
+        sizes.append(x.size)
+        accumulate(stats, x, y)
+
+    monkeypatch.setattr(compare, "_PIXEL_BLOCK", 31)
+    monkeypatch.setattr(compare, "_accumulate_pixels", record)
+    row, = compare.compare_images(ours, ref)["images"]
+    assert sum(sizes) == a.size and max(sizes) <= 31
+    assert row["frac_equal"] == (a == b).mean()
+    assert row["max_abs_diff"] == 65535
+    assert row["pearson_r"] == pytest.approx(np.corrcoef(a.ravel(), b.ravel())[0, 1], abs=1e-12)
+
+
 def test_compare_images_keeps_diagnostics_in_reference_order(tmp_path):
     import cv2
 
