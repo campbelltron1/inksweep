@@ -449,6 +449,7 @@ class ChunkStore:
                     out[sz0 - z0:sz1 - z0, sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = ch[
                         sz0 - za:sz1 - za, sy0 - ya:sy1 - ya, sx0 - xa:sx1 - xa
                     ]
+                    del ch  # Release this buffer before loading the next full chunk.
         return out
 
 

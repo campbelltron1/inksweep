@@ -1536,3 +1536,24 @@ def test_render_samples_deep_tiles_in_batches(tmp_path, monkeypatch):
     expected = np.broadcast_to(np.arange(49, 14, -1)[:, None, None], (35, 64, 64)).copy()
     expected[:, 0, 0] = 0
     np.testing.assert_array_equal(layers, expected)
+
+
+def test_read_box_releases_chunks_before_loading_the_next(tmp_path, monkeypatch):
+    import weakref
+
+    data = np.arange(12, dtype=np.uint8).reshape(1, 2, 6)
+    volume = iox.write_zarr_layers(tmp_path / "ct.zarr", data, chunks=(2, 2))
+    store = R.ChunkStore(str(volume), tmp_path / "cache", workers=1)
+    store.ensure([(0, 0, x) for x in range(3)])
+    load = store.chunk
+    refs = []
+
+    def tracked_chunk(key):
+        assert not refs or refs[-1]() is None
+        chunk = load(key)
+        refs.append(weakref.ref(chunk))
+        return chunk
+
+    monkeypatch.setattr(store, "chunk", tracked_chunk)
+    np.testing.assert_array_equal(store.read_box(0, 1, 0, 2, 1, 5), data[:, :, 1:5])
+    assert len(refs) == 3
