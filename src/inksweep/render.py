@@ -248,6 +248,10 @@ class ChunkStore:
         if workers < 1:
             raise ValueError("fetch workers must be positive")
         self.volume = volume.rstrip("/")
+        # Keep metadata, cache identity and subsequent reads on the same local roots
+        # even if a directory symlink moves or the process changes working directory.
+        if not self._is_url():
+            self.volume = str(Path(volume).resolve(strict=True))
         self.level = level
         self.cache = Path(cache)
         self.workers = workers
@@ -303,6 +307,7 @@ class ChunkStore:
         ):
             raise ValueError(f"{volume}: invalid CT filters: expected null or a list of codec objects with ids")
         self.cache.mkdir(parents=True, exist_ok=True)
+        self.cache = self.cache.resolve(strict=True)
         self.absent_file = self.cache / ".absent"
         self._check_cache_source()
         self.absent: set[str] = set()
@@ -329,9 +334,8 @@ class ChunkStore:
         return values[0], values[1], values[2]
 
     def _check_cache_source(self) -> None:
-        volume = self.volume if self._is_url() else str(Path(self.volume).resolve())
-        self.volume_identity = hashlib.sha256(json.dumps(volume).encode()).hexdigest().encode() + b"\n"
-        source = json.dumps([volume, str(self.level)]).encode()
+        self.volume_identity = hashlib.sha256(json.dumps(self.volume).encode()).hexdigest().encode() + b"\n"
+        source = json.dumps([self.volume, str(self.level)]).encode()
         layout = {
             "zarr_format": self.meta.get("zarr_format", 2),
             "shape": self.shape,
@@ -649,7 +653,7 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     """
     store = ChunkStore(volume, cache, level=level)
     size = store.chunk_bytes
-    root = Path(cache)
+    root = store.cache
     cached_chunks = []
     for p in sorted(_chunk_paths(root, 3)):
         if not p.name.isdigit():  # Skip temporary files.
@@ -1225,7 +1229,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     if not a.plan_only:
         store.render_filters()
         # Creating the cache can expose a case alias of an output that did not exist.
-        _check_ct_output_paths(out, a.volume, a.cache)
+        _check_ct_output_paths(out, store.volume, str(store.cache))
     # The chunk bounds only depend on the outermost layers.
     endpoints = (np.array([0, a.layers - 1]) - 0.5 * (a.layers - 1)) * a.step
     offsets = -endpoints if flip else endpoints
@@ -1250,7 +1254,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     if bad:
         raise SystemExit(f"{len(bad)} level-0 chunks are missing where the coarse level has data (fetch failure), "
                          f"e.g. {bad[:5]}")
-    store_args = (a.volume, str(a.cache), store.workers)
+    store_args = (store.volume, str(store.cache), store.workers)
     # Sampling opens its own store. Release the plan before allocating the layer stack.
     del keys, store
     t_r = time.time()

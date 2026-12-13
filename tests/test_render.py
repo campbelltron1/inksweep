@@ -275,6 +275,35 @@ def test_ct_cache_rejects_a_different_volume(tmp_path, operation):
     np.testing.assert_array_equal(iox.open_surface(dest).read(), np.full((2, 2, 2), 29))
 
 
+@pytest.mark.parametrize("move", ["volume", "cache", "cwd"])
+def test_ct_store_keeps_the_roots_that_claimed_the_cache(tmp_path, monkeypatch, move):
+    first, second = tmp_path / "a", tmp_path / "b"
+    for root, value in ((first, 29), (second, 71)):
+        root.mkdir()
+        iox.write_zarr_layers(root / "ct", np.full((1, 1, 2), value, np.uint8), chunks=(1, 1))
+    alias = tmp_path / "current"
+    alias.symlink_to(first, target_is_directory=True)
+    monkeypatch.chdir(first)
+    if move == "cwd":
+        store = R.ChunkStore("ct", "cache")
+    else:
+        volume = alias if move == "volume" else first
+        cache = alias if move == "cache" else first
+        store = R.ChunkStore(str(volume / "ct"), cache / "cache")
+    store.ensure([(0, 0, 0)])
+    R.ChunkStore(str(second / "ct"), second / "cache").ensure([(0, 0, 0)])
+
+    if move == "cwd":
+        monkeypatch.chdir(second)
+    else:
+        alias.unlink()
+        alias.symlink_to(second, target_is_directory=True)
+    store.ensure([(0, 0, 1)])
+    np.testing.assert_array_equal(store.read_box(0, 1, 0, 1, 0, 2), [[[29, 29]]])
+    assert (first / "cache/0/0/1").read_bytes() == bytes([29])
+    assert not (second / "cache/0/0/1").exists()
+
+
 def test_ct_cache_rejects_a_different_level(tmp_path):
     vol = iox.write_zarr_layers(tmp_path / "volume.zarr", np.zeros((2, 2, 2), dtype=np.uint8))
     (vol / "1").mkdir()
