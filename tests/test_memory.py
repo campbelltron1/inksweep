@@ -1687,6 +1687,38 @@ def test_select_sweep_validates_mask_before_reading_surface(tmp_path, monkeypatc
         S.Sweep(source, tmp_path, cfg, device=device, phase_mask=mask)
 
 
+@pytest.mark.parametrize("value", [0, -1, True, np.bool_(True), np.nan, np.inf, -np.inf, 10**500])
+def test_sweep_checks_voxel_size_before_surface_read(tmp_path, monkeypatch, value):
+    source = surface()
+    source.voxel_size_um = value
+    monkeypatch.setattr(source, "read", lambda: pytest.fail("read an invalid surface"))
+    with pytest.raises(ValueError, match="voxel size"):
+        S.Sweep(source, tmp_path, S.SweepConfig(depths=[0]), device="cpu")
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, complex(0, np.nan)])
+def test_select_checks_mask_values_before_surface_read(tmp_path, monkeypatch, value):
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")
+    mask = np.zeros((source.height, source.width), dtype=type(value))
+    mask[0, 0] = value
+    monkeypatch.setattr(source, "read", lambda: pytest.fail("read before checking mask values"))
+    with pytest.raises(ValueError, match="phase mask"):
+        S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=mask)
+
+
+def test_select_snapshots_numeric_mask_in_render_order(tmp_path):
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")
+    mask = np.zeros((source.height, source.width), dtype=np.float32, order="F")
+    mask[::2, ::3] = -0.5
+    expected = mask != 0
+    sweep = S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=mask)
+    mask.fill(0)
+    assert sweep.phase_mask.flags.c_contiguous
+    np.testing.assert_array_equal(sweep.phase_mask, expected)
+
+
 @pytest.mark.parametrize("mask_spec", [None, "wrong-shape.tif"])
 def test_select_runner_validates_mask_before_resolving_checkpoints(tmp_path, monkeypatch, mask_spec):
     from inksweep import runner

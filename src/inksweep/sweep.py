@@ -354,10 +354,28 @@ class Sweep:
         cfg.validate()
         if surface.voxel_size_um is None:
             raise ValueError("the surface volume's voxel size is unknown: pass --voxel-um or a surface.json")
-        if cfg.phase_merge == "select" and (
-            phase_mask is None or phase_mask.shape != (surface.height, surface.width)
-        ):
-            raise ValueError("a select merge needs a phase mask of the render shape")
+        try:
+            self.voxel_um = float(surface.voxel_size_um)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("surface voxel size must be finite and positive") from exc
+        if (isinstance(surface.voxel_size_um, (bool, np.bool_)) or
+                not math.isfinite(self.voxel_um) or self.voxel_um <= 0):
+            raise ValueError("surface voxel size must be finite and positive")
+        self.phase_mask = None
+        self._phase_mask_digest = None
+        if cfg.phase_merge == "select":
+            if phase_mask is None or phase_mask.shape != (surface.height, surface.width):
+                raise ValueError("a select merge needs a phase mask of the render shape")
+            if phase_mask.dtype.kind in "fc":
+                # NaN and infinity select the second phase when cast to bool. Reuse the
+                # validation buffer for the private, contiguous mask used by the digest.
+                self.phase_mask = np.isfinite(phase_mask, order="C")
+                if not self.phase_mask.all():
+                    raise ValueError("phase mask contains non-finite values")
+                np.not_equal(phase_mask, 0, out=self.phase_mask)
+            else:
+                self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
+            self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         self.cfg = cfg
         self._checkpoint_hashes = checkpoint_hashes or {}
         self.out = Path(out_dir)
@@ -376,15 +394,9 @@ class Sweep:
         self.vol = torch.from_numpy(self.vol_cpu).to(self.device)       # GPU-resident for the whole sweep
         self.load_seconds = time.time() - t0
         self.L, self.H, self.W = (int(v) for v in self.vol.shape)
-        self.voxel_um = float(surface.voxel_size_um)
         surface_hash = hashlib.sha256(json.dumps([self.vol_cpu.shape, self.voxel_um]).encode())
         surface_hash.update(self.vol_cpu)
         self._surface_digest = surface_hash.hexdigest()
-        self.phase_mask = None
-        self._phase_mask_digest = None
-        if cfg.phase_merge == "select":
-            self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
-            self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         # Reduce before converting to bool: a per-voxel comparison needs another volume on the device.
         if self.device.type == "cpu" and self.vol.dtype == torch.uint8 and self.L:
             # Reuse the reduced plane. Only canonical 0/1 bytes are safe to view as bool.
