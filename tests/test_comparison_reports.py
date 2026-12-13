@@ -147,6 +147,36 @@ def test_invalid_shift_fails_before_layer_reads_or_report(tmp_path, monkeypatch,
     assert not report.with_suffix(".md").exists()
 
 
+@pytest.mark.parametrize("options", [
+    {"block_rows": -0.5}, {"block_rows": 7.99}, {"block_rows": True},
+    {"max_shift": 2.75}, {"max_shift": np.nan}, {"max_shift": np.bool_(True)},
+    {"shift_depth": 1.0, "max_shift": 1}, {"shift_depth": False, "max_shift": 1},
+])
+def test_render_integer_options_checked_before_open(monkeypatch, options):
+    monkeypatch.setattr(compare.iox, "open_surface", lambda *args: pytest.fail("opened a surface"))
+    with pytest.raises(ValueError, match=next(iter(options)) + " must be an integer"):
+        compare.compare_renders("a", "b", **options)
+
+
+def test_shift_search_rejects_fractional_radius():
+    layer = np.ones((9, 9), np.uint8)
+    with pytest.raises(ValueError, match="max_shift must be an integer"):
+        compare.shift_search(layer, layer, 1.75)
+
+
+def test_render_integer_options_accept_numpy_and_check_radius_before_reads(tmp_path, monkeypatch):
+    path = tmp_path / "a.tif"
+    tifffile.imwrite(path, np.ones((4, 9, 9), np.uint8), photometric="minisblack")
+    report = compare.compare_renders(path, path, block_rows=np.uint8(2), max_shift=np.int8(1),
+                                     shift_depth=np.int8(-2))
+    assert report == compare.compare_renders(path, path, block_rows=2, max_shift=1, shift_depth=-2)
+    json.dumps(report)
+    # Doubling this radius in uint8 would wrap to 2.
+    monkeypatch.setattr(compare.iox.SurfaceVolume, "read", lambda *args, **kw: pytest.fail("read a layer"))
+    with pytest.raises(ValueError, match="max_shift 129 does not fit"):
+        compare.compare_renders(path, path, max_shift=np.uint8(129))
+
+
 def test_shift_disabled_or_at_shared_boundary(tmp_path):
     path = tmp_path / "a.tif"
     tifffile.imwrite(path, np.ones((4, 5, 6), np.uint8), photometric="minisblack")

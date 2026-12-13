@@ -566,6 +566,16 @@ def _shift_score(a: np.ndarray, b: np.ndarray) -> tuple[float, int]:
     return pearson_from_sums(n, sa, sb, saa, sbb, sab, equal), n
 
 
+def _render_integer(value: int, name: str) -> int:
+    # Avoid truncating fractions or overflowing when doubling a narrow NumPy radius.
+    try:
+        if not isinstance(value, (bool, np.bool_)):
+            return index(value)
+    except TypeError:
+        pass
+    raise ValueError(f"{name} must be an integer")
+
+
 def _check_shift_radius(s: int, h: int, w: int) -> None:
     if s <= 0 or h <= 2 * s or w <= 2 * s:
         raise ValueError(f"max_shift {s} does not fit a {h} x {w} layer")
@@ -574,7 +584,7 @@ def _check_shift_radius(s: int, h: int, w: int) -> None:
 def shift_search(a: np.ndarray, b: np.ndarray, max_shift: int) -> dict:
     """Pearson r of ``a[y, x]`` against ``b[y + dy, x + dx]`` for every ``|dy|, |dx| <= max_shift``, over the interior
     pixels where both are non-zero. Break correlation ties by more shared pixels, then smaller displacement."""
-    s = int(max_shift)
+    s = _render_integer(max_shift, "max_shift")
     h, w = a.shape
     _check_shift_radius(s, h, w)
     core_a = a[s:h - s, s:w - s]
@@ -633,7 +643,10 @@ def compare_renders(path_a: str | Path, path_b: str | Path, names: Sequence[str]
     the recipe's valid rule) are compared too. With ``max_shift`` the layer at ``shift_depth`` is also correlated at
     every row and column offset up to ``max_shift`` pixels, which exposes a pixel-centre convention difference.
     """
-    rows = int(block_rows) if block_rows is not None else 0
+    rows = _render_integer(block_rows, "block_rows") if block_rows is not None else 0
+    max_shift = _render_integer(max_shift, "max_shift")
+    if max_shift > 0:
+        shift_depth = _render_integer(shift_depth, "shift_depth")
     if rows < 0:
         raise ValueError("block_rows must be nonnegative (0 selects the default)")
     if max_shift < 0:
