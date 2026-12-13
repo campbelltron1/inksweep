@@ -368,6 +368,8 @@ class Sweep:
         if (isinstance(surface.voxel_size_um, (bool, np.bool_)) or
                 not math.isfinite(self.voxel_um) or self.voxel_um <= 0):
             raise ValueError("surface voxel size must be finite and positive")
+        if phase_mask is not None and cfg.phase_merge != "select":
+            raise ValueError("a phase mask requires a select merge with two phases")
         self.phase_mask = None
         self._phase_mask_digest = None
         if cfg.phase_merge == "select":

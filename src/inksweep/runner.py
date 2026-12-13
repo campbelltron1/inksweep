@@ -187,6 +187,8 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
         name: Optional[str] = None) -> dict:
     """The whole run; returns the ``ink.json`` dict (also written to ``out_dir/ink.json``)."""
     cfg.validate()
+    if phase_mask_spec is not None and cfg.phase_merge != "select":
+        raise ValueError("a phase mask requires a select merge with two phases")
     if cfg.phase_merge == "select" and not phase_mask_spec:
         raise ValueError("a select merge needs a phase mask")
     if len(reader_names) == 0:

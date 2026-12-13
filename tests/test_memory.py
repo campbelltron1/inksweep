@@ -1836,6 +1836,30 @@ def test_select_snapshots_numeric_mask_in_render_order(tmp_path):
     np.testing.assert_array_equal(sweep.phase_mask, expected)
 
 
+@pytest.mark.parametrize("merge", ["none", "mean"])
+def test_sweep_rejects_unused_phase_mask(tmp_path, monkeypatch, merge):
+    source = surface()
+    phases = ((0, 0),) if merge == "none" else ((0, 0), (8, 12))
+    cfg = S.SweepConfig(depths=[0], phases=phases, phase_merge=merge)
+    mask = np.zeros((source.height, source.width), dtype=bool)
+    monkeypatch.setattr(source, "read", lambda: pytest.fail("read the surface"))
+    with pytest.raises(ValueError, match="phase mask.*select"):
+        S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=mask)
+
+
+@pytest.mark.parametrize("args", [[], ["--phase", "0,0", "--phase", "8,12", "--phase-merge", "mean"]])
+def test_run_rejects_unused_phase_mask_before_opening_surface(tmp_path, monkeypatch, args):
+    from inksweep import runner
+
+    monkeypatch.setattr(runner, "make_specs", lambda *a: [fake_spec()])
+    monkeypatch.setattr(iox, "open_surface", lambda *a, **kw: pytest.fail("opened the surface"))
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="phase mask.*select"):
+        cli.main(["run", "surface.tif", "--out", str(out), "--readers", "fake", "--device", "cpu",
+                  "--no-download", "--no-ensemble", "--phase-mask", "npy:mask.npy", *args])
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("mask_spec", [None, "wrong-shape.tif"])
 def test_select_runner_validates_mask_before_resolving_checkpoints(tmp_path, monkeypatch, mask_spec):
     from inksweep import runner
