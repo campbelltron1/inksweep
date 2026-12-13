@@ -1514,3 +1514,25 @@ def test_finite_z_range_bounds_masks_across_wide_rows(monkeypatch):
     assert R._finite_z_range(z[::-1, ::-1]) == [12.5, 43.0]
     assert R._finite_z_range(z[1:]) is None
     assert R._finite_z_range(z[:0]) is None
+
+
+def test_render_samples_deep_tiles_in_batches(tmp_path, monkeypatch):
+    from scipy import ndimage
+
+    volume = make_volume(tmp_path, shape=(64, 8, 8))
+    args = (str(volume), tmp_path / "cache", 1)
+    R.ChunkStore(*args).ensure([(0, 0, 0)])
+    points = np.full((64, 64, 3), [3., 3., 32.], np.float32)
+    points[0, 0] = np.nan
+    normals = np.broadcast_to([0., 0., 1.], points.shape)
+    sample = ndimage.map_coordinates
+
+    def bounded_sample(vol, coords, **kwargs):
+        assert coords.size <= 3 * 32768
+        return sample(vol, coords, **kwargs)
+
+    monkeypatch.setattr(ndimage, "map_coordinates", bounded_sample)
+    layers = R.render_layers(points, normals, 35, args, procs=1, flip=True)
+    expected = np.broadcast_to(np.arange(49, 14, -1)[:, None, None], (35, 64, 64)).copy()
+    expected[:, 0, 0] = 0
+    np.testing.assert_array_equal(layers, expected)

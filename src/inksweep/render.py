@@ -759,18 +759,22 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
         return i0, j0, None
     lo, hi = box
     vol = store.read_box(lo[2], hi[2], lo[1], hi[1], lo[0], hi[0])
-    # Build SciPy's ZYX coordinates directly, without extra XYZ and stacked copies.
     points, normals = p[v], n[v]
-    coords = np.empty((3, len(offs), len(points)), np.float64)
-    for axis, xyz in zip(coords, (2, 1, 0)):
-        np.multiply(offs[:, None], normals[:, xyz], out=axis)
-        axis += points[:, xyz]
-        axis -= lo[xyz]
-
-    # map_coordinates returns the CT's uint8 dtype, including for fractional offsets.
-    vals = ndimage.map_coordinates(vol, coords, order=1, mode="constant", cval=0, prefilter=False)
     blk = np.zeros((len(offs),) + v.shape, np.uint8)
-    blk[:, v] = vals
+    # Reuse up to 768 KiB of ZYX coordinates, or one layer for larger custom tiles.
+    batch = max(1, 32768 // len(points))
+    coords = np.empty((3, min(batch, len(offs)), len(points)), np.float64)
+    for start in range(0, len(offs), batch):
+        offsets = offs[start:start + batch]
+        sample = coords[:, :len(offsets)]
+        for axis, xyz in zip(sample, (2, 1, 0)):
+            np.multiply(offsets[:, None], normals[:, xyz], out=axis)
+            axis += points[:, xyz]
+            axis -= lo[xyz]
+
+        # map_coordinates returns the CT's uint8 dtype, including for fractional offsets.
+        blk[start:start + batch, v] = ndimage.map_coordinates(
+            vol, sample, order=1, mode="constant", cval=0, prefilter=False)
     return i0, j0, blk
 
 
