@@ -141,16 +141,19 @@ def test_ct_planes_survive_reused_row_buffer(monkeypatch):
 def test_release_reader_maps_between_reads(tmp_path, monkeypatch, models):
     import weakref
 
+    import tifffile
+
     depths = [0, 1]
     vol, out, _ = write_case(tmp_path, np.random.default_rng(7), models, depths)
     E.map_file(out, models[-1], "blind", 1).unlink()
     surface = iox.SurfaceVolume(path=None, name="syn", layers=vol, kind="mem")
-    read = iox.read_tif
+    # Track the decoded array for both imread and explicit TiffFile reads.
+    read = tifffile.TiffFile.asarray
     decoded = []
 
-    def track(path):
+    def track(tif, *args, **kwargs):
         assert all(ref() is None for ref in decoded)
-        plane = read(path)
+        plane = read(tif, *args, **kwargs)
         decoded.append(weakref.ref(plane))
         return plane
 
@@ -162,7 +165,7 @@ def test_release_reader_maps_between_reads(tmp_path, monkeypatch, models):
         add_histogram(hist, values, villa)
 
     monkeypatch.setattr(E, "_add_reader_histogram", check_release)
-    monkeypatch.setattr(iox, "read_tif", track)
+    monkeypatch.setattr(tifffile.TiffFile, "asarray", track)
     E.compute(out, surface, E.EnsembleConfig(models, depths, depths, display_depth=0))
     assert len(decoded) > 1
     assert not E.map_file(out, "ensemble", "blind", 1).exists()
