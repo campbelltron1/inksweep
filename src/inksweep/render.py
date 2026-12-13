@@ -8,8 +8,8 @@ documentation and measured outputs; no VC3D code is used. Its author validated i
 Conventions (those of ``vc_render_tifxyz``):
 
 * a tifxyz folder holds ``x.tif``, ``y.tif``, ``z.tif`` (level-0 voxel position of each grid node; -1 = no node) and
-  ``meta.json`` with ``scale`` (grid nodes per render pixel, e.g. 0.05 = 20 px per node);
-* render pixel ``(r, c)`` samples the grid at ``((r + 0.5) * s, (c + 0.5) * s)``, ``s = scale / render_scale``,
+  ``meta.json`` with ``scale = [sx, sy]`` (grid nodes per surface voxel along columns and rows);
+* render pixel ``(r, c)`` samples the grid at ``((r + 0.5) * sy, (c + 0.5) * sx) / render_scale``,
   position bilinear between the four nodes;
 * normal: ``N = (P[r, c+1] - P[r, c-1]) x (P[r+1, c] - P[r-1, c])`` at the nearest node, normalised;
 * layer ``i`` of ``n`` samples the CT at ``(i - (n - 1) / 2) * step`` voxels along ``N`` (``--flip-normals``: along
@@ -85,19 +85,28 @@ def vertex_normals(p: np.ndarray) -> np.ndarray:
     return n
 
 
-def render_shape(p: np.ndarray, grid_scale: float, render_scale: float = 1.0) -> tuple[int, int]:
+_GridScale = float | tuple[float, float]
+
+
+def _scale_xy(grid_scale: _GridScale) -> tuple[float, float]:
+    """Accept a scalar for square grids or an (x, y) pair in tifxyz order."""
+    return grid_scale if isinstance(grid_scale, tuple) else (grid_scale, grid_scale)
+
+
+def render_shape(p: np.ndarray, grid_scale: _GridScale, render_scale: float = 1.0) -> tuple[int, int]:
     max_index = int(np.iinfo(np.intp).max)
 
-    def dimension(size: int) -> int:
-        scaled = size / grid_scale * render_scale
+    def dimension(size: int, scale: float) -> int:
+        scaled = size / scale * render_scale
         if not math.isfinite(scaled):
             # Dividing by a tiny grid scale can overflow even when the final size fits.
-            scaled = size * (render_scale / grid_scale)
+            scaled = size * (render_scale / scale)
         if not math.isfinite(scaled) or scaled > max_index:
             raise ValueError("raster dimension exceeds the NumPy index range")
         return math.floor(scaled)
 
-    height, width = dimension(p.shape[0]), dimension(p.shape[1])
+    sx, sy = _scale_xy(grid_scale)
+    height, width = dimension(p.shape[0], sy), dimension(p.shape[1], sx)
     # Bilinear interpolation creates a float64 XYZ array before casting to float32.
     bytes_per_pixel = 3 * np.dtype(np.float64).itemsize
     if height * width > max_index // bytes_per_pixel:
@@ -105,11 +114,12 @@ def render_shape(p: np.ndarray, grid_scale: float, render_scale: float = 1.0) ->
     return height, width
 
 
-def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.ndarray, grid_scale: float,
+def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.ndarray, grid_scale: _GridScale,
                       render_scale: float = 1.0, pix_off: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
     """3D points (bilinear) and unit normals (nearest node) for render pixels ``rows x cols``; NaN where invalid."""
-    s = grid_scale / render_scale
-    gr = (rows.astype(np.float64) + pix_off) * s
+    sx, sy = _scale_xy(grid_scale)
+    gr = (rows.astype(np.float64) + pix_off) * (sy / render_scale)
+    s = sx / render_scale
     gc = (cols.astype(np.float64) + pix_off) * s
     GR, GC = np.meshgrid(gr, gc, indexing="ij")
     r0 = np.floor(GR).astype(np.int64)
@@ -1207,7 +1217,7 @@ def _publish_render_snapshot(out: Path, mesh_snapshot: Path, layers: np.ndarray,
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _plan_blocks(p: np.ndarray, n: np.ndarray, height: int, width: int, grid_scale: float,
+def _plan_blocks(p: np.ndarray, n: np.ndarray, height: int, width: int, grid_scale: _GridScale,
                  render_scale: float, every: int = 1) -> Iterable[tuple[np.ndarray, np.ndarray]]:
     """Sample global pixel coordinates in blocks aligned with plan_chunks' 64-pixel tiles."""
     span = 128 * every
@@ -1263,12 +1273,16 @@ def _render_from_mesh(a: argparse.Namespace, out: Path, mesh: Path, t0: float) -
     p, valid, meta = load_tifxyz(mesh)
     del valid
     scale = meta.get("scale") if isinstance(meta, dict) else None
+    error = "tifxyz meta.json scale must contain one or two finite positive grid scales"
+    if not isinstance(scale, list) or len(scale) not in (1, 2) or any(isinstance(v, bool) for v in scale):
+        raise SystemExit(error)
     try:
-        gs = float(scale[0]) if isinstance(scale, list) and scale else math.nan
+        # Older single-value metadata describes a square grid.
+        gs = float(scale[0]), float(scale[-1])
     except (TypeError, ValueError, OverflowError):
-        gs = math.nan
-    if not math.isfinite(gs) or gs <= 0:
-        raise SystemExit("tifxyz meta.json scale must start with a finite positive grid scale")
+        raise SystemExit(error) from None
+    if not all(math.isfinite(v) and v > 0 for v in gs):
+        raise SystemExit(error)
     try:
         H, W = render_shape(p, gs, a.render_scale)
     except ValueError as exc:

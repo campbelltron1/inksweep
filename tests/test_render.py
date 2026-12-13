@@ -994,6 +994,41 @@ def test_render_rejects_unrepresentable_raster(tmp_path, monkeypatch, scale, pla
     assert not output.exists()
 
 
+@pytest.mark.parametrize("sx, sy", [(1 / 32, 1 / 64), (1 / 64, 1 / 32)])
+def test_render_axis_scales(tmp_path, capsys, sx, sy):
+    from inksweep.cli import main
+
+    # Span multiple plan tiles and more than 65536 pixels in the full render.
+    mesh = make_mesh(tmp_path, rows=10, cols=14, step=4, z0=2)
+    (mesh / "meta.json").write_text(json.dumps({"scale": [sx, sy]}))
+    ramp = np.broadcast_to(np.arange(88, dtype=np.uint8)[None, :, None], (5, 88, 100)).copy()
+    volume = iox.write_zarr_layers(tmp_path / "vol.zarr", ramp)
+    output = tmp_path / "out"
+    args = ["render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+            "--out", str(output), "--voxel-um", "8", "--render-scale", "0.5",
+            "--normal-sign", "keep", "--layers", "1", "--procs", "1", "--fetch-workers", "1"]
+    assert main([*args, "--plan-only"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    h, w = int(10 * 0.5 / sy), int(14 * 0.5 / sx)
+    assert plan["render_hw"] == [h, w]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[0]) == plan
+
+    # CT intensity is Y. Nearest nodes on the border have no normal.
+    row = (np.arange(h)[:, None] + 0.5) * sy / 0.5
+    col = (np.arange(w) + 0.5) * sx / 0.5
+    inner = (np.rint(row) > 0) & (np.rint(row) < 9) & (np.rint(col) > 0) & (np.rint(col) < 13)
+    expected = np.where(inner, np.floor(40 + 4 * row + 0.5), 0)
+    np.testing.assert_array_equal(iox.open_surface(output).read()[0], expected)
+
+
+def test_render_axis_scale_range():
+    p = np.zeros((5, 6, 3))
+    assert R.render_shape(p, (2e-308, 1e-308), 1e-308) == (5, 3)
+    with pytest.raises(ValueError, match="raster dimension"):
+        R.render_shape(p, (1, 1e-308))
+
+
 def test_render_shape_with_equal_tiny_scales():
     assert R.render_shape(np.zeros((5, 5, 3)), 1e-308, 1e-308) == (5, 5)
 
@@ -1020,6 +1055,13 @@ def test_render_accepts_single_pixel_raster(tmp_path, capsys):
     {"scale": [-0.25, 0.25]},
     {"scale": [float("nan"), 0.25]},
     {"scale": [float("inf"), 0.25]},
+    {"scale": [0.25, None]},
+    {"scale": [0.25, 0]},
+    {"scale": [0.25, -1]},
+    {"scale": [0.25, float("nan")]},
+    {"scale": [0.25, float("inf")]},
+    {"scale": [0.25, True]},
+    {"scale": [0.25, 0.5, 1]},
 ])
 def test_render_rejects_invalid_mesh_scale(tmp_path, metadata):
     from inksweep.cli import main
