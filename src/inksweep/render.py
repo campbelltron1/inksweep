@@ -230,9 +230,11 @@ class ChunkStore:
     """Level-0 chunks of an OME-Zarr v2 uint8 volume (local folder or HTTPS URL), cached on disk.
 
     404 = absent (listed in ``.absent``, never written as zeros). Retry transient fetch errors.
+    Sampling only reads cached boxes, so it can skip loading the fetch history in each process.
     """
 
-    def __init__(self, volume: str, cache: str | os.PathLike, workers: int = 32, level: str = "0") -> None:
+    def __init__(self, volume: str, cache: str | os.PathLike, workers: int = 32, level: str = "0",
+                 *, load_absent: bool = True) -> None:
         if workers < 1:
             raise ValueError("fetch workers must be positive")
         self.volume = volume.rstrip("/")
@@ -293,7 +295,7 @@ class ChunkStore:
         self.cache.mkdir(parents=True, exist_ok=True)
         self.absent_file = self.cache / ".absent"
         self._check_cache_source()
-        self.absent = set(self.absent_file.read_text().split()) if self.absent_file.exists() else set()
+        self.absent = set(self.absent_file.read_text().split()) if load_absent and self.absent_file.exists() else set()
         self.lock = threading.Lock()
         self.fetched_bytes = 0
 
@@ -779,7 +781,7 @@ def _render_worker_tile(store_args: tuple, args: tuple) -> tuple[int, int, Optio
     global _worker_store
     # Open lazily so metadata errors are reported as task failures.
     if _worker_store is None:
-        _worker_store = ChunkStore(*store_args)
+        _worker_store = ChunkStore(*store_args, load_absent=False)
     return _render_tile(_worker_store, args)
 
 
@@ -869,7 +871,7 @@ def render_layers(pts: np.ndarray, nrm: np.ndarray, n_layers: int, store_args: t
                         out[:, i0:i0 + blk.shape[1], j0:j0 + blk.shape[2]] = blk
                 pending.update(pool.submit(render_tile, job) for job in islice(remaining, len(completed)))
     else:
-        store = ChunkStore(*store_args)
+        store = ChunkStore(*store_args, load_absent=False)
         for job in remaining:
             i0, j0, blk = _render_tile(store, job)
             if blk is not None:

@@ -210,6 +210,28 @@ def test_render_rejects_nonpositive_tile_sizes(tmp_path, tile, operation):
             R.render_layers(points, points, 1, store_args, tile=tile, procs=1)
 
 
+@pytest.mark.parametrize("procs", [1, 2])
+def test_sampling_skips_fetch_history(tmp_path, monkeypatch, procs):
+    from pathlib import Path
+
+    volume = make_volume(tmp_path, shape=(4, 4, 4))
+    args = (str(volume), tmp_path / "cache", 1)
+    store = R.ChunkStore(*args)
+    store.ensure([(0, 0, 0)])
+    store.absent_file.write_text("0.0.1\n")
+    assert R.ChunkStore(*args).absent == {"0.0.1"}
+    read_text = Path.read_text
+
+    def checked_read(path, *args, **kwargs):
+        assert path != store.absent_file
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", checked_read)
+    points = np.array([[[1., 1., 1.], [1., 1., 2.]]])
+    layers = R.render_layers(points, np.zeros_like(points), 1, args, tile=1, procs=procs)
+    np.testing.assert_array_equal(layers, [[[1, 2]]])
+
+
 def test_parallel_render_preserves_layer_samples(tmp_path):
     volume = make_volume(tmp_path, shape=(32, 64, 64))
     points = np.array([[[40., 40., 22.], [41., 40., 23.], [42., 40., 24.], [-2., 40., 22.]],
