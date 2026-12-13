@@ -34,14 +34,28 @@ def _csv(s: Optional[str]) -> list[str]:
     return [t for t in (s or "").split(",") if t]
 
 
-def _pairs(values: Sequence[str]) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for v in values or ():
-        name, _, rest = v.partition("=")
-        if not rest:
-            raise SystemExit(f"expected NAME=VALUE, got {v!r}")
-        out[name] = rest.split(",")
+def _pairs(option: str, values: Sequence[str], readers: Sequence[str]) -> dict[str, str]:
+    out = {}
+    for value in values:
+        name, _, rest = value.partition("=")
+        if not name or not rest:
+            raise SystemExit(f"{option}: expected NAME=VALUE, got {value!r}")
+        if name not in readers:
+            raise SystemExit(f"{option}: reader {name!r} is not selected (selected: {', '.join(readers)})")
+        if name in out:
+            raise SystemExit(f"{option}: duplicate override for reader {name!r}")
+        out[name] = rest
     return out
+
+
+def _sizes(option: str, values: Sequence[str], readers: Sequence[str]) -> dict[str, int]:
+    sizes = {}
+    for name, value in _pairs(option, values, readers).items():
+        try:
+            sizes[name] = int(value)
+        except ValueError:
+            raise SystemExit(f"{option}: expected one integer for reader {name!r}, got {value!r}") from None
+    return sizes
 
 
 def _range(s: Optional[str]) -> Optional[tuple[int, int]]:
@@ -245,14 +259,20 @@ def cmd_run(a: argparse.Namespace) -> int:
                       resample_threads=a.resample_threads, max_gpu_mem_gb=a.max_gpu_mem_gb)
     devices = [f"cuda:{g}" for g in _csv(a.gpus)] if a.gpus else [a.device]
     overrides: dict = {}
-    for k, v in _pairs(a.tile).items():
-        overrides.setdefault(k, {}).update(tile=int(v[0]), stride="auto")
-    for k, v in _pairs(a.stride).items():
-        overrides.setdefault(k, {})["stride"] = int(v[0])
+    for name, tile in _sizes("--tile", a.tile, readers).items():
+        overrides[name] = dict(tile=tile, stride="auto")
+    for name, stride in _sizes("--stride", a.stride, readers).items():
+        overrides.setdefault(name, {})["stride"] = stride
+    checkpoints = {}
+    for name, value in _pairs("--checkpoint", a.checkpoint, readers).items():
+        paths = value.split(",")
+        if not all(paths):
+            raise SystemExit(f"--checkpoint: empty path for reader {name!r}")
+        checkpoints[name] = paths
     ens = None if a.no_ensemble else _ensemble_cfg(a, readers, d)
     ink = run(a.surface, a.out, readers, cfg, plugins=a.plugin, ckpt_dir=a.ckpt_dir, download=not a.no_download,
               devices=devices, phase_mask_spec=a.phase_mask, voxel_um=a.voxel_um,
-              explicit_checkpoints=_pairs(a.checkpoint), overrides=overrides, ensemble_cfg=ens,
+              explicit_checkpoints=checkpoints, overrides=overrides, ensemble_cfg=ens,
               command=" ".join(shlex.quote(t) for t in sys.argv), name=a.name)
     t = ink["timings"]
     print(json.dumps(dict(out=a.out, maps=len([m for m in ink["maps"] if not m.get("skipped")]),
