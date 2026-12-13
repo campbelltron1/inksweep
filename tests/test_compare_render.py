@@ -192,6 +192,30 @@ def test_sparse_ct_fill_and_padding(tmp_path):
     np.testing.assert_array_equal(rendered[0, 0], expected[1, 1])
 
 
+def test_coarse_check_batches_missing_keys(tmp_path):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 6), dtype=np.uint8), chunks=(2, 2, 2))
+    coarse = src / "1"
+    (coarse / "0" / "0").mkdir(parents=True)
+    meta = json.loads((src / "0" / ".zarray").read_text())
+    meta.update(shape=[1, 1, 3], chunks=[1, 1, 3], fill_value=71)
+    (coarse / ".zarray").write_text(json.dumps(meta))
+    (coarse / "0" / "0" / "0").write_bytes(bytes([71, 0, 29]))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    empty, first, second = [(0, 0, x) for x in range(3)]
+    store.absent.update(map(store.key, [empty, first, second]))
+
+    def keys():
+        for _ in range(1023):
+            yield empty
+        yield first
+        # Check the first batch before consuming the rest of the plan.
+        assert (store.cache / "level1" / "0" / "0" / "0").is_file()
+        yield second
+        yield first
+
+    assert R.check_absent_against_coarse(store, keys(), level=1) == ["0/0/1", "0/0/2", "0/0/1"]
+
+
 def test_coarse_check_reuses_one_chunk_at_a_time(tmp_path, monkeypatch):
     import weakref
 

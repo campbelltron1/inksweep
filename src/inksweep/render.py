@@ -476,16 +476,24 @@ class _CoarseStore(ChunkStore):
         return data
 
 
-def check_absent_against_coarse(store: ChunkStore, keys: Sequence[tuple[int, int, int]], level: int = 5) -> list:
+def check_absent_against_coarse(store: ChunkStore, keys: Iterable[tuple[int, int, int]], level: int = 5) -> list:
     """Absent level-0 chunks under which the coarse level shows data (fetch failures, not empty space)."""
-    absent = [c for c in keys if store.key(c) in store.absent]
-    if not absent:
-        return []
-    coarse = _CoarseStore(store.volume, store.cache / f"level{level}", workers=store.workers, level=str(level))
+    absent = (c for c in keys if store.key(c) in store.absent)
+    coarse = None
+    bad = []
+    # Bound temporary boxes and fetch sets even when most of the plan is absent.
+    while batch := list(islice(absent, 1024)):
+        if coarse is None:
+            coarse = _CoarseStore(store.volume, store.cache / f"level{level}", workers=store.workers, level=str(level))
+        bad.extend(_check_coarse_batch(store, coarse, batch, level))
+    return bad
+
+
+def _check_coarse_batch(store: ChunkStore, coarse: _CoarseStore, batch: list[tuple[int, int, int]], level: int) -> list:
     f = 2 ** level
     boxes = []
     need = set()
-    for c in absent:
+    for c in batch:
         start = [index * chunk for index, chunk in zip(c, store.chunks)]
         stop = [min(origin + chunk, size) for origin, chunk, size in zip(start, store.chunks, store.shape)]
         lo = [origin // f for origin in start]
