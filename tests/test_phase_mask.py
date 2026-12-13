@@ -95,3 +95,35 @@ def test_extra_node_mask_fields_are_not_silently_ignored(tmp_path):
     np.savez(path, source=np.array([[1]]))
     with pytest.raises(ValueError, match="expected phase mask"):
         load_phase_mask(f"npz:{path}:1:20:4", (4, 5))
+
+
+@pytest.mark.parametrize("kind", ["strip", "tile", "series", "shape"])
+def test_invalid_tiff_mask_fails_before_decode(tmp_path, monkeypatch, kind):
+    path = tmp_path / "mask.tif"
+    mask = np.ones((32, 32), dtype=np.uint8)
+    if kind == "series":
+        with tifffile.TiffWriter(path) as tif:
+            tif.write(mask)
+            tif.write(1 - mask)
+    elif kind == "shape":
+        tifffile.imwrite(path, mask[:16])
+    else:
+        tile = (16, 16) if kind == "tile" else None
+        tifffile.imwrite(path, mask, compression="lzw", tile=tile)
+        with tifffile.TiffFile(path) as tif:
+            page = tif.pages[0]
+            end = page.dataoffsets[-1] + page.databytecounts[-1]
+        path.write_bytes(path.read_bytes()[:end - 1])
+
+    monkeypatch.setattr(tifffile.TiffFile, "asarray", lambda *a, **kw: pytest.fail("decoded invalid mask"))
+    with pytest.raises(ValueError, match=r"mask\.tif.*(truncated|single|!= render)"):
+        load_phase_mask(f"tif:{path}", mask.shape)
+
+
+def test_tiff_mask_uses_full_resolution_pyramid(tmp_path):
+    path = tmp_path / "mask.tif"
+    data = np.arange(48, dtype=np.uint8).reshape(6, 8)
+    with tifffile.TiffWriter(path) as tif:
+        tif.write(data, subifds=1)
+        tif.write(data[::2, ::2], subfiletype=1)
+    np.testing.assert_array_equal(load_phase_mask(f"tif:{path}", data.shape), data != 0)

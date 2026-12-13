@@ -247,7 +247,17 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
     elif kind == "tif":
         import tifffile
 
-        mask = tifffile.imread(rest)
+        with tifffile.TiffFile(rest) as tif:
+            if len(tif.pages) != 1 or len(tif.series) != 1:
+                raise ValueError(f"{rest}: expected a single phase mask image")
+            if tif.series[0].shape != (h, w):
+                raise ValueError(f"{rest}: phase mask {tif.series[0].shape} != render {(h, w)}")
+            # A short strip padded with zeros silently selects the first phase.
+            page = tif.pages[0]
+            size = tif.filehandle.size
+            if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+                raise ValueError(f"{rest}: truncated TIFF phase mask")
+            mask = tif.asarray()
     else:
         raise ValueError(f"unknown phase-mask spec {spec!r} (npz:, npy: or tif:)")
     if mask.shape != (h, w):
