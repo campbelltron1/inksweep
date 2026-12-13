@@ -1824,6 +1824,18 @@ def test_select_checks_mask_values_before_surface_read(tmp_path, monkeypatch, va
         S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=mask)
 
 
+@pytest.mark.parametrize("hidden", [0, 255, np.nan])
+def test_select_rejects_masked_pixels_before_surface_read(tmp_path, monkeypatch, hidden):
+    source = surface()
+    cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")
+    labels = np.ma.zeros((source.height, source.width), dtype=type(hidden))
+    labels[0, 0] = hidden
+    labels[0, 0] = np.ma.masked
+    monkeypatch.setattr(source, "read", lambda: pytest.fail("read before checking masked pixels"))
+    with pytest.raises(ValueError, match="phase mask.*masked"):
+        S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=labels)
+
+
 def test_resume_accepts_equivalent_boolean_mask_bytes(tmp_path):
     source = surface()
     cfg = S.SweepConfig(depths=[0], orientations=("reverse",),
@@ -1843,12 +1855,15 @@ def test_resume_accepts_equivalent_boolean_mask_bytes(tmp_path):
     assert labels[0, 0] == 255
 
 
-def test_select_snapshots_numeric_mask_in_render_order(tmp_path):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_select_snapshots_numeric_mask_in_render_order(tmp_path, wrapped):
     source = surface()
     cfg = S.SweepConfig(depths=[0], phases=((0, 0), (8, 12)), phase_merge="select")
     mask = np.zeros((source.height, source.width), dtype=np.float32, order="F")
     mask[::2, ::3] = -0.5
     expected = mask != 0
+    if wrapped:
+        mask = np.ma.array(mask, mask=False)
     sweep = S.Sweep(source, tmp_path, cfg, device="cpu", phase_mask=mask)
     mask.fill(0)
     assert sweep.phase_mask.flags.c_contiguous

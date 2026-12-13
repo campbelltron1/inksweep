@@ -375,6 +375,9 @@ class Sweep:
         if cfg.phase_merge == "select":
             if phase_mask is None or phase_mask.shape != (surface.height, surface.width):
                 raise ValueError("a select merge needs a phase mask of the render shape")
+            if np.ma.is_masked(phase_mask):
+                raise ValueError("phase mask has masked pixels. Fill them with 0 or 1 before selecting a phase")
+            phase_mask = np.asarray(phase_mask)
             if phase_mask.dtype.kind not in "buifc":
                 raise ValueError(f"expected a numeric phase mask, got {phase_mask.dtype}")
             if phase_mask.dtype.kind in "fc":
@@ -387,7 +390,7 @@ class Sweep:
             else:
                 # A bool copy can preserve noncanonical true bytes (e.g. 255).
                 # Hash the selection, independent of its underlying byte values.
-                self.phase_mask = np.not_equal(np.asarray(phase_mask), 0, order="C")
+                self.phase_mask = np.not_equal(phase_mask, 0, order="C")
             self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
         self.cfg = cfg
         # Keep the ordered checkpoint identities stable across writes and resumes.
