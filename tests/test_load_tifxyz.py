@@ -76,3 +76,31 @@ def test_sparse_mesh_preserves_isolated_nodes(tmp_path):
     np.testing.assert_array_equal(valid, expected)
     np.testing.assert_array_equal(p[valid], points[expected])
     assert np.isnan(p[~valid]).all()
+
+
+@pytest.mark.parametrize("case", ["series", "palette", "complex", "truncated"])
+def test_reject_ambiguous_or_incomplete_plane(tmp_path, case):
+    plane = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    for axis in "xz":
+        tifffile.imwrite(tmp_path / f"{axis}.tif", plane)
+    (tmp_path / "meta.json").write_text("{}")
+    path = tmp_path / "y.tif"
+    if case == "series":
+        with tifffile.TiffWriter(path) as tif:
+            tif.write(plane)
+            tif.write(plane + 1)
+    elif case == "palette":
+        palette = np.tile(np.arange(255, -1, -1, dtype=np.uint16) * 257, (3, 1))
+        tifffile.imwrite(path, plane, photometric="palette", colormap=palette)
+    elif case == "complex":
+        tifffile.imwrite(path, plane.astype(np.complex64) + 1j)
+    else:
+        tifffile.imwrite(path, plane, compression="lzw")
+        with tifffile.TiffFile(path) as tif:
+            page = tif.pages[0]
+            end = page.dataoffsets[-1] + page.databytecounts[-1]
+        with path.open("r+b") as stream:
+            stream.truncate(end - 16)
+
+    with pytest.raises(ValueError, match=r"y\.tif"):
+        render.load_tifxyz(tmp_path)

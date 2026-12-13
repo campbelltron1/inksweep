@@ -57,13 +57,26 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
     d = Path(folder)
     # Copy each plane into the final array before decoding the next one.
     for i, axis in enumerate("xyz"):
-        plane = tifffile.imread(d / f"{axis}.tif")
-        if plane.ndim != 2:
-            raise ValueError(f"{axis}.tif has shape {plane.shape}, expected a 2D coordinate plane")
+        path = d / f"{axis}.tif"
+        with tifffile.TiffFile(path) as tif:
+            # imread defaults to the first series and returns palette indices unchanged.
+            if len(tif.series) != 1:
+                raise ValueError(f"{path}: expected one coordinate plane")
+            shape = tif.series[0].shape
+            if len(shape) != 2 or len(tif.pages) != 1:
+                raise ValueError(f"{path} has shape {shape}, expected a single 2D coordinate plane")
+            if i and shape != p.shape[:-1]:
+                raise ValueError(f"{path} has shape {shape}, expected {p.shape[:-1]} to match x.tif")
+            page = tif.pages[0]
+            if page.photometric == tifffile.PHOTOMETRIC.PALETTE or page.dtype.kind == "c":
+                raise ValueError(f"{path}: expected real coordinate values")
+            # A decoder can silently pad a truncated strip with zeros.
+            size = tif.filehandle.size
+            if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+                raise ValueError(f"{path}: truncated coordinate data")
+            plane = tif.asarray()
         if i == 0:
-            p = np.empty((*plane.shape, 3), np.float32)
-        elif plane.shape != p.shape[:-1]:
-            raise ValueError(f"{axis}.tif has shape {plane.shape}, expected {p.shape[:-1]} to match x.tif")
+            p = np.empty((*shape, 3), np.float32)
         p[..., i] = plane
         del plane
     meta = json.loads((d / "meta.json").read_text())
