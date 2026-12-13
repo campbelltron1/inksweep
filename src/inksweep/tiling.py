@@ -45,7 +45,10 @@ def sliding_grid(height: int, width: int, tile: int, stride: int) -> np.ndarray:
     """Tile origins ``(y, x)``, int64 ``[N, 2]``, row-major (y outer, x inner) like villa's ``iter_blocks``."""
     ys = sliding_positions(height, tile, stride)
     xs = sliding_positions(width, tile, stride)
-    grid = np.array([(y, x) for y in ys for x in xs], dtype=np.int64)
+    # Broadcast each axis into the output instead of building a Python tuple per tile.
+    grid = np.empty((len(ys), len(xs), 2), dtype=np.int64)
+    grid[:, :, 0] = np.asarray(ys)[:, None]
+    grid[:, :, 1] = xs
     return grid.reshape(-1, 2)
 
 

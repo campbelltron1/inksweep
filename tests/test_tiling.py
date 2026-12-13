@@ -55,8 +55,10 @@ def test_sliding_grid_covers_every_pixel(h, w):
         cover[y:y + tile, x:x + tile] += 1
     assert (cover[:h, :w] >= 1).all()
     assert (grid[:, 0] + min(tile, h) <= max(h, tile)).all()
-    ys = sorted(set(grid[:, 0].tolist()))
-    assert grid.tolist() == [[y, x] for y in ys for x in sorted(set(grid[:, 1].tolist()))]   # row-major
+    ys = villa_sliding_1d(h, tile, stride)
+    xs = villa_sliding_1d(w, tile, stride)
+    assert grid.dtype == np.int64 and grid.flags.c_contiguous
+    assert grid.tolist() == [[y, x] for y in ys for x in xs]   # row-major
 
 
 def test_inside_mask_positions_match_v8in():
