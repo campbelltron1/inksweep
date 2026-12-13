@@ -52,6 +52,11 @@ def _preprocess(stack: torch.Tensor) -> torch.Tensor:
     """uint8 ``[B, 24, 64, 64]`` -> float32, clipped to 0..200 and scaled by float32(1/255)."""
     if stack.ndim == 3:
         stack = stack[None]
+    # For large CPU groups, clip in the private float output to avoid another byte per voxel.
+    # Clipping bytes first is faster for small groups.
+    if stack.device.type == "cpu" and stack.dtype == torch.uint8 and stack.ndim == 4:
+        if len(stack) >= 32 and min(stack.shape[1:]) > 1:
+            return stack.resolve_neg().float().clamp_max_(CLIP_MAX).mul_(1.0 / 255.0)
     return torch.clamp(stack, 0, CLIP_MAX).to(torch.float32).mul_(1.0 / 255.0)
 
 
