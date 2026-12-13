@@ -127,3 +127,23 @@ def test_tiff_mask_uses_full_resolution_pyramid(tmp_path):
         tif.write(data, subifds=1)
         tif.write(data[::2, ::2], subfiletype=1)
     np.testing.assert_array_equal(load_phase_mask(f"tif:{path}", data.shape), data != 0)
+
+
+@pytest.mark.parametrize("kind", ["npy", "tif"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_nonfinite_mask_cannot_select_second_phase(tmp_path, kind, bad):
+    path = tmp_path / f"mask.{kind}"
+    data = np.array([[0, 1], [0, bad]], dtype=np.float32)
+    (np.save if kind == "npy" else tifffile.imwrite)(path, data)
+    with pytest.raises(ValueError, match=rf"mask\.{kind}.*non-finite"):
+        load_phase_mask(f"{kind}:{path}", data.shape)
+
+
+@pytest.mark.parametrize("kind", ["npy", "tif"])
+def test_finite_float_mask_selects_nonzero_pixels(tmp_path, kind):
+    path = tmp_path / f"mask.{kind}"
+    data = np.array([[0.0, -0.0], [1.0, -0.25]], dtype=np.float32)
+    (np.save if kind == "npy" else tifffile.imwrite)(path, data)
+    mask = load_phase_mask(f"{kind}:{path}", data.shape)
+    assert mask.dtype == bool
+    np.testing.assert_array_equal(mask, data != 0)

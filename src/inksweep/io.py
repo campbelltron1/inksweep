@@ -262,6 +262,12 @@ def load_phase_mask(spec: str, shape: tuple[int, int]) -> np.ndarray:
         raise ValueError(f"unknown phase-mask spec {spec!r} (npz:, npy: or tif:)")
     if mask.shape != (h, w):
         raise ValueError(f"phase mask {mask.shape} != render {(h, w)}")
+    if mask.dtype.kind in "fc":
+        # NaN and infinities are truthy. Reuse the finite check as the output buffer.
+        selected = np.isfinite(mask)
+        if not selected.all():
+            raise ValueError(f"{rest}: phase mask contains non-finite values")
+        return np.not_equal(mask, 0, out=selected)
     return mask.astype(bool, copy=False)
 
 
