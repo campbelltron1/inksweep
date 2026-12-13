@@ -309,7 +309,7 @@ def cmd_compare(a: argparse.Namespace) -> int:
     print(cmp.markdown_table(report, limit=20))
     s = report["summary"]
     print(f"ACCEPTANCE: {'PASS' if s['all_passed'] else 'FAIL'} ({s['passed']}/{s['maps']} maps; "
-          f"r >= {a.r_min}, max |diff| <= {a.max_diff * 255:.0f}/255)")
+          f"r >= {a.r_min}, max |diff| <= {cmp.format_diff_limit(a.max_diff)})")
     return 0 if s["all_passed"] else 1
 
 

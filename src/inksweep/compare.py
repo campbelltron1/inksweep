@@ -454,6 +454,14 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     return n
 
 
+def format_diff_limit(limit: float) -> str:
+    """Show the actual threshold, even when it falls between two grey levels."""
+    levels = float(limit) * 255
+    if not math.isfinite(levels):
+        return str(limit)
+    return f"{levels:.15g}/255"
+
+
 def markdown_table(report: dict, limit: int = 40) -> str:
     # Saved reports use JSON null for an unavailable measurement.
     def metric(value):
@@ -465,9 +473,10 @@ def markdown_table(report: dict, limit: int = 40) -> str:
 
     s = report["summary"]
     criteria = s["criteria"]
+    limit_text = format_diff_limit(metric(criteria["max_abs_diff"]))
     lines = [f"maps {s['maps']}, compared {s['compared']}, passed {s['passed']}, missing {s['missing']}; "
              f"worst r {metric(s['worst_r']):.6f}, worst max |diff| {metric(s['worst_max_abs_diff']) * 255:.0f}/255; "
-             f"criteria r >= {metric(criteria['r_min'])}, max |diff| <= {metric(criteria['max_abs_diff']) * 255:.0f}/255",
+             f"criteria r >= {metric(criteria['r_min'])}, max |diff| <= {limit_text}",
              "", "| reader | side | d | r | max abs diff | equal px | pass |", "|---|---|---|---|---|---|---|"]
     rows = sorted(report["maps"], key=order)
     for r in rows[:limit]:

@@ -782,3 +782,16 @@ def test_reference_layer_count_checked_before_io(tmp_path, layers):
         with pytest.raises(ValueError, match="n_layers must be a positive integer"):
             operation(tmp_path, ref, "sample", ["hecate"], [0], n_layers=layers)
     assert not ref.exists()
+
+
+@pytest.mark.parametrize("limit, expected", [(0.75 / 255, "0.75/255"), (0.999 / 255, "0.999/255"),
+                                             (1 / 255, "1/255"), (1.25 / 255, "1.25/255"), (1e308, "1e+308")])
+def test_fractional_limit_in_both_comparison_summaries(tmp_path, capsys, limit, expected):
+    # Only the criteria are known when the map is missing.
+    assert cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+                     "--depths=0", "--max-diff", str(limit)]) == 1
+    text = f"max |diff| <= {expected}"
+    assert capsys.readouterr().out.count(text) == 2
+    assert text in (tmp_path / "compare.md").read_text()
+    report = json.loads((tmp_path / "compare.json").read_text())
+    assert report["summary"]["criteria"]["max_abs_diff"] == limit
