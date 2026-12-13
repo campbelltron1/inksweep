@@ -18,9 +18,9 @@ before it is imported; nothing of it is copied into inksweep.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
-import sys
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -35,21 +35,16 @@ CODE_SHA256 = "c232c18a1a86cfb91257a00db13288202bb8ae33732ba26f7291a9b8adb8da59"
 
 
 def import_hecate(code_path: str | os.PathLike) -> Any:
-    """Import the released ``hecate.py`` (after checking its sha256) as module ``hecate_released``."""
-    from .checkpoints import sha256_file
-
+    """Load the pinned Hecate source in a private module."""
     code_path = Path(code_path)
-    got = sha256_file(code_path)
+    source = code_path.read_bytes()
+    got = hashlib.sha256(source).hexdigest()
     if got != CODE_SHA256:
         raise RuntimeError(f"{code_path}: sha256 {got} != pinned {CODE_SHA256}")
-    name = "hecate_released"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, str(code_path))
+    spec = importlib.util.spec_from_file_location("hecate_released", str(code_path))
     module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    sys.modules[name] = module
+    # Execute the same bytes we checked, bypassing both sys.modules and cached bytecode.
+    exec(compile(source, str(code_path), "exec", dont_inherit=True), module.__dict__)
     return module
 
 
