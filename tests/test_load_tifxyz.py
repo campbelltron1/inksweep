@@ -58,3 +58,21 @@ def test_single_row_or_column(tmp_path, shape):
     p, valid, _ = render.load_tifxyz(tmp_path)
     assert p.shape == (*shape, 3)
     assert valid.shape == shape and valid.all()
+
+
+def test_sparse_mesh_preserves_isolated_nodes(tmp_path):
+    points = np.zeros((2, 65539, 3), np.float32)
+    points[0, 65534:] = [[0, 0, 2], [-1, 3, 4], [5, 6, 7], [np.inf, 1, 2], [0, 8, 0]]
+    points[1, 0] = [np.nan, 8, 9]
+    points[1, -1] = [3, np.inf, -1]
+    for axis, plane in zip("xyz", np.moveaxis(points, -1, 0)):
+        tifffile.imwrite(tmp_path / f"{axis}.tif", plane)
+    (tmp_path / "meta.json").write_text("{}")
+
+    p, valid, _ = render.load_tifxyz(tmp_path)
+    expected = np.zeros(points.shape[:2], bool)
+    expected[0, 65534::2] = True
+    expected[1, -1] = True
+    np.testing.assert_array_equal(valid, expected)
+    np.testing.assert_array_equal(p[valid], points[expected])
+    assert np.isnan(p[~valid]).all()

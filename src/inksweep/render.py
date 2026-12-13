@@ -69,7 +69,8 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
     meta = json.loads((d / "meta.json").read_text())
     x, y, z = np.moveaxis(p, -1, 0)
     valid = (x != -1) & np.isfinite(x) & ~((x == 0) & (y == 0) & (z == 0))
-    p[~valid] = np.nan
+    # Boolean indexing allocates two index arrays proportional to the number of holes.
+    np.copyto(p, np.nan, where=~valid[..., None])
     return p, valid, meta
 
 
