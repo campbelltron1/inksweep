@@ -16,11 +16,26 @@ def test_load_mixed_coordinate_planes(tmp_path):
 
     p, valid, meta = render.load_tifxyz(tmp_path)
     expected = np.stack((x, y, z), axis=-1).astype(np.float32)
-    expected[:, :2] = np.nan
+    keep = np.array([[False, False, True, False], [False, False, False, False]])
+    expected[~keep] = np.nan
     assert p.dtype == np.float32
     np.testing.assert_array_equal(p, expected)
-    np.testing.assert_array_equal(valid, [[False, False, True, True]] * 2)
+    np.testing.assert_array_equal(valid, keep)
     assert meta == {"scale": [0.5, 0.5]}
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_missing_coordinate_invalidates_whole_node(tmp_path, axis):
+    points = np.ones((1, 7, 3), np.float32)
+    points[0, :, axis] = [-1, -0.25, np.nan, np.inf, -np.inf, 0, 2]
+    for name, plane in zip("xyz", np.moveaxis(points, -1, 0)):
+        tifffile.imwrite(tmp_path / f"{name}.tif", plane)
+    (tmp_path / "meta.json").write_text("{}")
+
+    p, valid, _ = render.load_tifxyz(tmp_path)
+    np.testing.assert_array_equal(valid, [[False] * 5 + [True, True]])
+    assert np.isnan(p[0, :5]).all()
+    np.testing.assert_array_equal(p[0, 5:], points[0, 5:])
 
 
 @pytest.mark.parametrize("axis", ["y", "z"])
@@ -72,7 +87,6 @@ def test_sparse_mesh_preserves_isolated_nodes(tmp_path):
     p, valid, _ = render.load_tifxyz(tmp_path)
     expected = np.zeros(points.shape[:2], bool)
     expected[0, 65534::2] = True
-    expected[1, -1] = True
     np.testing.assert_array_equal(valid, expected)
     np.testing.assert_array_equal(p[valid], points[expected])
     assert np.isnan(p[~valid]).all()
