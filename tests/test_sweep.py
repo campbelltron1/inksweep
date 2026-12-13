@@ -186,6 +186,29 @@ def test_box_counts_clips_tiles_and_preserves_mask(tmp_path, dtype):
     assert torch.equal(mask, original)
 
 
+@pytest.mark.parametrize("pad", [(0, 0), (45, 0), (0, 39), (45, 39)])
+def test_native_occupancy_reuses_unpadded_mask(tmp_path, monkeypatch, pad):
+    vol = np.zeros((11, 49, 57), dtype=np.uint8)
+    vol[0, 0, 0] = vol[-1, -1, -1] = 255  # occupied only outside the current window
+    spec = fake_spec()
+    spec.skip_empty = "none"
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    canvas = sweep.canvas(spec, 0, "forward", pad)
+    count = sweep._box_counts
+
+    def check_mask(mask, origins, tile):
+        assert mask is sweep.occupancy
+        return count(mask, origins, tile)
+
+    monkeypatch.setattr(sweep, "_box_counts", check_mask)
+    batches = sweep.tile_batches(spec, canvas, None, pad, batch_size=3)
+    occupied = np.pad(vol.any(0), ((pad[0], 0), (pad[1], 0)))
+    expected = [[y, x] for y in sliding_positions(occupied.shape[0], TILE, STRIDE)
+                for x in sliding_positions(occupied.shape[1], TILE, STRIDE)
+                if occupied[y:y + TILE, x:x + TILE].any()]
+    assert [b.tolist() for b in batches] == [expected[i:i + 3] for i in range(0, len(expected), 3)]
+
+
 def test_resampled_occupancy_scans_window_once(tmp_path, monkeypatch):
     spec = fake_spec()
     spec.voxel_size_um = 18.0

@@ -415,10 +415,11 @@ class Sweep:
         scheduled_on_window = spec.schedule == "occupancy" and spec.needs_resampling(self.voxel_um)
         if spec.schedule == "occupancy":
             if scheduled_on_window:
-                occ = canvas.any(0).bool()
+                counts = self._box_counts(canvas.any(0).bool(), grid, tile)
             else:
-                occ = torch.nn.functional.pad(self.occupancy, (pad[1], 0, pad[0], 0))
-            grid = grid[self._box_counts(occ, grid, tile) > 0]
+                # Shift tile origins instead of padding the full mask. _box_counts clips at the edges.
+                counts = self._box_counts(self.occupancy, grid - pad if any(pad) else grid, tile)
+            grid = grid[counts > 0]
             if len(grid) == 0:
                 return []
         if scheduled_on_window or spec.skip_empty == "none":
