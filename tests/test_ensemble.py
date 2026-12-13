@@ -79,6 +79,27 @@ def test_ensemble_without_valid_pixels_fails_before_writing(tmp_path):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("block", [-1, np.int8(-2), 0])
+def test_surface_row_blocks_reject_nonpositive_sizes(block):
+    vol = np.ones((2, 7, 5), dtype=np.uint8)
+    surface = iox.SurfaceVolume(path=None, name="valid", layers=vol, kind="mem")
+    with pytest.raises(ValueError):
+        list(surface.iter_row_blocks(block))
+    with pytest.raises(ValueError):
+        surface.valid_mask(block)
+
+
+@pytest.mark.parametrize("block", [np.uint8(128), np.int8(100)])
+def test_surface_row_blocks_use_full_width_indices(block):
+    vol = np.ones((2, 259, 5), dtype=np.uint8)
+    vol[0, 0, 0] = vol[1, -1, -1] = 0
+    surface = iox.SurfaceVolume(path=None, name="tall", layers=vol, kind="mem")
+    rows, blocks = zip(*surface.iter_row_blocks(block))
+    assert rows == tuple(range(0, 259, int(block)))
+    np.testing.assert_array_equal(np.concatenate(blocks, axis=1), vol)
+    np.testing.assert_array_equal(surface.valid_mask(block), vol.all(0))
+
+
 def test_ct_histogram_uses_center_window_but_validity_uses_all_layers():
     pixels = np.arange(1, 34, dtype=np.uint8)[:, None, None]
     vol = np.broadcast_to(pixels, (33, 259, 5)).copy()
