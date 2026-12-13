@@ -1206,6 +1206,35 @@ def test_render_layers_rejects_unrepresentable_allocations(monkeypatch, shape, l
         R.render_layers(points, points, np.iinfo(np.intp).max // layer_divisor, ())
 
 
+def test_skip_known_absent_paths(tmp_path, monkeypatch, capsys):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = tmp_path / "ct"
+    (volume / "0").mkdir(parents=True)
+    (volume / "0/.zarray").write_text(json.dumps(dict(dtype="|u1", shape=[64] * 3, chunks=[64] * 3)))
+    cache = tmp_path / "cache"
+    store = R.ChunkStore(str(volume), cache)
+    store.absent_file.write_text("0.0.0\n")
+    store = R.ChunkStore(str(volume), cache)
+    probes = []
+    path = R.ChunkStore.path
+
+    def track(self, key):
+        probes.append(key)
+        return path(self, key)
+
+    monkeypatch.setattr(R.ChunkStore, "path", track)
+    assert main([
+        "render", str(mesh), "--volume", str(volume), "--cache", str(cache), "--out", str(tmp_path / "out"),
+        "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--plan-only",
+    ]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["chunks"] == 1 and plan["to_fetch"] == 0
+    assert store.ensure([(0, 0, 0)]) == 0
+    assert probes == []
+
+
 def test_render_releases_chunk_plan_before_sampling(tmp_path, monkeypatch):
     import weakref
 

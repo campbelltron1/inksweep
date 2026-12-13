@@ -374,7 +374,7 @@ class ChunkStore:
 
     def _fetch(self, c: tuple[int, int, int]) -> None:
         k = self.key(c)
-        if self.path(c).exists() or k in self.absent:
+        if k in self.absent or self.path(c).exists():
             return
         data = None
         for attempt in range(6):
@@ -413,8 +413,14 @@ class ChunkStore:
         with self.lock:
             self.fetched_bytes += len(raw)
 
+    def needs_fetch(self, c: tuple[int, int, int]) -> bool:
+        # Skip filesystem probes for known misses and key formatting for an empty history.
+        if self.absent and self.key(c) in self.absent:
+            return False
+        return not self.path(c).exists()
+
     def ensure(self, keys: Sequence[tuple[int, int, int]]) -> int:
-        todo = [c for c in keys if not self.path(c).exists() and self.key(c) not in self.absent]
+        todo = [c for c in keys if self.needs_fetch(c)]
         if todo:
             with ThreadPoolExecutor(self.workers) as pool:
                 # Keep the pool fed without allocating a future for every missing chunk.
@@ -1119,7 +1125,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     else:
         keys = plan_chunks(pts, nrm, offsets, store)
     chunk_count = len(keys)
-    to_fetch = sum(1 for k in keys if not store.path(k).exists() and store.key(k) not in store.absent)
+    to_fetch = sum(1 for k in keys if store.needs_fetch(k))
     decoded_bytes = to_fetch * store.chunk_bytes
     outward_share = fout if npx else None
     print(json.dumps(dict(render_hw=[H, W], layers=a.layers, flip_normals=flip, outward_share=outward_share,
