@@ -405,31 +405,39 @@ class SurfaceLayersDigest:
 
 
 class _CheckedSurface(SurfaceVolume):
-    """Verify the very blocks used for CT statistics without retaining them or rereading the source."""
+    """Check the blocks used for statistics and retain the original loaded-volume check."""
 
-    def __init__(self, source: SurfaceVolume, expected: str, path: Path) -> None:
+    def __init__(self, source: SurfaceVolume, volume: tuple[str, Path], layers: Optional[tuple[str, Path]]) -> None:
         super().__init__(source.path, source.name, source.layers, source.kind, source.voxel_size_um, source.meta)
         self._source = source
-        self._expected = expected
-        self._path = path
+        self._volume = volume
+        self._layer_hash = layers
+
+    @staticmethod
+    def _verify(actual: str, expected: tuple[str, Path]) -> None:
+        digest, path = expected
+        if actual != digest:
+            raise RuntimeError(f"{path}: redraw CT does not match the sweep. "
+                               "Use the original surface and --voxel-um")
 
     def iter_row_blocks(self, block: int = 256) -> Iterator[tuple[int, np.ndarray]]:
         if self.voxel_size_um is None:
-            raise RuntimeError(f"{self._path}: pass the original --voxel-um to verify the redraw surface")
-        if isinstance(self.layers, (np.ndarray, TiffStack)):
-            # The CT pass caches all numbered TIFFs. Hash them in sweep order without extra reads.
+            raise RuntimeError(f"{self._volume[1]}: pass the original --voxel-um to verify the redraw surface")
+        if self._layer_hash is None:
             yield from self._source.iter_row_blocks(block)
-            actual = surface_digest(self.layers, self.voxel_size_um)
         else:
+            # A mutable array can be restored after statistics consume a changed block.
             digest = SurfaceLayersDigest(self.shape, self.voxel_size_um)
             for row, data in self._source.iter_row_blocks(block):
+                if isinstance(self.layers, np.ndarray) and np.may_share_memory(data, self.layers):
+                    data = data.copy()
                 digest.update(data)
                 yield row, data
                 del data
-            actual = digest.hexdigest()
-        if actual != self._expected:
-            raise RuntimeError(f"{self._path}: redraw CT does not match the sweep. "
-                               "Use the original surface and --voxel-um")
+            self._verify(digest.hexdigest(), self._layer_hash)
+        if isinstance(self.layers, (np.ndarray, TiffStack)):
+            # The CT pass caches all numbered TIFFs. This also checks older receipts.
+            self._verify(surface_digest(self.layers, self.voxel_size_um), self._volume)
 
 
 def file_identity(path: Path) -> Optional[tuple[int, int, int, int, int]]:
@@ -456,8 +464,9 @@ class MapSelection:
                 raise RuntimeError(f"{path}: changed during verification. Retry after writes finish")
 
     def for_redraw(self, surface: SurfaceVolume) -> SurfaceVolume:
-        expected = self._first if isinstance(surface.layers, (np.ndarray, TiffStack)) else self._layers
-        return surface if expected is None else _CheckedSurface(surface, *expected)
+        if self._first is None or (self._layers is None and not isinstance(surface.layers, (np.ndarray, TiffStack))):
+            return surface
+        return _CheckedSurface(surface, self._first, self._layers)
 
     def check(self, reader: str, side: str, depth: int, path: Path, *, raw: bool = False) -> None:
         for source in (receipt_path(self.out, reader, side, depth), path):

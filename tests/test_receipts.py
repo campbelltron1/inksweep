@@ -411,3 +411,43 @@ def test_selection_rechecks_inputs_after_last_hash(tmp_path, monkeypatch, operat
         run()
     assert hashed == paths
     assert outputs() == before
+
+
+@pytest.mark.parametrize("change", ["restore", "layer_hash", "volume_hash"])
+def test_redraw_checks_loaded_blocks_and_both_fingerprints(tmp_path, monkeypatch, change):
+    data = np.full((5, 270, 16), 90, np.uint8)
+    surface = io.SurfaceVolume(tmp_path, "sample", data, "mem", 9)
+    layers = io.SurfaceLayersDigest(surface.shape, 9)
+    layers.update(data)
+    path = map_file(tmp_path, "test", "reading", 0)
+    io.write_tif(path, np.full(data.shape[1:], 0.5, np.float32))
+    marker = io.receipt_path(tmp_path, "test", "reading", 0)
+    receipt = dict(surface_digest=_fingerprint(surface), surface_layers_digest=layers.hexdigest())
+    io.write_json(marker, receipt)
+    cfg = EnsembleConfig(["test"], [0], [0], display_depth=0)
+    compute(tmp_path, surface, cfg)
+
+    if change == "restore":
+        blocks = surface.iter_row_blocks
+
+        def restore_after_use(block):
+            data[:, 140, 0] = 0
+            for row, pixels in blocks(block):
+                yield row, pixels
+                if row == 128:
+                    # The backing array matches the sweep again, but the CT statistics do not.
+                    data[:, 140, 0] = 90
+
+        monkeypatch.setattr(surface, "iter_row_blocks", restore_after_use)
+    else:
+        key = "surface_layers_digest" if change == "layer_hash" else "surface_digest"
+        receipt[key] = "a" * 64
+        io.write_json(marker, receipt)
+
+    def snapshot():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    with pytest.raises(RuntimeError, match="redraw CT"):
+        compute(tmp_path, surface, cfg)
+    assert snapshot() == before
