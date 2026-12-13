@@ -299,6 +299,27 @@ def test_map_mask_must_cover_the_same_pixels():
         compare.compare_map(a, a, 0.999, 1.0, mask=np.full(a.shape, np.nan))
 
 
+@pytest.mark.parametrize("value", [0.5, 2**32, -(2**31), np.nan, np.inf])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_compare_map_rejects_lossy_levels(value, reverse):
+    # Integer truncation or wraparound can make different maps pass at zero tolerance.
+    black = np.zeros((2, 3), dtype=np.uint8)
+    invalid = np.full(black.shape, value)
+    pair = (invalid, black) if reverse else (black, invalid)
+    with pytest.raises(ValueError, match="8-bit grey"):
+        compare.compare_map(*pair, 0.9999, 0)
+
+
+def test_compare_map_validates_only_selected_levels():
+    a = np.array([0, 32, 255, 8], dtype=np.uint16)
+    b = np.array([0, 32, 255, np.nan])
+    mask = np.array([255, 255, 255, 0], dtype=np.uint8)
+    assert compare.compare_map(a, b, 0.9999, 0, mask)["passed"]
+    mask[-1] = 255
+    with pytest.raises(ValueError, match="8-bit grey"):
+        compare.compare_map(a, b, 0.9999, 0, mask)
+
+
 @pytest.mark.parametrize("selection", ["all", "sparse", "dense"])
 def test_map_blocks_match_wide_reference(selection):
     # More than one block, a sum of squares above 2**32, and zero-valued pixels
@@ -312,10 +333,18 @@ def test_map_blocks_match_wide_reference(selection):
     if selection != "all":
         mask = np.full(a.shape, 255 if selection == "dense" else 0, dtype=np.uint8)
         mask[0, 0] = mask[1, 0] = mask[-1, -1] = 255
-    expected = compare.compare_map(a.astype(np.int32), b.astype(np.int32), 0.9999, 1 / 255, mask)
-    actual = compare.compare_map(a, b, 0.9999, 1 / 255, mask)
-    assert actual.pop("pearson_r") == pytest.approx(expected.pop("pearson_r"), abs=1e-14)
-    assert actual == expected
+    x, y = (a, b) if mask is None else (a[mask != 0], b[mask != 0])
+    diff = np.abs(x.astype(np.int32) - y.astype(np.int32))
+    expected = compare.pearson(x, y)
+    for dtype in (np.uint8, np.int32):
+        left, right = a.astype(dtype, copy=False), b.astype(dtype, copy=False)
+        row = compare.compare_map(left, right, 0.9999, 1 / 255, mask)
+        assert row["pearson_r"] == pytest.approx(expected, abs=1e-14)
+        assert row["max_abs_diff"] == diff.max() / 255
+        assert row["mean_abs_diff"] == diff.mean() / 255
+        assert row["frac_equal"] == (diff == 0).mean()
+        assert row["frac_off_by_more_than_one"] == (diff > 1).mean()
+        assert row["passed"] == (expected >= 0.9999 and diff.max() <= 1)
 
 
 def test_quantised_map_comparison_avoids_full_float_layers(monkeypatch):

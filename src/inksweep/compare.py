@@ -191,6 +191,10 @@ def read_reference(path: Path) -> np.ndarray:
             a = a[..., 0]
     else:
         a = iox.read_tif(path)
+    return _grey_levels(a, path)
+
+
+def _grey_levels(a: np.ndarray, source: str | Path) -> np.ndarray:
     if a.dtype != np.uint8:
         # Accept other containers only when conversion neither truncates nor wraps levels.
         if a.dtype.kind in "buif":
@@ -198,7 +202,7 @@ def read_reference(path: Path) -> np.ndarray:
                 levels = a.astype(np.uint8)
             if np.array_equal(a, levels):
                 return levels
-        raise ValueError(f"{path}: expected 8-bit grey levels, got incompatible {a.dtype} values")
+        raise ValueError(f"{source}: expected 8-bit grey levels, got incompatible {a.dtype} values")
     return a
 
 
@@ -267,7 +271,7 @@ def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray] = No
         if mask is not None:
             selected = block[2].astype(bool, copy=False)
             x, y = x[selected], y[selected]
-        _accumulate_pixels(s, x, y)
+        _accumulate_pixels(s, _grey_levels(x, "ours"), _grey_levels(y, "reference"))
     return s
 
 
@@ -280,6 +284,7 @@ def _validate_map_thresholds(r_min: float, max_diff: float) -> None:
 
 def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float,
                 mask: Optional[np.ndarray] = None) -> dict:
+    """Compare quantised maps. Selected samples must represent 8-bit grey levels exactly."""
     _validate_map_thresholds(r_min, max_diff)
     if ours.shape != ref.shape:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
@@ -289,28 +294,14 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
             raise ValueError(f"mask shape {mask.shape} != map shape {ours.shape}")
         if mask.dtype.kind not in "bui":
             raise ValueError("expected a boolean or integer pixel mask")
-    res = None
-    if ours.dtype == ref.dtype == np.uint8:
-        s = _map_sums(ours, ref, mask)
-        n = s["n"]
-        if n:
-            res = dict(pearson_r=_pixel_pearson(s),
-                       max_abs_diff=s["max"] / 255.0, mean_abs_diff=s["sum_abs"] / n / 255.0,
-                       frac_equal=s["equal"] / n, frac_off_by_more_than_one=(n - s["within1"]) / n)
-    else:
-        if mask is not None:
-            selected = mask.astype(bool, copy=False)
-            ours, ref = ours[selected], ref[selected]
-        n = ours.size
-        if n:
-            o, r = ours.astype(np.int32), ref.astype(np.int32)
-            diff = np.abs(o - r)
-            res = dict(pearson_r=pearson(o, r), max_abs_diff=float(diff.max()) / 255.0,
-                       mean_abs_diff=float(diff.mean()) / 255.0, frac_equal=float((diff == 0).mean()),
-                       frac_off_by_more_than_one=float((diff > 1).mean()))
-    if res is None:
+    s = _map_sums(ours, ref, mask)
+    n = s["n"]
+    if not n:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
                     frac_off_by_more_than_one=1.0, passed=False, note="no pixels to compare")
+    res = dict(pearson_r=_pixel_pearson(s),
+               max_abs_diff=s["max"] / 255.0, mean_abs_diff=s["sum_abs"] / n / 255.0,
+               frac_equal=s["equal"] / n, frac_off_by_more_than_one=(n - s["within1"]) / n)
     res["passed"] = bool(res["pearson_r"] >= r_min and res["max_abs_diff"] <= max_diff + 1e-12)
     return res
 
