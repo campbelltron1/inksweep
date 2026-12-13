@@ -90,6 +90,36 @@ def test_tiles_touching():
         assert h == bool(need[y:y + 32, x:x + 32].any())
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int64])
+def test_tiles_touching_clips_before_indexing(dtype):
+    edge = 240 if dtype == np.uint8 else 120
+    need = np.zeros((edge + 10, edge + 20), bool)
+    need[-1, -1] = True
+    origins = np.array([[edge, edge], [0, 0], [edge, edge]], dtype=dtype)
+    np.testing.assert_array_equal(T.tiles_touching(origins, 32, need), [True, False, True])
+
+
+def test_tiles_touching_outside_canvas():
+    need = np.zeros((4, 5), bool)
+    need[0, 0] = need[-1, -1] = True
+    origins = np.array([[-1, -1], [-4, 0], [0, -4], [4, 5], [2, 3], [1, 1]])
+    np.testing.assert_array_equal(T.tiles_touching(origins, 2, need), [True, False, False, False, True, False])
+    assert T.tiles_touching(origins[:0], 2, need).shape == (0,)
+    assert not T.tiles_touching(origins, 2, need[:0]).any()
+
+
+@pytest.mark.parametrize("tile,stride", [(4, 2), (5, 3), (13, 4), (25, 1)])
+def test_inside_mask_strided_view(tile, stride):
+    mask = np.ones((13, 34), np.int16)[:, ::-2]
+    mask[1, 3] = -1
+    mask[-1, -1] = 0
+    mask.flags.writeable = False
+    expected = [(y, x) for x, y in v8in_tile_positions(mask, tile, stride)]
+    result = T.inside_mask_positions(mask, tile, stride)
+    assert result.dtype == np.int64
+    np.testing.assert_array_equal(result, np.array(expected).reshape(-1, 2))
+
+
 # ---- blend windows ----
 def villa_hann(p):                                     # villa compute_importance_map_2d(mode="hann")
     weight = torch.outer(torch.hann_window(p, periodic=False, dtype=torch.float32),

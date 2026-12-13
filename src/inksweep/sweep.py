@@ -367,11 +367,14 @@ class Sweep:
             return None
         plain = self.model_shape(spec)
         take_second = mask_to_grid(self.phase_mask, plain)
-        mine = take_second if phase_index == 1 else ~take_second
         scale = xy_scale(self.voxel_um, spec.voxel_size_um) if spec.needs_resampling(self.voxel_um) else 1.0
         dr, dc = crop_offsets(canvas_shape, plain, pad, scale)
         need = np.zeros(canvas_shape, bool)
-        need[dr:dr + plain[0], dc:dc + plain[1]] = mine
+        region = need[dr:dr + plain[0], dc:dc + plain[1]]
+        if phase_index == 1:
+            region[:] = take_second
+        else:
+            np.logical_not(take_second, out=region)
         return need
 
     # ------------------------------------------------------------------ one map

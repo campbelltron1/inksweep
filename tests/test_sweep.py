@@ -152,6 +152,27 @@ def test_need_masks_change_no_taken_pixel(tmp_path):
     assert r_need.tiles < r_full.tiles
 
 
+@pytest.mark.parametrize("pad", [(0, 0), (3, 11)])
+def test_need_mask_preserves_source_and_padding(tmp_path, pad):
+    vol = synthetic_volume()
+    mask = vol[0] > 127
+    mask.flags.writeable = False
+    cfg = SweepConfig(depths=[0], phases=((0, 0), (3, 11)), phase_merge="select")
+    sweep = Sweep(surface_of(vol), tmp_path, cfg, device="cpu", phase_mask=mask)
+    spec = fake_spec()
+    shape = sweep.model_shape(spec, pad)
+    for phase, expected in enumerate((~mask, mask)):
+        need = sweep.need_mask(spec, phase, pad, shape)
+        assert need.dtype == bool and not np.shares_memory(need, sweep.phase_mask)
+        np.testing.assert_array_equal(need, np.pad(expected, ((pad[0], 0), (pad[1], 0))))
+    with pytest.raises(ValueError, match="offset"):
+        sweep.need_mask(spec, 0, (1, 2), shape)
+    cfg.need_masks = False
+    assert sweep.need_mask(spec, 0, pad, shape) is None
+    cfg.need_masks, cfg.phase_merge = True, "mean"
+    assert sweep.need_mask(spec, 0, pad, shape) is None
+
+
 def test_fast_mode_close_to_exact(tmp_path):
     vol = synthetic_volume(4)
     e, _, _ = run_one(tmp_path, vol, fake_spec(), SweepConfig(depths=[0], orientations=("reverse",), mode="exact"),

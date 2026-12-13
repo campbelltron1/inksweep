@@ -58,18 +58,29 @@ def v8in_coverage(window_max: np.ndarray) -> np.ndarray:
     return cv2.morphologyEx(coverage, cv2.MORPH_CLOSE, kernel)
 
 
+def _mask_integral(mask: np.ndarray) -> np.ndarray:
+    """Padded prefix counts without full-size int64 cumsum temporaries."""
+    import cv2
+
+    # Normalize to 0/1 even for 0/255 coverage. Use float64 for exact counts
+    # when the entire image might exceed a signed 32-bit prefix sum.
+    binary = np.greater(mask, 0, order="C").view(np.uint8)
+    depth = cv2.CV_32S if binary.size <= np.iinfo(np.int32).max else cv2.CV_64F
+    return cv2.integral(binary, sdepth=depth)
+
+
 def inside_mask_positions(mask: np.ndarray, tile: int, stride: int) -> np.ndarray:
     """v8-in ``tile_positions``: origins ``(y, x)`` of every tile lying entirely inside ``mask``, row-major.
 
     Unlike the sliding grid there is no final edge-aligned tile.
     """
-    inside = np.asarray(mask) > 0
-    height, width = inside.shape
-    integral = np.pad(inside.astype(np.int64).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    height, width = np.shape(mask)
+    tile, stride = int(tile), int(stride)
     ys = np.arange(0, height - tile + 1, stride, dtype=np.int64)
     xs = np.arange(0, width - tile + 1, stride, dtype=np.int64)
     if len(ys) == 0 or len(xs) == 0:
         return np.zeros((0, 2), np.int64)
+    integral = _mask_integral(mask)
     yy, xx = np.meshgrid(ys, xs, indexing="ij")
     total = (integral[yy + tile, xx + tile] - integral[yy, xx + tile] - integral[yy + tile, xx] + integral[yy, xx])
     keep = total == tile * tile
@@ -81,7 +92,12 @@ def tiles_touching(origins: np.ndarray, tile: int, need: np.ndarray) -> np.ndarr
     if len(origins) == 0:
         return np.zeros(0, bool)
     h, w = need.shape
-    integral = np.pad(need.astype(np.int64).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    if not h or not w:
+        return np.zeros(len(origins), bool)
+    integral = _mask_integral(np.asarray(need, dtype=bool))
+    # Promote narrow coordinates before adding the tile width.
+    origins = np.asarray(origins, dtype=np.int64)
+    tile = int(tile)
     y0 = np.clip(origins[:, 0], 0, h)
     x0 = np.clip(origins[:, 1], 0, w)
     y1 = np.clip(origins[:, 0] + tile, 0, h)
