@@ -767,8 +767,13 @@ def test_export_retries_failed_copy_and_preserves_other_level(tmp_path, monkeypa
     assert (dest / "1" / "0" / "0" / "0").read_bytes() == bytes([29])
 
 
-@pytest.mark.parametrize("failure", ["write", "replace"])
-def test_export_manifest_failure_preserves_previous_export(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("failure, error, message", [
+    ("write", OSError, "injected manifest write"),
+    ("replace", OSError, "injected manifest replace"),
+    ("target", PermissionError, "injected backup"),
+    ("missing", FileNotFoundError, None),
+])
+def test_export_publication_failure_preserves_previous_export(tmp_path, monkeypatch, failure, error, message):
     src = raw_volume(tmp_path, np.array([[[29, 71]]], dtype=np.uint8), chunks=(1, 1, 1))
     store = R.ChunkStore(str(src), tmp_path / "cache")
     dest = tmp_path / "export.zarr"
@@ -789,12 +794,28 @@ def test_export_manifest_failure_preserves_previous_export(tmp_path, monkeypatch
             raise OSError("injected manifest replace failure")
         return replace(source, target)
 
+    lstat = os.lstat
+    write_json = iox.write_json
+
+    def fail_target(path, *args, **kwargs):
+        if path == dest / ".zgroup":
+            raise PermissionError("injected backup check failure")
+        return lstat(path, *args, **kwargs)
+
+    def lose_chunk(path, summary):
+        write_json(path, summary)
+        (path.parent / "0" / store.key((0, 0, 1))).unlink()
+
     with monkeypatch.context() as patch:
         if failure == "write":
             patch.setattr(iox, "write_json", fail_write)
+        elif failure == "missing":
+            patch.setattr(iox, "write_json", lose_chunk)
         else:
+            if failure == "target":
+                patch.setattr(os, "lstat", fail_target)
             patch.setattr(os, "replace", fail_replace)
-        with pytest.raises(OSError, match="injected manifest"):
+        with pytest.raises(error, match=message):
             R.export_level(str(src), store.cache, dest)
 
     assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == previous
@@ -852,6 +873,47 @@ def test_ct_rejects_invalid_chunk_order_before_claiming_cache(tmp_path, order):
     store = R.ChunkStore(str(src), cache)
     store.ensure([(0, 0, 0)])
     np.testing.assert_array_equal(store.chunk((0, 0, 0)), np.arange(8).reshape(2, 2, 2))
+
+
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("failure", ["cache", "subdir", "chunk", "retained"])
+def test_export_scan_error_preserves_previous_export(tmp_path, monkeypatch, separator, failure):
+    src = tmp_path / "source.zarr"
+    level = src / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps(dict(
+        dtype="|u1", shape=[1, 1, 2], chunks=[1] * 3, dimension_separator=separator,
+    )))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    dest = tmp_path / "export.zarr"
+    first, second = (0, 0, 0), (0, 0, 1)
+    iox.write_bytes(store.path(first), b"a")
+    R.export_level(str(src), store.cache, dest)
+    manifest = dest / "inksweep_export.json"
+    previous = manifest.read_bytes()
+    store.path(first).unlink()
+    iox.write_bytes(store.path(second), b"b")
+
+    retained = dest / "0" / store.key(first)
+    chunk = store.path(second)
+    blocked = {"cache": store.cache, "subdir": chunk.parent, "chunk": chunk, "retained": retained.parent}[failure]
+    operation = "stat" if failure == "chunk" else "scandir"
+    original = getattr(os, operation)
+
+    def fail(path, *args, **kwargs):
+        if str(path) == str(blocked):
+            raise PermissionError("unreadable chunk or directory")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail)
+        with pytest.raises(PermissionError, match="unreadable chunk"):
+            R.export_level(str(src), store.cache, dest)
+    assert manifest.read_bytes() == previous
+    assert retained.read_bytes() == b"a"
+    assert not (dest / "0" / store.key(second)).exists()
+    assert R.export_level(str(src), store.cache, dest)["total_chunks"] == 2
+    assert (dest / "0" / store.key(second)).read_bytes() == b"b"
 
 
 @pytest.mark.parametrize("separator", [".", "/"])

@@ -623,6 +623,20 @@ def _single_level_attrs(attrs: dict, level: str) -> bytes:
     return (json.dumps(attrs, indent=1, allow_nan=False) + "\n").encode()
 
 
+def _chunk_paths(folder: Path, depth: int) -> Iterable[Path]:
+    # glob silently skips unreadable directories, which can turn cached data into fill voxels.
+    try:
+        entries = os.scandir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    with entries:
+        for entry in entries:
+            if depth == 1:
+                yield folder / entry.name
+            elif entry.name.isdigit():
+                yield from _chunk_paths(folder / entry.name, depth - 1)
+
+
 def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike, level: str = "0",
                  copy: bool = False, keep_attrs: bool = False) -> dict:
     """A local OME-Zarr v2 copy of ``volume`` that holds the chunks of one level found in an ``inksweep render`` cache.
@@ -637,13 +651,19 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     size = store.chunk_bytes
     root = Path(cache)
     cached_chunks = []
-    for p in sorted(root.glob("*/*/*")):
-        parts = p.relative_to(root).parts
-        if not p.is_file() or not all(s.isdigit() for s in parts):     # .absent, level5/, temporary files
+    for p in sorted(_chunk_paths(root, 3)):
+        if not p.name.isdigit():  # Skip temporary files.
             continue
+        try:
+            info = p.stat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        parts = p.relative_to(root).parts
         if any(not part.isascii() or (len(part) > 1 and part.startswith("0")) for part in parts):
             raise ValueError(f"{p}: noncanonical CT cache chunk path")
-        actual_size = p.stat().st_size
+        actual_size = info.st_size
         if actual_size != size:
             raise ValueError(f"{p}: {actual_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
         key = tuple(int(s) for s in parts)
@@ -696,7 +716,7 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
 def _count_retained_chunks(level_dir: Path, store: ChunkStore, cached_keys: set[str]) -> int:
     index = r"(0|[1-9][0-9]{0,18})"  # Array dimensions fit in a signed platform index.
     key_pattern = re.compile(re.escape(store.sep).join([index] * 3))
-    paths = level_dir.glob("*/*/*" if store.sep == "/" else "*")
+    paths = _chunk_paths(level_dir, 3 if store.sep == "/" else 1)
     retained = 0
     for path in paths:
         key = path.relative_to(level_dir).as_posix()
@@ -730,6 +750,8 @@ def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
         array_path = Path(level) / ".zarray"
         iox.write_bytes(new / array_path, store._zarray_bytes)
         paths = [*map(Path, optional_metadata), array_path]
+        # Only missing optional metadata is a deletion. Every other staged file must be published.
+        removals = {Path(key) for key, data in optional_metadata.items() if data is None}
         linked = copied = encoded = 0
         cached_keys = set()
         for p, key in cached_chunks:
@@ -777,14 +799,18 @@ def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
             for path in paths:
                 target = dest / path
                 source = new / path
-                if target.is_dir():
-                    raise IsADirectoryError(str(target))
-                if os.path.lexists(target):
+                try:
+                    mode = os.lstat(target).st_mode
+                except FileNotFoundError:
+                    pass
+                else:
+                    if stat.S_ISDIR(mode) or (stat.S_ISLNK(mode) and target.is_dir()):
+                        raise IsADirectoryError(str(target))
                     backup = previous / path
                     backup.parent.mkdir(parents=True, exist_ok=True)
                     os.rename(target, backup)
                     backed_up.append(path)
-                if source.exists():
+                if path not in removals:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(source, target)
                     published.append(path)
