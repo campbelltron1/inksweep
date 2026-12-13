@@ -1462,6 +1462,50 @@ def test_ct_rejects_invalid_chunk_key_separator(tmp_path, sep):
     assert not cache.exists()
 
 
+@pytest.mark.parametrize("sep, entry", [
+    (".", "0.0.0"), ("/", "0/0/0"), ("/", "0/0"), ("/", "0"), ("/", "."),
+])
+def test_ct_broken_source_is_retryable(tmp_path, sep, entry):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], "dimension_separator": sep,
+    }))
+    store = R.ChunkStore(str(level.parent), tmp_path / "cache")
+    key = (0, 0, 0)
+    chunk = level / store.key(key)
+    chunk.parent.mkdir(parents=True, exist_ok=True)
+    chunk.write_bytes(b"\x2a")
+    source = level / entry
+    saved = tmp_path / "saved"
+    source.rename(saved)
+    target = tmp_path / "target"
+    source.symlink_to(target, target_is_directory=saved.is_dir())
+
+    with pytest.raises(FileNotFoundError):
+        store.ensure([key])
+    assert not store.absent and not store.absent_file.exists()
+    assert not store.path(key).exists()
+    saved.rename(target)
+    assert store.ensure([key]) == 1
+    assert store.chunk(key).item() == 42
+
+
+def test_ct_sparse_chunk_under_working_link(tmp_path):
+    level = tmp_path / "volume.zarr" / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps({
+        "dtype": "|u1", "shape": [1, 1, 1], "chunks": [1, 1, 1], "dimension_separator": "/", "fill_value": 7,
+    }))
+    target = tmp_path / "target"
+    target.mkdir()
+    (level / "0").symlink_to(target, target_is_directory=True)
+    store = R.ChunkStore(str(level.parent), tmp_path / "cache")
+    assert store.ensure([(0, 0, 0)]) == 1
+    assert store.absent == {"0/0/0"}
+    assert store.read_box(0, 1, 0, 1, 0, 1).item() == 7
+
+
 @pytest.mark.parametrize("sep, key", [(None, "0.0.0"), (".", "0.0.0"), ("/", "0/0/0")])
 def test_ct_chunk_key_separator_round_trip(tmp_path, sep, key):
     level = tmp_path / "volume.zarr" / "0"

@@ -426,6 +426,21 @@ class ChunkStore:
     def path(self, c: tuple[int, int, int]) -> Path:
         return self.cache / f"{c[0]}/{c[1]}/{c[2]}"
 
+    def _is_sparse_chunk(self, key: str) -> bool:
+        # open() reports ENOENT for both missing chunks and dangling links.
+        # Find the first missing entry without following its final component.
+        path = str(self._level_target) if self._level_target else os.path.join(self.volume, str(self.level))
+        for part in key.split("/"):
+            parent = path
+            path = os.path.join(parent, part)
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                # The parent must still resolve, including a linked directory.
+                os.stat(parent)
+                return True
+        return False
+
     def _fetch(self, c: tuple[int, int, int]) -> None:
         k = self.key(c)
         if k in self.absent or self.path(c).exists():
@@ -453,6 +468,8 @@ class ChunkStore:
                 if 400 <= exc.code < 500 and exc.code not in (408, 429):
                     raise
             except FileNotFoundError:
+                if not self._is_url() and not self._is_sparse_chunk(k):
+                    raise
                 with self.lock:
                     self.absent.add(k)
                 return
