@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from itertools import combinations
@@ -575,6 +576,8 @@ def _json_metrics(value):
 
 
 def _save_report(report: dict, path: Path, table: str) -> None:
+    from tempfile import mkdtemp
+
     if path.suffix.lower() == ".md":
         raise ValueError("Choose a JSON report path such as report.json; .md is reserved for its table")
     md = path.with_suffix(".md")
@@ -585,12 +588,51 @@ def _save_report(report: dict, path: Path, table: str) -> None:
     # Prepare both files before replacing either directory entry. Writing the
     # table in place can truncate another file, including the JSON via a link.
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as folder:
-        data = iox.write_json(Path(folder) / "report.json", _json_metrics(report))
-        text = Path(folder) / "report.md"
+    folder = Path(mkdtemp(dir=path.parent))
+    retain = False
+    try:
+        data = iox.write_json(folder / "report.json", _json_metrics(report))
+        text = folder / "report.md"
         text.write_text(table + "\n", encoding="utf-8")
-        data.replace(path)
-        text.replace(md)
+
+        # Only JSON needs a backup. Once the table rename succeeds the pair is complete.
+        previous = folder / "previous"
+        if path.is_symlink():
+            previous.symlink_to(path.readlink())
+        elif path.is_file():
+            try:
+                previous.hardlink_to(path)
+            except OSError:
+                shutil.copy2(path, previous)
+        elif path.exists():
+            raise OSError(f"Cannot replace non-file report: {path}")
+        else:
+            previous = None
+
+        staged = data.stat()
+        try:
+            data.replace(path)
+            text.replace(md)
+        except (OSError, KeyboardInterrupt) as error:
+            # An interrupt may arrive on either side of a successful rename.
+            if not data.exists() and text.exists():
+                try:
+                    if not samestat(path.lstat(), staged):
+                        raise OSError("JSON destination changed after publication")
+                    if previous is None:
+                        path.unlink()
+                    else:
+                        previous.replace(path)
+                except (OSError, KeyboardInterrupt) as failure:
+                    retain = previous is not None
+                    if retain:
+                        error.add_note(f"Could not restore {path} from {previous}: {failure}")
+                    else:
+                        error.add_note(f"Could not remove {path}: {failure}")
+            raise
+    finally:
+        if not retain:
+            shutil.rmtree(folder)
 
 
 def save_report(report: dict, path: str | Path) -> None:

@@ -1178,3 +1178,99 @@ def test_reference_pyramid_uses_full_resolution(tmp_path):
         tif.write(image, subifds=1)
         tif.write(image[::2, ::2], subfiletype=1)
     np.testing.assert_array_equal(compare.read_reference(path), image)
+
+
+@pytest.mark.parametrize("prior", ["absent", "file", "symlink", "dangling", "hardlink"])
+@pytest.mark.parametrize("failure", ["denied", "interrupt"])
+def test_report_restores_json_if_table_cannot_be_published(tmp_path, monkeypatch, prior, failure):
+    path = tmp_path / "cmp.json"
+    table = path.with_suffix(".md")
+    original = tmp_path / "original"
+    original.write_bytes(b"old data")
+    if prior == "file":
+        path.write_bytes(b"old data")
+    elif prior in ("symlink", "dangling"):
+        path.symlink_to(original.name if prior == "symlink" else "missing")
+    elif prior == "hardlink":
+        path.hardlink_to(original)
+    if prior != "absent":
+        table.write_bytes(b"old table")
+    entries = set(tmp_path.iterdir())
+    replace = type(path).replace
+
+    def fail(src, dest):
+        if dest == table:
+            raise PermissionError("table busy")
+        result = replace(src, dest)
+        if dest == path and failure == "interrupt" and src.name == "report.json":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "replace", fail)
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else PermissionError):
+            compare._save_report({"passed": 0}, path, "new table")
+    assert set(tmp_path.iterdir()) == entries
+    assert original.read_bytes() == b"old data"
+    if prior != "absent":
+        assert table.read_bytes() == b"old table"
+        if prior in ("symlink", "dangling"):
+            assert path.readlink().name == (original.name if prior == "symlink" else "missing")
+        else:
+            assert path.read_bytes() == b"old data"
+        if prior == "hardlink":
+            assert path.samefile(original)
+    compare._save_report({"passed": 0}, path, "new table")
+    assert json.loads(path.read_text()) == {"passed": 0}
+    assert table.read_text() == "new table\n"
+    assert original.read_bytes() == b"old data"
+
+
+def test_report_retains_previous_json_if_restoring_it_fails(tmp_path, monkeypatch):
+    path = tmp_path / "cmp.json"
+    path.write_bytes(b"prior")
+    replace = type(path).replace
+
+    def fail(src, dest):
+        if dest == path.with_suffix(".md"):
+            raise PermissionError("table busy")
+        if dest == path and src.name != "report.json":
+            raise OSError("restore failed")
+        return replace(src, dest)
+
+    monkeypatch.setattr(type(path), "replace", fail)
+    with pytest.raises(PermissionError, match="table busy") as exc:
+        compare._save_report({}, path, "new")
+    backup, = (p for p in tmp_path.rglob("*") if p.is_file() and p.read_bytes() == b"prior")
+    assert any(str(backup) in note for note in exc.value.__notes__)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_report_rollback_without_hard_links(tmp_path, monkeypatch, committed):
+    path = tmp_path / "cmp.json"
+    table = path.with_suffix(".md")
+    path.write_bytes(b"old JSON")
+    table.write_bytes(b"old table")
+    replace = type(path).replace
+
+    def unavailable(*args):
+        raise OSError("no hard links")
+
+    def interrupt(src, dest):
+        if dest == table:
+            if committed:
+                replace(src, dest)
+            raise KeyboardInterrupt
+        return replace(src, dest)
+
+    monkeypatch.setattr(type(path), "hardlink_to", unavailable)
+    monkeypatch.setattr(type(path), "replace", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        compare._save_report({}, path, "new")
+    if committed:
+        assert json.loads(path.read_text()) == {}
+        assert table.read_text() == "new\n"
+    else:
+        assert path.read_bytes() == b"old JSON"
+        assert table.read_bytes() == b"old table"
+    assert set(tmp_path.iterdir()) == {path, table}
