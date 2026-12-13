@@ -9,8 +9,8 @@ Conventions (those of ``vc_render_tifxyz``):
 
 * a tifxyz folder holds ``x.tif``, ``y.tif``, ``z.tif`` (level-0 voxel position of each grid node; -1 = no node) and
   ``meta.json`` with ``scale = [sx, sy]`` (grid nodes per surface voxel along columns and rows);
-* render pixel ``(r, c)`` samples the grid at ``((r + 0.5) * sy, (c + 0.5) * sx) / render_scale``,
-  position bilinear between the four nodes;
+* the rounded canvas is centred on the mesh, with pixel steps ``(sy, sx) / render_scale`` in grid units
+  and bilinear interpolation between the four nodes;
 * normal: ``N = (P[r, c+1] - P[r, c-1]) x (P[r+1, c] - P[r-1, c])`` at the nearest node, normalised;
 * layer ``i`` of ``n`` samples the CT at ``(i - (n - 1) / 2) * step`` voxels along ``N`` (``--flip-normals``: along
   ``-N``), trilinear, zero outside the volume, truncated to uint8.
@@ -123,16 +123,20 @@ def _scale_xy(grid_scale: _GridScale) -> tuple[float, float]:
     return grid_scale if isinstance(grid_scale, tuple) else (grid_scale, grid_scale)
 
 
+def _raster_scales(scale: float, render_scale: float) -> tuple[float, float]:
+    # The stored scales are floats. Keep extreme ratios that only fit in float64.
+    with np.errstate(over="ignore", under="ignore"):
+        grid, zoom = float(np.float32(scale)), float(np.float32(render_scale))
+    if 0 < grid < math.inf and 0 < zoom < math.inf:
+        return grid, zoom
+    return scale, render_scale
+
+
 def render_shape(p: np.ndarray, grid_scale: _GridScale, render_scale: float = 1.0) -> tuple[int, int]:
     max_index = int(np.iinfo(np.intp).max)
 
     def dimension(size: int, scale: float) -> int:
-        # VC3D stores the scales as floats, then computes the extent in double.
-        with np.errstate(over="ignore", under="ignore"):
-            grid, zoom = float(np.float32(scale)), float(np.float32(render_scale))
-        if not (0 < grid < math.inf and 0 < zoom < math.inf):
-            # Preserve ratios that fit even when the individual scales need float64.
-            grid, zoom = scale, render_scale
+        grid, zoom = _raster_scales(scale, render_scale)
         scaled = size * (zoom / grid)
         if not math.isfinite(scaled) or scaled > max_index:
             raise ValueError("raster dimension exceeds the NumPy index range")
@@ -149,22 +153,48 @@ def render_shape(p: np.ndarray, grid_scale: _GridScale, render_scale: float = 1.
     return height, width
 
 
+def _grid_axis(pixels: np.ndarray, nodes: int, size: int, scale: float, render_scale: float) -> np.ndarray:
+    grid, zoom = _raster_scales(scale, render_scale)
+    step = grid / zoom
+    # Centre the entire canvas, including when sampling just one planning block.
+    # The surface centre and first pixel are stored in float32 surface units.
+    with np.errstate(over="ignore", under="ignore"):
+        centre = float(np.float32(0.5 * nodes / grid))
+        first = float(np.float32(-0.5 * (size - 1) / zoom))
+    if not (math.isfinite(centre) and math.isfinite(first)) or centre < np.finfo(np.float32).tiny:
+        # Compute in grid units if large or tiny scales lose the surface centre.
+        origin = 0.5 * (nodes - (size - 1) * step)
+    else:
+        origin = (centre + first) * grid
+    return (origin + pixels.astype(np.float64) * step).astype(np.float32)
+
+
 def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.ndarray, grid_scale: _GridScale,
-                      render_scale: float = 1.0, pix_off: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
-    """3D points (bilinear) and unit normals (nearest node) for render pixels ``rows x cols``; NaN where invalid."""
+                      render_scale: float = 1.0, pix_off: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Bilinear positions and nearest-node unit normals, NaN where invalid.
+
+    By default centre the full canvas. An explicit offset uses (pixel + pix_off) * scale / render_scale.
+    """
     sx, sy = _scale_xy(grid_scale)
-    gr = (rows.astype(np.float64) + pix_off) * (sy / render_scale)
-    s = sx / render_scale
-    gc = (cols.astype(np.float64) + pix_off) * s
+    if pix_off is None:
+        height, width = render_shape(p, grid_scale, render_scale)
+        gr = _grid_axis(rows, p.shape[0], height, sy, render_scale)
+        gc = _grid_axis(cols, p.shape[1], width, sx, render_scale)
+    else:
+        gr = (rows.astype(np.float64) + pix_off) * (sy / render_scale)
+        gc = (cols.astype(np.float64) + pix_off) * (sx / render_scale)
+    return _interpolate_grid(p, n, gr, gc)
+
+
+def _interpolate_grid(p: np.ndarray, n: np.ndarray, gr: np.ndarray, gc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     GR, GC = np.meshgrid(gr, gc, indexing="ij")
-    r0 = np.floor(GR).astype(np.int64)
-    c0 = np.floor(GC).astype(np.int64)
-    fr = (GR - r0)[..., None]
-    fc = (GC - c0)[..., None]
     h, w = p.shape[:2]
-    ok = (r0 >= 0) & (c0 >= 0) & (r0 + 1 < h) & (c0 + 1 < w)
-    r0c = np.clip(r0, 0, h - 2)
-    c0c = np.clip(c0, 0, w - 2)
+    # At the last node use the final cell with weight one, never extrapolate.
+    ok = (GR >= 0) & (GC >= 0) & (GR <= h - 1) & (GC <= w - 1) & (h >= 2) & (w >= 2)
+    r0c = np.clip(np.floor(GR).astype(np.int64), 0, h - 2)
+    c0c = np.clip(np.floor(GC).astype(np.int64), 0, w - 2)
+    fr = (GR - r0c)[..., None]
+    fc = (GC - c0c)[..., None]
     p00, p01 = p[r0c, c0c], p[r0c, c0c + 1]
     p10, p11 = p[r0c + 1, c0c], p[r0c + 1, c0c + 1]
     pts = (p00 * (1 - fr) * (1 - fc) + p01 * (1 - fr) * fc + p10 * fr * (1 - fc) + p11 * fr * fc).astype(np.float32)

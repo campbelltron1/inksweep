@@ -60,6 +60,14 @@ def make_volume(tmp_path, shape=(64, 256, 300)):
     return iox.write_zarr_layers(tmp_path / "vol.zarr", vol)
 
 
+def test_last_grid_node_belongs_to_the_final_cell():
+    y, x = np.mgrid[:6, :8].astype(np.float32)
+    p = np.stack((x, y, np.ones_like(x)), axis=-1)
+    pts, _ = R.surface_at_pixels(p, R.vertex_normals(p), np.array([2, 3]), np.array([3, 4]), 2.0)
+    np.testing.assert_array_equal(pts[0, 0], [7, 5, 1])
+    assert np.isnan(pts[1, 1]).all()
+
+
 def test_normals_point_along_z(tmp_path):
     p, valid, meta = R.load_tifxyz(make_mesh(tmp_path))
     n = R.vertex_normals(p)
@@ -1043,6 +1051,68 @@ def test_rounds_render_size(tmp_path, capsys, shape, scale, expected):
     assert json.loads(capsys.readouterr().out)["render_hw"] == expected
     assert main(args) == 0
     assert iox.open_surface(out).read().shape == (1, *expected)
+
+
+@pytest.mark.parametrize("zoom, shape, origin, step", [
+    (1.0, (29, 57), (0.25, 0.1), (0.375, 0.3)),
+    (0.625, (18, 35), (0.4, 0.34), (0.6, 0.48)),
+])
+def test_centered_render_axes(zoom, shape, origin, step):
+    y, x = np.mgrid[:11, :17].astype(np.float32)
+    p = np.stack((x, y, np.ones_like(x)), axis=-1)
+    n = R.vertex_normals(p)
+    scale = (0.3, 0.375)
+    assert R.render_shape(p, scale, zoom) == shape
+    rows, cols = np.arange(shape[0]), np.arange(shape[1])
+    pts, _ = R.surface_at_pixels(p, n, rows, cols, scale, zoom)
+    yy = origin[0] + step[0] * rows[:, None]
+    xx = origin[1] + step[1] * cols
+    valid = (yy <= 10) & (xx <= 16)
+    np.testing.assert_array_equal(np.isfinite(pts).all(-1), valid)
+    np.testing.assert_allclose(pts[valid, :2], np.stack(np.broadcast_arrays(xx, yy), axis=-1)[valid], atol=2e-6)
+
+    # A planning block uses the full canvas origin, even if it omits pixel zero.
+    block, _ = R.surface_at_pixels(p, n, rows[3::4], cols[5::4], scale, zoom)
+    np.testing.assert_array_equal(block, pts[3::4, 5::4])
+
+
+def test_centered_render_single_pixel_and_explicit_offset():
+    y, x = np.mgrid[:5, :5].astype(np.float32)
+    p = np.stack((x, y, np.ones_like(x)), axis=-1)
+    n = R.vertex_normals(p)
+    first = np.array([0])
+    pts, _ = R.surface_at_pixels(p, n, first, first, 0.25, 0.0625)
+    np.testing.assert_array_equal(pts[0, 0], [2.5, 2.5, 1])
+    for offset in (0.0, 0.5):
+        pts, _ = R.surface_at_pixels(p, n, first, first, 0.25, 0.0625, pix_off=offset)
+        np.testing.assert_array_equal(pts[0, 0], [4 * offset, 4 * offset, 1])
+    for scale in (1e-308, 1e44, 1e308):
+        pts, _ = R.surface_at_pixels(p, n, first, first, scale, scale)
+        np.testing.assert_array_equal(pts[0, 0], [0.5, 0.5, 1])
+
+
+def test_centered_render_matches_plan_on_zoomed_grid(tmp_path, capsys):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=21, cols=23, step=2, z0=2)
+    (mesh / "meta.json").write_text(json.dumps({"scale": [0.092, 0.108]}))
+    ramp = np.broadcast_to(np.arange(88, dtype=np.uint8)[None, :, None], (5, 88, 100)).copy()
+    volume = iox.write_zarr_layers(tmp_path / "vol.zarr", ramp)
+    out = tmp_path / "out"
+    args = ["render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+            "--out", str(out), "--voxel-um", "8", "--render-scale", "1.375",
+            "--normal-sign", "keep", "--layers", "1", "--procs", "1", "--fetch-workers", "1"]
+    assert main([*args, "--plan-only"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["render_hw"] == [267, 344]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[0]) == plan
+    # The centre row lands halfway between grid rows 10 and 11. The first
+    # column with an interior nearest node is 8, independent of strip size.
+    layer = iox.open_surface(out).read()[0]
+    assert layer[133, 7] == 0
+    assert layer[133, 8] == 61
+    assert layer[133, 172] == 61
 
 
 def test_render_axis_scale_range():

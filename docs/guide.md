@@ -291,12 +291,16 @@ As in `vc_reader`, the first page must be single-channel and its dimensions must
 mesh dimensions. A zero anywhere in the corresponding block excludes that vertex. Nonzero values keep
 existing vertices. This mesh mask is independent of `--phase-mask`.
 
-A port of EconLearn's clean-room renderer (see `src/inksweep/render.py`), which reproduces `vc_render_tifxyz`'s
-documented behaviour (linear mode): pixel `(r, c)` at grid position `((r + 0.5) sy, (c + 0.5) sx) / render_scale`
-for tifxyz scale `[sx, sy]`, normal
-`(P[r, c+1] − P[r, c−1]) × (P[r+1, c] − P[r−1, c])` at the nearest node, layer `i` at `(i − (n − 1)/2)` voxels along
-it, trilinear sampling, truncation. Against VC3D's current release build every voxel is within one grey level
-([Validation](validation.md#rendering-inksweep-render-against-vc3d)).
+The renderer is based on EconLearn's clean-room implementation (see `src/inksweep/render.py`).
+It centres the rounded canvas on the tifxyz grid. On each axis with `n` nodes, `m` output pixels and
+grid scale `s` (`sx` for columns, `sy` for rows), pixel `i` samples at approximately
+`n/2 + (i − (m − 1)/2) s / render_scale`. This reduces to the half-pixel convention for integral extents.
+Positions are bilinear. The normal is
+`(P[r, c+1] − P[r, c−1]) × (P[r+1, c] − P[r−1, c])` at the nearest node.
+For a stack of `L` layers, layer `i` samples the CT by trilinear interpolation at
+`(i − (L − 1)/2) × step` voxels along the unit normal.
+See the [original comparison with VC3D](validation.md#rendering-inksweep-render-against-vc3d) for the
+release and segment used in validation.
 
 Layer order and `--flip-normals`: without flipping, layer index increases along the mesh normal (as
 `vc_render_tifxyz` without `--flip-normals`, the PHerc. 343 render); `--normal-sign flip` stacks along −N (as
