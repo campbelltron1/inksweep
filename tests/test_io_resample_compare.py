@@ -47,6 +47,24 @@ def test_uint16_layers_reduced(tmp_path):
     assert np.array_equal(s.read()[0], (a >> 8).astype(np.uint8))
 
 
+@pytest.mark.parametrize("dtype", ["<u2", ">u2"])
+def test_write_zarr_layers_uses_high_byte(tmp_path, dtype):
+    values = np.arange(65536, dtype=np.uint16).reshape(4, 128, 128)
+    layers = values.astype(dtype)[:, :, ::-1]
+    path = iox.write_zarr_layers(tmp_path / "out.zarr", layers, chunks=(49, 55))
+    surface = iox.open_surface(path)
+    assert surface.layers.dtype == np.uint8
+    np.testing.assert_array_equal(surface.read(), (values[:, :, ::-1] >> 8).astype(np.uint8))
+
+
+def test_write_zarr_layers_rejects_unsupported_dtype_before_replacement(tmp_path):
+    original = np.arange(24, dtype=np.uint8).reshape(2, 3, 4)
+    path = iox.write_zarr_layers(tmp_path / "out.zarr", original)
+    with pytest.raises(TypeError, match="surface volumes must be uint8"):
+        iox.write_zarr_layers(path, np.full(original.shape, -1, dtype=np.int16))
+    np.testing.assert_array_equal(iox.open_surface(path).read(), original)
+
+
 @pytest.mark.parametrize("grouped", [False, True])
 def test_big_endian_uint16_zarr_surface(tmp_path, grouped):
     import zarr

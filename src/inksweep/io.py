@@ -300,12 +300,14 @@ def write_zarr_layers(path: str | os.PathLike, layers: np.ndarray, attrs: Option
                       chunks: tuple[int, int] = (128, 128)) -> Path:
     """Write a uint8 ``(L, H, W)`` stack as a zarr v2 group with array ``"0"`` (level 0 only), Blosc lz4.
 
+    As on read, uint16 input is reduced to its high byte. Other dtypes besides uint8 and uint16 are rejected.
     This layout is read by inksweep, by villa's ``infer`` and by the PHerc. 343 scripts (which open group ``"0"``).
     """
     import numcodecs
     import shutil
     import zarr
 
+    layers = to_uint8(layers)
     path = Path(path)
     tmp = path.with_name(path.name + ".partial")
     if tmp.exists():
