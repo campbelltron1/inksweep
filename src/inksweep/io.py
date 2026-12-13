@@ -351,8 +351,8 @@ def matches_receipt(out: Path, tiff: Path, rec: dict, *, verify_hash: bool) -> b
 
 
 def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: Path, *,
-                          raw: bool = False) -> Optional[str]:
-    """Check a published map and return its surface fingerprint, if recorded."""
+                          raw: bool = False) -> Optional[dict]:
+    """Check a published map and return its receipt, if recorded."""
     path = receipt_path(out, reader, side, depth)
     rec = read_receipt(path, reader, side, depth)
     if rec is None:
@@ -363,14 +363,16 @@ def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: P
     key = "raw" if raw else "map"
     if "files" in rec and (not isinstance(files, dict) or files.get(key) != str(tiff.relative_to(out))):
         raise RuntimeError(f"{path}: no recorded {key} at {tiff}. Resume the original sweep")
-    digest = rec.get("surface_digest")
-    if "surface_digest" in rec and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
-        raise RuntimeError(f"{path}: invalid surface_digest. Restore the receipt or use a new output folder")
+    for field in ("surface_digest", "surface_layers_digest"):
+        if field in rec and (not isinstance(rec[field], str) or not re.fullmatch(r"[0-9a-f]{64}", rec[field])):
+            raise RuntimeError(f"{path}: invalid {field}. Restore the receipt or use a new output folder")
+    if "surface_layers_digest" in rec and "surface_digest" not in rec:
+        raise RuntimeError(f"{path}: missing surface_digest. Restore the receipt or use a new output folder")
     hashed = "output_sha256" in rec
     if not matches_receipt(out, tiff, rec, verify_hash=hashed):
         hint = " with --verify-output-hashes" if hashed else ""
         raise RuntimeError(f"{path}: missing or damaged output {tiff}. Resume the original sweep{hint}")
-    return digest
+    return rec
 
 
 def surface_digest(volume: np.ndarray | TiffStack, voxel_um: float) -> str:
@@ -384,33 +386,81 @@ def surface_digest(volume: np.ndarray | TiffStack, voxel_um: float) -> str:
     return digest.hexdigest()
 
 
+class SurfaceLayersDigest:
+    """Hash normalized voxels in row blocks, independent of block size and storage layout."""
+
+    def __init__(self, shape: tuple[int, int, int], voxel_um: float) -> None:
+        self._header = json.dumps(["layers-v1", shape, float(voxel_um)]).encode()
+        self._layers = [hashlib.sha256() for _ in range(shape[0])]
+
+    def update(self, block: np.ndarray) -> None:
+        for digest, rows in zip(self._layers, block, strict=True):
+            digest.update(rows)
+
+    def hexdigest(self) -> str:
+        result = hashlib.sha256(self._header)
+        for layer in self._layers:
+            result.update(layer.digest())
+        return result.hexdigest()
+
+
+class _CheckedSurface(SurfaceVolume):
+    """Verify the very blocks used for CT statistics without retaining them or rereading the source."""
+
+    def __init__(self, source: SurfaceVolume, expected: str, path: Path) -> None:
+        super().__init__(source.path, source.name, source.layers, source.kind, source.voxel_size_um, source.meta)
+        self._source = source
+        self._expected = expected
+        self._path = path
+
+    def iter_row_blocks(self, block: int = 256) -> Iterator[tuple[int, np.ndarray]]:
+        if self.voxel_size_um is None:
+            raise RuntimeError(f"{self._path}: pass the original --voxel-um to verify the redraw surface")
+        if isinstance(self.layers, (np.ndarray, TiffStack)):
+            # The CT pass caches all numbered TIFFs. Hash them in sweep order without extra reads.
+            yield from self._source.iter_row_blocks(block)
+            actual = surface_digest(self.layers, self.voxel_size_um)
+        else:
+            digest = SurfaceLayersDigest(self.shape, self.voxel_size_um)
+            for row, data in self._source.iter_row_blocks(block):
+                digest.update(data)
+                yield row, data
+                del data
+            actual = digest.hexdigest()
+        if actual != self._expected:
+            raise RuntimeError(f"{self._path}: redraw CT does not match the sweep. "
+                               "Use the original surface and --voxel-um")
+
+
 class MapSelection:
     """Check published maps from one surface, allowing imports without a recorded fingerprint."""
 
     def __init__(self, out: Path) -> None:
         self.out = out
         self._first: Optional[tuple[str, Path]] = None
+        self._layers: Optional[tuple[str, Path]] = None
 
-    def check_surface(self, surface: SurfaceVolume) -> None:
-        """Compare the loaded CT with the selected maps after the statistics pass."""
-        if self._first is None or not isinstance(surface.layers, (np.ndarray, TiffStack)):
-            return
-        expected, path = self._first
-        if surface.voxel_size_um is None:
-            raise RuntimeError(f"{path}: pass the original --voxel-um to verify the redraw surface")
-        if surface_digest(surface.layers, surface.voxel_size_um) != expected:
-            raise RuntimeError(f"{path}: redraw CT does not match the sweep. "
-                               "Use the original surface and --voxel-um")
+    def for_redraw(self, surface: SurfaceVolume) -> SurfaceVolume:
+        expected = self._first if isinstance(surface.layers, (np.ndarray, TiffStack)) else self._layers
+        return surface if expected is None else _CheckedSurface(surface, *expected)
 
     def check(self, reader: str, side: str, depth: int, path: Path, *, raw: bool = False) -> None:
-        digest = require_published_map(self.out, reader, side, depth, path, raw=raw)
-        if digest is None:
+        rec = require_published_map(self.out, reader, side, depth, path, raw=raw)
+        if rec is None:
             return
-        if self._first is None:
-            self._first = digest, path
-        elif digest != self._first[0]:
-            raise RuntimeError(f"{path} and {self._first[1]} come from different surfaces. "
+        self._first = self._match(self._first, rec.get("surface_digest"), path)
+        self._layers = self._match(self._layers, rec.get("surface_layers_digest"), path)
+
+    @staticmethod
+    def _match(first: Optional[tuple[str, Path]], digest: Optional[str], path: Path) -> Optional[tuple[str, Path]]:
+        if digest is None:
+            return first
+        if first is None:
+            return digest, path
+        if digest != first[0]:
+            raise RuntimeError(f"{path} and {first[1]} come from different surfaces. "
                                "Use a separate output folder for each surface")
+        return first
 
 
 def write_json(path: str | os.PathLike, obj: Any) -> Path:

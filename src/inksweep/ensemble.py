@@ -131,6 +131,7 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     flip = parse_flip(cfg.orientation)
     outputs = set(cfg.write_depths) | {cfg.display_depth}
     selection = _check_maps(out, cfg.models, sorted(outputs.union(cfg.stat_depths)), sorted(outputs))
+    surface = selection.for_redraw(surface)
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
     sub = np.zeros_like(valid)
@@ -138,8 +139,6 @@ def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig
     sub &= valid
     stats: dict = dict(surface=surface.name, H=h, W=w, valid_px=int(valid.sum()),
                        ct=dict(p1=ct_lo, p99_5=ct_hi, layers=ctx["layers"]), models={})
-    # The CT pass has now cached all numbered TIFF layers, so verification needs no extra reads.
-    selection.check_surface(surface)
     subs: dict[str, np.ndarray] = {}
     for model in cfg.models:
         villa = cfg.bins.get(model, "fine") == "villa129"

@@ -416,6 +416,10 @@ class Sweep:
         self.load_seconds = time.time() - t0
         self.L, self.H, self.W = (int(v) for v in self.vol.shape)
         self._surface_digest = iox.surface_digest(self.vol_cpu, self.voxel_um)
+        # The original digest is layer-major. A lazy redraw reads all layers a few rows at a time.
+        layers = iox.SurfaceLayersDigest(self.vol_cpu.shape, self.voxel_um)
+        layers.update(self.vol_cpu)
+        self._surface_layers_digest = layers.hexdigest()
         # Reduce before converting to bool: a per-voxel comparison needs another volume on the device.
         if self.device.type == "cpu" and self.vol.dtype == torch.uint8 and self.L:
             # Reuse the reduced plane. Only canonical 0/1 bytes are safe to view as bool.
@@ -491,7 +495,8 @@ class Sweep:
         surface_digest = rec.get("surface_digest")
         if surface_digest is None:
             return None  # a legacy marker cannot establish which surface produced the map
-        if surface_digest != self._surface_digest:
+        if (surface_digest != self._surface_digest or
+                rec.get("surface_layers_digest", self._surface_layers_digest) != self._surface_layers_digest):
             raise RuntimeError(f"{p}: made with a different surface; "
                                "use a new output folder or delete the reader's maps")
         if self._phase_mask_digest is not None:
@@ -864,6 +869,7 @@ class Sweep:
                           digest=cfg.digest(spec), orientation=orientation, batch=bs, amp=str(amp),
                           group_tiles=self._group_tiles(spec, bs), compile_enabled=cfg.compile_enabled,
                           device=str(self.device), surface_digest=self._surface_digest,
+                          surface_layers_digest=self._surface_layers_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
         if cfg.mode == "fast":

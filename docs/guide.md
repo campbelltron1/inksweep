@@ -167,7 +167,10 @@ writes and verify any recorded digests. Each command rejects conflicting surface
 among the maps it uses, including depths used only for statistics. For numbered TIFF layers, multi-page
 TIFFs and in-memory arrays, the ensemble also checks the CT against any selected fingerprint before
 writing. When redrawing, use the original surface and pass the original `--voxel-um` if the
-voxel size is unknown. Moving the file is fine. Zarr arrays skip this CT check.
+voxel size is unknown. Moving the file is fine. For Zarr, the ensemble checks the CT during
+the statistics pass if any selected map records the per-layer fingerprint (`surface_layers_digest`).
+Older receipts still resume without recomputation. A Zarr redraw using only older receipts
+cannot verify the CT against the maps.
 Imported maps and older maps without fingerprints can still be used, but their source
 and that of external references cannot be verified. Keep one output folder per surface.
 

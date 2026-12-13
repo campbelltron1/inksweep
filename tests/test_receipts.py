@@ -281,3 +281,82 @@ def test_raw_selection_requires_one_surface(tmp_path, operation, other):
     with pytest.raises(RuntimeError, match="different surface"):
         operation(*args)
     assert snapshot() == before
+
+
+def test_zarr_redraw_checks_selected_maps_in_one_pass(tmp_path, monkeypatch):
+    from inksweep.sweep import Sweep, SweepConfig
+    from test_sweep import fake_spec, surface_of, synthetic_volume
+
+    data = synthetic_volume(h=270)
+    sweep = Sweep(surface_of(data), tmp_path, SweepConfig(depths=[0, 1], orientations=("reverse",)), device="cpu")
+    assert len(sweep.run_reader(fake_spec(), None)) == 2
+    first, second = [sweep.done_path(fake_spec(), "reading", d) for d in (0, 1)]
+    old = json.loads(first.read_text())
+    assert old["surface_digest"] == _fingerprint(surface_of(data))
+    del old["surface_layers_digest"]
+    io.write_json(first, old)
+    assert sweep.run_reader(fake_spec(), None) == []
+    assert json.loads(first.read_text()) == old
+
+    path = tmp_path / "syn.zarr"
+    io.write_zarr_layers(path, data, chunks=(49, 55))
+    surface = io.open_surface(path, voxel_size_um=9)
+    cfg = EnsembleConfig(["fake"], [0, 1], [0], display_depth=0)
+    rows = []
+    read = type(surface.layers).__getitem__
+
+    def counted(array, index):
+        result = read(array, index)
+        rows.append(result.shape[1])
+        return result
+
+    monkeypatch.setattr(type(surface.layers), "__getitem__", counted)
+    assert compute(tmp_path, surface, cfg) == compute(tmp_path, surface_of(data), cfg)
+    assert rows == [128, 128, 14]
+
+    def snapshot():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "ink").rglob("*") if p.is_file()}
+
+    receipt = json.loads(second.read_text())
+    io.write_json(second, dict(receipt, write_pending=True))
+    with pytest.raises(RuntimeError, match="pending"):
+        compute(tmp_path, surface, cfg)
+    assert rows == [128, 128, 14]
+    io.write_json(second, receipt)
+    before = snapshot()
+    for voxel in (None, 9.1):
+        with pytest.raises(RuntimeError, match="--voxel-um"):
+            compute(tmp_path, io.open_surface(path, voxel_size_um=voxel), cfg)
+    data[-1, -1, -1] ^= 1
+    io.write_zarr_layers(path, data, chunks=(49, 55))
+    changed = io.open_surface(path, voxel_size_um=9)
+    rows.clear()
+    # Only the map used for statistics has a streaming fingerprint.
+    with pytest.raises(RuntimeError, match="redraw CT"):
+        compute(tmp_path, changed, cfg)
+    assert rows == [128, 128, 14]
+    assert snapshot() == before
+    # Unselected maps must not impose a fingerprint on legacy-only redraws.
+    compute(tmp_path, changed, EnsembleConfig(["fake"], [0], [0], display_depth=0))
+
+
+@pytest.mark.parametrize("value", [None, "a" * 63, "g" * 64, "b" * 64])
+def test_redraw_rejects_invalid_or_conflicting_layer_digests(tmp_path, value):
+    for depth, digest in enumerate(("a" * 64, value)):
+        marker = _record_map(tmp_path, "test", "reading", depth, "c" * 64)
+        io.write_json(marker, dict(json.loads(marker.read_text()), surface_layers_digest=digest))
+    with pytest.raises(RuntimeError, match="surface_layers_digest|different surfaces"):
+        depth_mean(tmp_path, "test", [0, 1], [0])
+
+
+def test_resume_checks_recorded_layer_digest(tmp_path):
+    from inksweep.sweep import Sweep, SweepConfig
+    from test_sweep import fake_spec, surface_of, synthetic_volume
+
+    cfg = SweepConfig(depths=[0], orientations=("reverse",))
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    assert len(sweep.run_reader(fake_spec(), None)) == 1
+    marker = sweep.done_path(fake_spec(), "reading", 0)
+    io.write_json(marker, dict(json.loads(marker.read_text()), surface_layers_digest="a" * 64))
+    with pytest.raises(RuntimeError, match="different surface"):
+        sweep.run_reader(fake_spec(), None)
