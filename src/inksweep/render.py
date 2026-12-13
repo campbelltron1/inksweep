@@ -698,7 +698,7 @@ def _write_ct_export(dest: Path, volume: str, level: str, store: ChunkStore,
 
 # ----------------------------------------------------------------------------------------------- rendering
 def _tile_box(p: np.ndarray, n: np.ndarray, v: np.ndarray, offs: np.ndarray,
-              max_span: int) -> Optional[tuple[np.ndarray, np.ndarray]]:
+              max_span: int, shape_xyz: tuple[int, int, int]) -> Optional[tuple[np.ndarray, np.ndarray]]:
     q = p[v]
     m = n[v]
     if not len(q):
@@ -712,8 +712,11 @@ def _tile_box(p: np.ndarray, n: np.ndarray, v: np.ndarray, offs: np.ndarray,
     lo = [math.floor(x) - 1 for x in ends.min(axis=0)]
     hi = [math.ceil(x) + 2 for x in ends.max(axis=0)]
     limits = np.iinfo(np.intp)
-    for lower, upper in zip(lo, hi):
+    for lower, upper, size in zip(lo, hi, shape_xyz):
         if lower < limits.min or upper > limits.max or upper - lower > min(max_span, limits.max):
+            return None
+        # Skip zero-only boxes, but keep the padding for interpolation at the CT edges.
+        if max(lower, 0) >= min(upper, size):
             return None
     return np.array(lo, dtype=np.intp), np.array(hi, dtype=np.intp)
 
@@ -743,14 +746,12 @@ def plan_chunks(pts: np.ndarray, nrm: np.ndarray, offs: np.ndarray, store: Chunk
     cz, cy, cx = store.chunks
     shape_xyz = store.shape[::-1]
     for _, _, p, n, valid in _valid_tiles(pts, nrm, tile):
-        box = _tile_box(p, n, valid, offs, max_span)
+        box = _tile_box(p, n, valid, offs, max_span, shape_xyz)
         if box is None:
             continue
         lo, hi = box
         lo = np.maximum(lo, 0)
         hi = np.minimum(hi, shape_xyz)
-        if np.any(lo >= hi):
-            continue
         for a in range(lo[2] // cz, (hi[2] - 1) // cz + 1):
             for b in range(lo[1] // cy, (hi[1] - 1) // cy + 1):
                 for c in range(lo[0] // cx, (hi[0] - 1) // cx + 1):
@@ -778,7 +779,7 @@ def _render_tile(store: ChunkStore, args: tuple) -> tuple[int, int, Optional[np.
     from scipy import ndimage
 
     i0, j0, p, n, v, offs, max_span = args
-    box = _tile_box(p, n, v, offs, max_span)
+    box = _tile_box(p, n, v, offs, max_span, store.shape[::-1])
     if box is None:
         return i0, j0, None
     lo, hi = box

@@ -212,8 +212,8 @@ def test_render_rejects_nonpositive_tile_sizes(tmp_path, tile, operation):
 
 def test_parallel_render_preserves_layer_samples(tmp_path):
     volume = make_volume(tmp_path, shape=(32, 64, 64))
-    points = np.array([[[40., 40., 22.], [41., 40., 23.], [42., 40., 24.]],
-                       [[40., 41., 25.], [41., 41., 26.], [42., 41., np.nan]]])
+    points = np.array([[[40., 40., 22.], [41., 40., 23.], [42., 40., 24.], [-2., 40., 22.]],
+                       [[40., 41., 25.], [41., 41., 26.], [42., 41., np.nan], [63.5, 41., 24.]]])
     normals = np.broadcast_to([0., 0., 1.], points.shape)
     store_args = (str(volume), tmp_path / "cache", 1)
     store = R.ChunkStore(*store_args)
@@ -222,7 +222,7 @@ def test_parallel_render_preserves_layer_samples(tmp_path):
     serial = R.render_layers(points, normals, 3, store_args, tile=1, procs=1)
     parallel = R.render_layers(points, normals, 3, store_args, tile=1, procs=2)
 
-    np.testing.assert_array_equal(serial[1], [[22, 23, 24], [25, 26, 0]])
+    np.testing.assert_array_equal(serial[1], [[22, 23, 24, 0], [25, 26, 0, 12]])
     np.testing.assert_array_equal(parallel, serial)
 
 
@@ -423,12 +423,14 @@ def test_plan_chunks_skips_tile_outside_partial_edge(tmp_path):
 
 
 @pytest.mark.parametrize(("xs", "layers", "step"), [
+    ([-3.0], 3, 1.0),  # The padded box ends at x=0.
+    ([9.0], 3, 1.0),   # The padded box starts at the volume width.
     ([1e20], 1, 1.0),
     ([-float(2**63)], 1, 1.0),
     ([-float(2**62), float(2**62)], 1, 1.0),
     ([1e308], 3, 1e308),
 ])
-def test_render_skips_tiles_with_unrepresentable_bounds(tmp_path, monkeypatch, xs, layers, step):
+def test_render_skips_tiles_without_a_readable_box(tmp_path, monkeypatch, xs, layers, step):
     volume = iox.write_zarr_layers(
         tmp_path / "volume.zarr", np.full((3, 3, 7), 71, dtype=np.uint8), chunks=(4, 4)
     )
