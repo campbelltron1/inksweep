@@ -68,9 +68,14 @@ def _mask_integral(mask: np.ndarray) -> np.ndarray:
     """Padded prefix counts without full-size int64 cumsum temporaries."""
     import cv2
 
-    # Normalize to 0/1 even for 0/255 coverage. Use float64 for exact counts
-    # when the entire image might exceed a signed 32-bit prefix sum.
-    binary = np.greater(mask, 0, order="C").view(np.uint8)
+    # Reuse contiguous boolean storage only when True is stored as 1.
+    # Views over e.g. 0/255 coverage still need normalization before summing.
+    mask = np.asarray(mask)
+    if mask.dtype == bool and mask.flags.c_contiguous and mask.view(np.uint8).max(initial=0) <= 1:
+        binary = mask.view(np.uint8)
+    else:
+        binary = np.greater(mask, 0, order="C").view(np.uint8)
+    # Float64 keeps counts exact when a prefix could exceed int32.
     depth = cv2.CV_32S if binary.size <= np.iinfo(np.int32).max else cv2.CV_64F
     return cv2.integral(binary, sdepth=depth)
 

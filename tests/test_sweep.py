@@ -232,6 +232,31 @@ def test_need_mask_preserves_source_and_padding(tmp_path, pad):
     assert sweep.need_mask(spec, 0, pad, shape) is None
 
 
+@pytest.mark.parametrize("true_byte", [1, 2, 255])
+def test_box_counts_cpu_boolean_storage(tmp_path, monkeypatch, true_byte):
+    import cv2
+
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    raw = np.array([[0, true_byte, 0], [true_byte, 0, true_byte]], dtype=np.uint8)
+    original = raw.copy()
+    mask = torch.from_numpy(raw.view(bool))
+    integral = cv2.integral
+    shared = []
+
+    def record(src, **kwargs):
+        shared.append(np.shares_memory(src, raw))
+        return integral(src, **kwargs)
+
+    monkeypatch.setattr(cv2, "integral", record)
+    origins = np.array([[0, 0], [-1, 0], [0, 1], [1, 2], [2, 3]])
+    counts = sweep._box_counts(mask, origins, 2)
+    assert counts.dtype == np.int64
+    np.testing.assert_array_equal(counts, [2, 1, 2, 1, 0])
+    np.testing.assert_array_equal(raw, original)
+    if true_byte == 1:
+        assert shared == [True]
+
+
 @pytest.mark.parametrize("dtype", [np.int8, np.int64])
 def test_box_counts_clips_tiles_and_preserves_mask(tmp_path, dtype):
     sweep = Sweep(surface_of(synthetic_volume()), tmp_path, SweepConfig(depths=[0]), device="cpu")
