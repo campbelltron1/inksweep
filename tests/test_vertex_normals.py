@@ -23,3 +23,31 @@ def test_vertex_normals_match_whole_mesh(monkeypatch, shape):
     actual = render.vertex_normals(p)
     assert actual.dtype == np.float32
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_sample_normals_match_dense_grid(monkeypatch):
+    p = np.random.default_rng(19).normal(size=(7, 11, 3)).astype(np.float32)
+    p[2, 4] = np.nan
+    n = render.vertex_normals(p)
+    rows = np.array([9, 3, 6, -1, 10])
+    cols = np.arange(24, -1, -1)
+    meshgrid = np.meshgrid
+
+    def dense(*args, **kwargs):
+        kwargs["sparse"] = False
+        return meshgrid(*args, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(np, "meshgrid", dense)
+        expected = render.surface_at_pixels(p, n, rows, cols, 0.5)
+
+    def check_size(*args, **kwargs):
+        r, c = meshgrid(*args, **kwargs)
+        assert (r.size, c.size) == (rows.size, cols.size)
+        return r, c
+
+    monkeypatch.setattr(np, "meshgrid", check_size)
+    actual = render.surface_at_pixels(p, n, rows, cols, 0.5)
+    for result, reference in zip(actual, expected):
+        assert np.isfinite(result).any()
+        np.testing.assert_array_equal(result, reference)

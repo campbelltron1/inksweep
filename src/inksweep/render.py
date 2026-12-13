@@ -91,7 +91,8 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
     s = grid_scale / render_scale
     gr = (rows.astype(np.float64) + pix_off) * s
     gc = (cols.astype(np.float64) + pix_off) * s
-    GR, GC = np.meshgrid(gr, gc, indexing="ij")
+    # Broadcast the row and column indices only when gathering positions and normals.
+    GR, GC = np.meshgrid(gr, gc, indexing="ij", sparse=True)
     r0 = np.floor(GR).astype(np.int64)
     c0 = np.floor(GC).astype(np.int64)
     fr = (GR - r0)[..., None]
