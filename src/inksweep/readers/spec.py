@@ -183,8 +183,15 @@ class ReaderSpec:
         if not self.name or any(c in self.name for c in "/\\ "):
             raise ValueError(f"reader name must be non-empty without '/', '\\\\' or spaces: {self.name!r}")
         for key in ("window_layers", "tile", "stride"):
-            if int(getattr(self, key)) <= 0:
-                raise ValueError(f"{self.name}: {key} must be positive")
+            # Grid construction and the resume digest must use the same integer dimensions.
+            value = getattr(self, key)
+            try:
+                size = int(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{self.name}: {key} must be a positive integer, got {value!r}") from exc
+            if size <= 0 or size != value:
+                raise ValueError(f"{self.name}: {key} must be a positive integer, got {value!r}")
+            setattr(self, key, size)
         if self.stride > self.tile:
             raise ValueError(f"{self.name}: stride {self.stride} > tile {self.tile} leaves gaps")
         if self.voxel_size_um <= 0:

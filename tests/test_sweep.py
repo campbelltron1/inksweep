@@ -178,6 +178,25 @@ def test_zero_empty_columns_and_threshold(tmp_path):
     assert (raw[~support] == 0).all() and (raw[support] > 0).all()
 
 
+@pytest.mark.parametrize("field", ["window_layers", "tile", "stride"])
+@pytest.mark.parametrize("value", [STRIDE + 0.75, float("inf"), float("nan")])
+def test_reader_rejects_invalid_dimensions(field, value):
+    with pytest.raises(ValueError, match=field):
+        fake_spec(grid="inside_mask").with_options(**{field: value})
+
+
+def test_whole_reader_dimensions_match_integer_grid(tmp_path):
+    spec = fake_spec(grid="inside_mask")
+    whole = spec.with_options(window_layers=float(W_LAYERS), tile=np.int64(TILE), stride=float(STRIDE))
+    cfg = SweepConfig(depths=[0], orientations=("reverse",))
+    assert cfg.digest(whole) == cfg.digest(spec)
+    vol = synthetic_volume()
+    raw, _, rec = run_one(tmp_path, vol, whole, cfg, 0, "reverse")
+    ref, _, other = run_one(tmp_path, vol, spec, cfg, 0, "reverse", sub="ref")
+    assert rec.tiles == other.tiles > 0
+    assert np.array_equal(raw, ref)
+
+
 def test_v8in_grid_and_count_stitching(tmp_path):
     vol = synthetic_volume(7)
     cfg = SweepConfig(depths=[0], orientations=("reverse",), mode="exact")
