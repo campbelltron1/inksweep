@@ -23,7 +23,7 @@ def inputs(tmp_path):
 
 
 @pytest.mark.parametrize("side", ["reading", "blind"])
-@pytest.mark.parametrize("problem", ["missing", "row", "column", "rgb", "corrupt"])
+@pytest.mark.parametrize("problem", ["missing", "row", "column", "rgb", "corrupt", "series", "palette"])
 def test_late_input_failure_preserves_all_outputs(tmp_path, inputs, capsys, side, problem):
     args = [*inputs, "--name", "derived"]
     assert main(args) == 0
@@ -42,6 +42,13 @@ def test_late_input_failure_preserves_all_outputs(tmp_path, inputs, capsys, side
         with bad.open("r+b") as stream:
             stream.seek(offset)
             stream.write(bytes(size))
+    elif problem == "series":
+        with tifffile.TiffWriter(bad) as tif:
+            tif.write(np.zeros((2, 4), np.float32))
+            tif.write(np.ones((2, 4), np.float32))
+    elif problem == "palette":
+        palette = np.tile(np.arange(255, -1, -1, dtype=np.uint16) * 257, (3, 1))
+        tifffile.imwrite(bad, np.ones((2, 4), np.uint8), photometric="palette", colormap=palette)
     elif problem == "rgb":
         tifffile.imwrite(bad, np.zeros((2, 4, 3), np.float32), photometric="rgb")
     else:
@@ -220,7 +227,7 @@ def test_rewriting_input_between_windows_preserves_outputs(tmp_path, inputs, mon
     before = snapshot(outputs)
     shared = E.map_file(tmp_path, "reader", side, 1)
     replacement = iox.write_tif(tmp_path / "new.tif", np.full((2, 4), 0.75, np.float32))
-    read = iox.read_tif
+    read = E._read_mean_map
     inode = shared.stat().st_ino
 
     def rewrite(path):
@@ -231,7 +238,7 @@ def test_rewriting_input_between_windows_preserves_outputs(tmp_path, inputs, mon
         return image
 
     with monkeypatch.context() as patch:
-        patch.setattr(iox, "read_tif", rewrite)
+        patch.setattr(E, "_read_mean_map", rewrite)
         with pytest.raises(E.DepthMeanInputError, match="changed") as error:
             E.depth_mean(tmp_path, "reader", [0, 1], [0, 1], "derived")
     assert str(shared) in str(error.value)
@@ -253,7 +260,7 @@ def test_mean_window_owns_accumulator(monkeypatch):
         view.flags.writeable = False
         return view
 
-    monkeypatch.setattr(iox, "read_tif", decode)
+    monkeypatch.setattr(E, "_read_mean_map", decode)
     result = E._mean_window([Path(f"{i}.tif") for i in range(3)])
     assert result.dtype == np.float32
     np.testing.assert_array_equal(result, 0.5)

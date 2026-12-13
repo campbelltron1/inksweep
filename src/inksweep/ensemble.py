@@ -292,11 +292,27 @@ def _mean_index(value: int, field: str) -> int:
         raise DepthMeanInputError(f"{field} must be an integer, got {value!r}") from exc
 
 
+def _read_mean_map(path: Path) -> np.ndarray:
+    import tifffile
+
+    with tifffile.TiffFile(path) as tif:
+        # The default decode silently selects the first series and returns palette indices.
+        if len(tif.pages) != 1 or len(tif.series) != 1 or len(tif.series[0].shape) != 2:
+            raise ValueError("expected a single 2D ink map")
+        page = tif.pages[0]
+        if page.photometric == tifffile.PHOTOMETRIC.PALETTE:
+            raise ValueError("palette indices cannot be used as ink values")
+        size = tif.filehandle.size
+        if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+            raise ValueError("truncated TIFF data")
+        return tif.asarray()
+
+
 def _mean_window(files: Sequence[Path]) -> np.ndarray:
     acc = None
     for path in files:
         try:
-            image = iox.read_tif(path)
+            image = _read_mean_map(path)
         except (OSError, ValueError, RuntimeError, zlib.error) as exc:
             raise DepthMeanInputError(f"cannot decode {path}: {exc}") from exc
         if image.ndim != 2 or not image.size:
