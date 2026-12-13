@@ -152,9 +152,23 @@ class TiffStack:
         return np.stack([self._layer(int(i))[rest] if rest else self._layer(int(i)) for i in idx])
 
 
+def _optional_mode(path: Path) -> int | None:
+    """Return None only for an absent entry. A broken link or I/O error must not change the input."""
+    from stat import S_ISLNK
+
+    try:
+        mode = path.stat(follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return None
+    return path.stat().st_mode if S_ISLNK(mode) else mode
+
+
 def read_surface_json(folder: Path) -> dict:
+    from stat import S_ISREG
+
     p = folder / "surface.json"
-    if not p.is_file():
+    mode = _optional_mode(p)
+    if mode is None or not S_ISREG(mode):
         return {}
     meta = json.loads(p.read_text())
     if not isinstance(meta, dict):
@@ -179,11 +193,12 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
     if not p.exists():
         raise FileNotFoundError(p)
     meta: dict = {}
-    if p.is_dir() and (p / "layers.zarr").exists():
+    if p.is_dir() and _optional_mode(p / "layers.zarr") is not None:
         meta = read_surface_json(p)
         layers, kind = _open_zarr(p / "layers.zarr"), "contract"
-    elif p.is_dir() and (p.suffix == ".zarr" or (p / ".zgroup").exists() or (p / ".zarray").exists()
-                         or (p / "zarr.json").exists()):
+    elif p.is_dir() and (p.suffix == ".zarr" or any(
+        _optional_mode(p / marker) is not None for marker in (".zgroup", ".zarray", "zarr.json")
+    )):
         layers, kind = _open_zarr(p), "zarr"
     elif p.is_dir() and _layer_files(p):
         layers, kind = TiffStack(_layer_files(p)), "tiffdir"

@@ -154,3 +154,31 @@ def test_boolean_override_is_not_a_voxel_size(surface):
     root, _ = surface
     with pytest.raises(ValueError, match="voxel size must be finite and positive"):
         open_surface(root, voxel_size_um=True)
+
+
+@pytest.mark.parametrize("entry", ["layers.zarr", ".zgroup", ".zarray", "zarr.json"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_broken_zarr_link_does_not_select_tiffs(tmp_path, entry, nested):
+    folder = tmp_path / "layers" if nested else tmp_path
+    folder.mkdir(exist_ok=True)
+    tifffile.imwrite(folder / "00.tif", np.full((3, 4), 7, np.uint8))
+    assert open_surface(tmp_path).kind == "tiffdir"
+
+    (tmp_path / entry).symlink_to("offline")
+    with pytest.raises(FileNotFoundError) as exc:
+        open_surface(tmp_path)
+    assert exc.value.filename == str(tmp_path / entry)
+
+
+def test_broken_metadata_link_does_not_drop_voxel_size(surface):
+    root, voxels = surface
+    metadata = root / "surface.json"
+    metadata.symlink_to("scale.json")
+    with pytest.raises(FileNotFoundError) as exc:
+        open_surface(root)
+    assert exc.value.filename == str(metadata)
+
+    (root / "scale.json").write_text('{"voxel_size_um": 2.4}')
+    opened = open_surface(root)
+    assert opened.voxel_size_um == 2.4
+    np.testing.assert_array_equal(opened.read(), voxels)
