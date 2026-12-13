@@ -192,6 +192,27 @@ def test_sparse_ct_fill_and_padding(tmp_path):
     np.testing.assert_array_equal(rendered[0, 0], expected[1, 1])
 
 
+def test_coarse_check_recovered_chunk(tmp_path):
+    src = raw_volume(tmp_path, np.zeros((2, 2, 4), dtype=np.uint8), chunks=(2, 2, 2))
+    coarse = src / "1"
+    (coarse / "0" / "0").mkdir(parents=True)
+    meta = json.loads((src / "0" / ".zarray").read_text())
+    meta.update(shape=[1, 1, 2], chunks=[1, 1, 2])
+    (coarse / ".zarray").write_text(json.dumps(meta))
+    (coarse / "0" / "0" / "0").write_bytes(bytes([20, 30]))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    keys = [(0, 0, 0), (0, 0, 1)]
+    store.absent.update(map(store.key, keys))
+    restored = store.path(keys[0])
+    iox.write_bytes(restored, bytes(8))
+    assert R.check_absent_against_coarse(store, iter(keys), level=1) == ["0/0/1"]
+    restored.write_bytes(bytes(7))
+    with pytest.raises(ValueError, match="cached CT chunk has 7 bytes, expected 8"):
+        R.check_absent_against_coarse(store, keys, level=1)
+    restored.unlink()
+    assert R.check_absent_against_coarse(store, keys, level=1) == ["0/0/0", "0/0/1"]
+
+
 def test_coarse_check_batches_missing_keys(tmp_path):
     src = raw_volume(tmp_path, np.zeros((2, 2, 6), dtype=np.uint8), chunks=(2, 2, 2))
     coarse = src / "1"

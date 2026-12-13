@@ -1206,6 +1206,30 @@ def test_render_layers_rejects_unrepresentable_allocations(monkeypatch, shape, l
         R.render_layers(points, points, np.iinfo(np.intp).max // layer_divisor, ())
 
 
+@pytest.mark.parametrize("coarse", [True, False])
+def test_render_recovered_chunk(tmp_path, coarse):
+    from inksweep.cli import main
+
+    mesh = make_mesh(tmp_path, rows=4, cols=4, step=2)
+    volume = tmp_path / "ct"
+    (volume / "0").mkdir(parents=True)
+    (volume / "0/.zarray").write_text(json.dumps(dict(dtype="|u1", shape=[64] * 3, chunks=[64] * 3)))
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    store = R.ChunkStore(str(volume), cache)
+    key = (0, 0, 0)
+    store.absent_file.write_text("0.0.0\n")
+    iox.write_bytes(store.path(key), bytes([37]) * store.chunk_bytes)
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(cache), "--out", str(out),
+        "--normal-sign", "keep", "--voxel-um", "8", "--layers", "1", "--procs", "1",
+    ]
+    # No coarse level is needed once the sole missing chunk has been restored.
+    assert main(args if coarse else args + ["--no-coarse-check"]) == 0
+    assert json.loads((out / "surface.json").read_text())["absent_chunks"] == 0
+    assert iox.open_surface(out / "layers.zarr").read().max() == 37
+    assert store.absent_file.read_text() == "0.0.0\n"
+
+
 def test_skip_known_absent_paths(tmp_path, monkeypatch, capsys):
     from inksweep.cli import main
 

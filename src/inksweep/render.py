@@ -38,6 +38,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -398,7 +399,7 @@ class ChunkStore:
         return self.sep.join(str(v) for v in c)
 
     def path(self, c: tuple[int, int, int]) -> Path:
-        return self.cache / f"{c[0]}" / f"{c[1]}" / f"{c[2]}"
+        return self.cache / f"{c[0]}/{c[1]}/{c[2]}"
 
     def _fetch(self, c: tuple[int, int, int]) -> None:
         k = self.key(c)
@@ -476,6 +477,25 @@ class ChunkStore:
                 raise ValueError(f"{self.volume}: unsupported CT render filter {filt!r}")
         return filters
 
+    def _check_size(self, p: Path, size: int) -> None:
+        if size != self.chunk_bytes:
+            raise ValueError(f"{p}: cached CT chunk has {size} bytes, expected {self.chunk_bytes}")
+
+    def still_absent(self, c: tuple[int, int, int]) -> bool:
+        # A chunk may have been restored since the 404. Keep the history for
+        # future fetches, but report what the sampler will find on disk.
+        if self.key(c) not in self.absent:
+            return False
+        p = self.path(c)
+        try:
+            info = p.stat()
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{p}: expected a regular CT chunk file")
+        self._check_size(p, info.st_size)
+        return False
+
     def chunk(self, c: tuple[int, int, int]) -> Optional[np.ndarray]:
         p = self.path(c)
         try:
@@ -483,9 +503,7 @@ class ChunkStore:
         except FileNotFoundError:
             return None
         with f:
-            size = os.fstat(f.fileno()).st_size
-            if size != self.chunk_bytes:
-                raise ValueError(f"{p}: cached CT chunk has {size} bytes, expected {self.chunk_bytes}")
+            self._check_size(p, os.fstat(f.fileno()).st_size)
             filters = self.render_filters()
             raw = np.fromfile(f, np.uint8, count=self.chunk_bytes)
             if raw.size != self.chunk_bytes or f.read(1):
@@ -540,15 +558,26 @@ class _CoarseStore(ChunkStore):
 
 def check_absent_against_coarse(store: ChunkStore, keys: Iterable[tuple[int, int, int]], level: int = 5) -> list:
     """Absent level-0 chunks under which the coarse level shows data (fetch failures, not empty space)."""
-    absent = (c for c in keys if store.key(c) in store.absent)
+    return _check_absences(store, keys, level)[1]
+
+
+def _check_absences(store: ChunkStore, keys: Iterable[tuple[int, int, int]], level: int | None) -> tuple[int, list]:
+    """Count current misses and optionally check them against a coarse level in the same pass."""
+    if not store.absent:
+        return 0, []
+    absent = filter(store.still_absent, keys)
+    if level is None:
+        return sum(1 for _ in absent), []
+    count = 0
     coarse = None
     bad = []
     # Bound temporary boxes and fetch sets even when most of the plan is absent.
     while batch := list(islice(absent, 1024)):
+        count += len(batch)
         if coarse is None:
             coarse = _CoarseStore(store.volume, store.cache / f"level{level}", workers=store.workers, level=str(level))
         bad.extend(_check_coarse_batch(store, coarse, batch, level))
-    return bad
+    return count, bad
 
 
 def _check_coarse_batch(store: ChunkStore, coarse: _CoarseStore, batch: list[tuple[int, int, int]], level: int) -> list:
@@ -1173,12 +1202,11 @@ def cmd_render(a: argparse.Namespace) -> int:
     t_fetch = time.time()
     store.ensure(keys)
     fetch_s = time.time() - t_fetch
-    bad = [] if a.no_coarse_check else check_absent_against_coarse(store, keys)
+    absent_count, bad = _check_absences(store, keys, level=None if a.no_coarse_check else 5)
     if bad:
         raise SystemExit(f"{len(bad)} level-0 chunks are missing where the coarse level has data (fetch failure), "
                          f"e.g. {bad[:5]}")
     store_args = (a.volume, str(a.cache), store.workers)
-    absent_count = sum(store.key(k) in store.absent for k in keys)
     # Sampling opens its own store. Release the plan before allocating the layer stack.
     del keys, store
     t_r = time.time()
