@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from itertools import combinations
 from operator import index
@@ -37,8 +38,14 @@ REFERENCE_KEYS = {"dnative": "dnative", "ink9_s42": "hybrid_3d2d-seed42", "ink9_
                   "hecate": "hecate", "readerv2": "readerv2", "readerv3": "readerv3", "d9v4c": "d9v4c"}
 
 
+def _check_storage(storage: str) -> None:
+    if not isinstance(storage, str) or storage not in ("u8_floor", "u8_round"):
+        raise ValueError(f"reference storage must be 'u8_floor' or 'u8_round', got {storage!r}")
+
+
 def _validate_reference_selection(readers: Sequence[str], depths: Sequence[int],
-                                  orientations: Sequence[str], reading: str) -> list[int]:
+                                  orientations: Sequence[str], reading: str,
+                                  storages: Optional[dict]) -> list[int]:
     """Validate the selection and return plain integer offsets for recipe arithmetic."""
     sides = ("forward", "reverse")
     if reading not in sides:
@@ -63,6 +70,9 @@ def _validate_reference_selection(readers: Sequence[str], depths: Sequence[int],
     if isinstance(readers, str):
         raise ValueError("readers must be a sequence of names, not a single string")
 
+    if storages is not None and not isinstance(storages, Mapping):
+        raise ValueError("storages must map reader names to reference storage rules")
+
     # A plugin can use a recipe key directly, so distinct names may target the same files.
     seen: dict[str, str] = {}
     for reader in readers:
@@ -70,6 +80,8 @@ def _validate_reference_selection(readers: Sequence[str], depths: Sequence[int],
         if key in seen:
             raise ValueError(f"readers {seen[key]!r} and {reader!r} share reference key {key!r}")
         seen[key] = reader
+        if storages is not None and reader in storages:
+            _check_storage(storages[reader])
     return offsets
 
 
@@ -130,6 +142,7 @@ _PIXEL_BLOCK = 128 * 1024
 
 def quantise(m: np.ndarray, storage: str) -> np.ndarray:
     """The reference's 8-bit storage of a float map in [0, 1]."""
+    _check_storage(storage)
     m = np.asarray(m, dtype=np.float32)
     levels = np.empty(m.shape, dtype=np.uint8)
     scratch = np.empty(min(m.size, _PIXEL_BLOCK), dtype=np.float32)
@@ -283,7 +296,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             r_min: float = 0.9999, max_diff: float = 1 / 255, n_layers: int = 66,
             storages: Optional[dict] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
-    depths = _validate_reference_selection(readers, depths, orientations, reading)
+    depths = _validate_reference_selection(readers, depths, orientations, reading, storages)
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
                              n_layers, exporting=False)
     out, ref_dir = Path(out_dir), Path(reference_dir)
@@ -372,7 +385,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     """Write inksweep raw maps as the recipe's files (names and 8-bit encodings). Returns the number written."""
     import cv2
 
-    depths = _validate_reference_selection(readers, depths, orientations, reading)
+    depths = _validate_reference_selection(readers, depths, orientations, reading, storages)
     _check_reference_aliases(Path(out_dir), Path(dest), name, readers, depths, orientations, reading,
                              n_layers, exporting=True)
     out, dest = Path(out_dir), Path(dest)

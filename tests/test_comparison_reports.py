@@ -577,3 +577,37 @@ def test_reference_depths_use_integer_arithmetic(tmp_path):
     report = compare.compare(*args, n_layers=242)
     assert report["summary"]["passed"] == 1
     assert report["maps"][0]["depth"] == 100
+
+
+@pytest.mark.parametrize("operation", [compare.compare, compare.export_reference])
+@pytest.mark.parametrize("invalid", ["u8_roudn", None, False])
+def test_reference_storage_checked_before_first_map(tmp_path, operation, invalid, monkeypatch):
+    raw = tmp_path / "ink" / "dnative" / "raw" / "reading"
+    raw.mkdir(parents=True)
+    tifffile.imwrite(raw / "d+00.tif", np.ones((3, 4), np.float32))
+    dest = tmp_path / "ref"
+    monkeypatch.setattr(compare.iox, "read_tif", lambda path: pytest.fail(f"decoded {path}"))
+    with pytest.raises(ValueError, match="storage"):
+        operation(tmp_path, dest, "sample", ["dnative", "hecate"], [0], storages={"hecate": invalid})
+    assert not dest.exists()
+
+
+def test_unknown_quantisation_cannot_silently_truncate():
+    with pytest.raises(ValueError, match="storage"):
+        compare.quantise(np.array([0.5]), "u8_roudn")
+
+
+def test_reference_storage_overrides_for_plugin_and_hecate(tmp_path):
+    readers = ["plugin", "hecate"]
+    for reader in readers:
+        raw = tmp_path / "ink" / reader / "raw" / "reading"
+        raw.mkdir(parents=True)
+        tifffile.imwrite(raw / "d+00.tif", np.full((3, 4), 0.5, np.float32))
+    dest = tmp_path / "ref"
+    args = (tmp_path, dest, "sample", readers, [0], ["reverse"])
+    for rules, expected in [(None, [127, 128]), ({"plugin": "u8_round", "hecate": "u8_floor"}, [128, 127])]:
+        assert compare.export_reference(*args, storages=rules) == 2
+        for reader, level in zip(readers, expected):
+            path = dest / compare.reference_name("sample", reader, "reverse", 0)
+            assert np.all(compare.read_reference(path) == level)
+        assert compare.compare(*args, storages=rules)["summary"]["passed"] == 2
