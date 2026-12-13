@@ -611,3 +611,74 @@ def test_reference_storage_overrides_for_plugin_and_hecate(tmp_path):
             path = dest / compare.reference_name("sample", reader, "reverse", 0)
             assert np.all(compare.read_reference(path) == level)
         assert compare.compare(*args, storages=rules)["summary"]["passed"] == 2
+
+
+@pytest.mark.parametrize("source", ["raw", "reference", "stats", "ref_stats", "grey", "ref_grey"])
+@pytest.mark.parametrize("target", ["direct", "table"])
+def test_compare_report_preserves_inputs(tmp_path, source, target):
+    import cv2
+
+    ink, ref = tmp_path / "ink", tmp_path / "ref"
+    raw = ink / "studio" / "raw" / "reading" / "d+00.tif"
+    raw.parent.mkdir(parents=True)
+    pixels = np.array([[0, 64], [128, 255]], dtype=np.uint8)
+    tifffile.imwrite(raw, pixels.astype(np.float32) / 255)
+    compare.export_reference(tmp_path, ref, "sample", ["studio"], [0], ["reverse"])
+    stats, ref_stats = ink / "stats.json", ref / "stats.json"
+    for path in (stats, ref_stats):
+        path.write_text("{}")
+    grey, ref_grey = ink / "grey" / "slice.png", ref / "grey" / "slice.png"
+    for path in (grey, ref_grey):
+        path.parent.mkdir()
+        assert cv2.imwrite(str(path), pixels)
+
+    inputs = dict(raw=raw, reference=next(ref.glob("*.tif")), stats=stats, ref_stats=ref_stats,
+                  grey=grey, ref_grey=ref_grey)
+    victim = inputs[source]
+    report = victim
+    if target == "table":
+        report = tmp_path / "report.json"
+        report.write_text("old report")
+        victim.rename(report.with_suffix(".md"))
+        victim.symlink_to(report.with_suffix(".md"))
+    before = {p: p.read_bytes() for p in (*inputs.values(), report)}
+    with pytest.raises(ValueError, match="comparison report"):
+        cli.main(["compare", str(tmp_path), str(ref), "--name", "sample", "--readers", "studio",
+                  "--orientations", "reverse", "--depths=0", "--ref-stats", str(ref_stats),
+                  "--ref-grey", str(ref_grey.parent), "--report", str(report)])
+    for path, data in before.items():
+        assert path.read_bytes() == data
+    if target == "direct":
+        assert not report.with_suffix(".md").exists()
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_compare_report_can_replace_separate_links(tmp_path, link):
+    ink = tmp_path / "ink"
+    ink.mkdir()
+    stats = ink / "stats.json"
+    stats.write_text("{}")
+    report = tmp_path / "report.json"
+    if link == "symlink":
+        report.symlink_to(stats)
+    else:
+        report.hardlink_to(stats)
+    assert cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--depths=0",
+                     "--ref-stats", str(stats), "--report", str(report)]) == 1
+    assert stats.read_text() == "{}"
+    assert compare.load_json(report)["summary"]["missing"] > 0
+    assert report.with_suffix(".md").is_file()
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_compare_report_cannot_create_missing_input(tmp_path, dangling):
+    raw = tmp_path / "ink" / "studio" / "raw" / "reading" / "d+00.tif"
+    if dangling:
+        raw.parent.mkdir(parents=True)
+        raw.symlink_to(tmp_path / "compare.md")
+    args = [] if dangling else ["--report", str(raw)]
+    with pytest.raises(ValueError, match="comparison report"):
+        cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+                  "--orientations", "reverse", "--depths=0", *args])
+    assert not raw.exists()
+    assert not (tmp_path / "compare.json").exists()

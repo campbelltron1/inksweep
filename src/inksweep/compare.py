@@ -31,6 +31,7 @@ from unicodedata import normalize
 import numpy as np
 
 from . import io as iox
+from ._paths import check_publication
 from .tiling import depth_tag
 
 #: inksweep reader name -> the recipe's model key in file names
@@ -291,10 +292,17 @@ def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float
     return res
 
 
+def check_report_inputs(path: Path, *inputs: Path) -> None:
+    """Neither report rename may replace an input or make a missing map appear."""
+    outputs = (path, path.with_suffix(".md"))
+    for source in inputs:
+        check_publication(outputs, source, "a comparison input", operation="comparison report", include_missing=True)
+
+
 def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: Sequence[str],
             depths: Sequence[int], orientations: Sequence[str] = ("reverse", "forward"), reading: str = "reverse",
             r_min: float = 0.9999, max_diff: float = 1 / 255, n_layers: int = 66,
-            storages: Optional[dict] = None) -> dict:
+            storages: Optional[dict] = None, *, report_path: Optional[Path] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
     depths = _validate_reference_selection(readers, depths, orientations, reading, storages)
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
@@ -309,6 +317,8 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             for d in depths:
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
                 refp = ref_dir / reference_name(name, reader, orientation, d, n_layers)
+                if report_path is not None:
+                    check_report_inputs(report_path, raw, refp)
                 if not raw.is_file() or not refp.is_file():
                     rows.append(MapComparison(reader, side, orientation, d, refp.name, (), float("nan"), float("nan"),
                                               float("nan"), 0.0, 1.0, False,
@@ -331,10 +341,17 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
     return dict(summary=summary, maps=[asdict(r) for r in rows])
 
 
-def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str = "*.png") -> dict:
+def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str = "*.png",
+                   *, report_path: Optional[Path] = None) -> dict:
     """Pixel equality of same-named 8-bit images (e.g. the recipe's grey ensemble images)."""
     ours = Path(ours_dir)
-    return dict(images=[_compare_image(ours / ref.name, ref) for ref in sorted(Path(reference_dir).glob(pattern))])
+    images = []
+    for ref in sorted(Path(reference_dir).glob(pattern)):
+        mine = ours / ref.name
+        if report_path is not None:
+            check_report_inputs(report_path, mine, ref)
+        images.append(_compare_image(mine, ref))
+    return dict(images=images)
 
 
 def _compare_image(mine: Path, ref: Path) -> dict:
