@@ -525,6 +525,9 @@ class Sweep:
                 with stage("normalise"):
                     x_g = (spec.preprocess(tiles_g) if spec.batched
                            else torch.stack([spec.preprocess(t) for t in tiles_g]))
+                    if x_g.ndim == 0 or x_g.shape[0] != count:
+                        raise ValueError(f"{spec.name}: preprocess must return one input per tile, "
+                                         f"expected {count}, got shape {tuple(x_g.shape)}")
                     support_g = tiles_g.any(1) if spec.zero_empty_columns else None
                 for b in range(bi, bj):
                     a0, a1 = int(bounds[b]) - g0, int(bounds[b + 1]) - g0
@@ -533,7 +536,13 @@ class Sweep:
                         x = x_g[a0:a1]
                         if self.cfg.compile and k < batch_size:              # fixed shapes for the compiled graph
                             x = torch.cat([x, x.new_zeros((batch_size - k,) + tuple(x.shape[1:]))])
-                        prob = as_probability_batch(spec.postprocess(forward(x)), p)[:k]
+                        expected = x.shape[0]
+                        prob = as_probability_batch(spec.postprocess(forward(x)), p)
+                        # Check the full forward batch before trimming any padding.
+                        if prob.shape[0] != expected:
+                            raise ValueError(f"{spec.name}: postprocess returned {prob.shape[0]} maps "
+                                             f"for {expected} inputs")
+                        prob = prob[:k]
                     with stage("blend"):
                         if support_g is not None:
                             prob = prob * support_g[a0:a1].to(prob.dtype)

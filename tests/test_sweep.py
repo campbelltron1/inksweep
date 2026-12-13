@@ -168,6 +168,38 @@ def test_unbatched_plugin_contract(tmp_path):
     assert np.array_equal(a, villa_reference_map(vol, 0, "reverse"))
 
 
+@pytest.mark.parametrize("stage", ["preprocess", "postprocess"])
+@pytest.mark.parametrize("short", [True, False])
+def test_reader_must_preserve_batch_size(tmp_path, stage, short):
+    spec = fake_spec(zero_empty=True)
+    original = getattr(spec, stage)
+
+    def wrong_size(x):
+        y = original(x)
+        return y[:1] if short else torch.cat([y[:1], y])
+
+    setattr(spec, stage, wrong_size)
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), batch=3)
+    sweep = Sweep(surface_of(synthetic_volume(h=32, w=64)), tmp_path, cfg, device="cpu")
+    with pytest.raises(ValueError, match=stage):
+        sweep.run_reader(spec, None)
+    assert not sweep.is_done(spec, "reverse", 0)
+    assert not sweep.map_path(spec, "reading", 0).exists()
+
+
+def test_check_postprocess_before_trimming_padding(tmp_path):
+    spec = fake_spec()
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), mode="fast", compile=True, batch=4)
+    sweep = Sweep(surface_of(synthetic_volume(h=32, w=32)), tmp_path, cfg, device="cpu")
+    module = spec.load(None, sweep.device)  # exercise padding without compiling
+    original = spec.postprocess
+    spec.postprocess = lambda out: original(out)[:1]
+    with pytest.raises(ValueError, match="postprocess"):
+        sweep.run_reader(spec, None, module=module)
+    spec.postprocess = original
+    assert sweep.run_reader(spec, None, module=module)[0].tiles == 1
+
+
 def test_zero_empty_columns_and_threshold(tmp_path):
     vol = synthetic_volume(6)
     vol[:, 20:30, 40:60] = 0                            # a hole inside covered tiles
