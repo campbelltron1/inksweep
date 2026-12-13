@@ -515,8 +515,19 @@ class Sweep:
     def canvas(self, spec: ReaderSpec, d: int, orientation: str, pad: tuple[int, int]) -> torch.Tensor:
         """The reader's input canvas for one depth: uint8 ``[W, Hc, Wc]`` on the GPU, in model depth order."""
         if not spec.needs_resampling(self.voxel_um):
-            idx = torch.tensor(window_indices(self.L, d, spec.window_layers, orientation), device=self.device)
-            planes = self.vol.index_select(0, idx)
+            layers = window_indices(self.L, d, spec.window_layers, orientation)
+            if self.device.type in ("cpu", "mps") and any(pad) and min(pad) >= 0:
+                # Write into the padded canvas directly. A gather would keep a second full window live.
+                rows, cols = pad
+                planes = self.vol.new_zeros((len(layers), self.H + rows, self.W + cols))
+                interior = planes[:, rows:, cols:]
+                if orientation == "forward":
+                    interior.copy_(self.vol[layers[0]:layers[-1] + 1])
+                else:
+                    for plane, layer in zip(interior, layers):
+                        plane.copy_(self.vol[layer])
+                return planes
+            planes = self.vol.index_select(0, torch.tensor(layers, device=self.device))
             if pad != (0, 0):
                 planes = torch.nn.functional.pad(planes, (pad[1], 0, pad[0], 0))
             return planes

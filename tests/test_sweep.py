@@ -185,6 +185,23 @@ def test_occupancy_is_boolean_across_all_layers(tmp_path):
     np.testing.assert_array_equal(sweep.occupancy.numpy(), (vol != 0).any(axis=0))
 
 
+@pytest.mark.parametrize("orientation", ["forward", "reverse"])
+@pytest.mark.parametrize("pad", [(3, 0), (0, 7), (3, 7)])
+def test_padded_native_canvas_skips_intermediate_window(tmp_path, monkeypatch, orientation, pad):
+    vol = synthetic_volume()
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[1]), device="cpu")
+    layers = window_indices(len(vol), 1, W_LAYERS, orientation)
+    expected = np.pad(vol[layers], ((0, 0), (pad[0], 0), (pad[1], 0)))
+
+    def reject_gather(*args, **kwargs):
+        pytest.fail("gathering the window before padding allocates a second canvas")
+
+    monkeypatch.setattr(torch.Tensor, "index_select", reject_gather)
+    result = sweep.canvas(fake_spec(), 1, orientation, pad)
+    assert result.is_contiguous()
+    np.testing.assert_array_equal(result.numpy(), expected)
+
+
 @pytest.mark.parametrize("mode", ["exact", "fast"])
 def test_reverse_resampled_canvas_reuses_window(tmp_path, monkeypatch, mode):
     from dataclasses import replace
