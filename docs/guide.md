@@ -197,6 +197,9 @@ can affect readers that mix samples within a batch. Switching compilation on or 
 rebuilds the maps. Older markers without this setting rebuild once in both modes because earlier
 versions could also pad exact batches.
 
+Changing `--no-channels-last` can change convolution rounding. Fast mode rebuilds maps when
+this option changes or the marker lacks the weight layout setting. Exact mode ignores the option.
+
 With a `select` merge, exact mode skips whole batches that contribute no selected pixels. Fast mode
 drops individual tiles before batching, which can change the result for a batch-sensitive reader.
 In either mode, pruning can change the size of a preprocessing group and the tensor strides seen

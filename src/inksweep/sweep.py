@@ -490,6 +490,9 @@ class Sweep:
         # Older markers cannot tell us whether short batches were padded.
         if rec.get("compile_enabled") is not cfg.compile_enabled:
             return None
+        # Weight layout can change convolution rounding even with identical checkpoint values.
+        if cfg.mode == "fast" and rec.get("channels_last") is not bool(cfg.channels_last):
+            return None
         # Pruning can change batch composition in fast mode and group strides in either mode.
         if cfg.phase_merge == "select" and rec.get("need_masks") is not bool(cfg.need_masks):
             return None
@@ -828,6 +831,8 @@ class Sweep:
                           device=str(self.device), surface_digest=self._surface_digest,
                           phase_mask_digest=self._phase_mask_digest,
                           checkpoint_hashes=self._checkpoint_hashes.get(spec.name))
+        if cfg.mode == "fast":
+            provenance["channels_last"] = bool(cfg.channels_last)
         if cfg.phase_merge == "select":
             provenance["need_masks"] = bool(cfg.need_masks)
         if spec._plugin_source_sha256 is not None:

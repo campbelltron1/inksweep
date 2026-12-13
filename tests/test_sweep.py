@@ -633,6 +633,20 @@ def test_compile_padding_and_resume(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_channels_last_resume(tmp_path, mode):
+    spec = fake_spec()
+    surface = surface_of(synthetic_volume(h=32, w=32))
+
+    def run(channels_last):
+        cfg = SweepConfig(depths=[0], orientations=("reverse",), mode=mode, channels_last=channels_last)
+        sweep = Sweep(surface, tmp_path, cfg, device="cpu")
+        return len(sweep.run_reader(spec, None))
+
+    counts = [run(flag) for flag in (False, True, True, False)]
+    assert counts == ([1, 1, 0, 1] if mode == "fast" else [1, 0, 0, 0])
+
+
+@pytest.mark.parametrize("mode", ["exact", "fast"])
 @pytest.mark.parametrize("prune", [False, True])
 def test_select_resume_rebuilds_after_pruning_change(tmp_path, mode, prune):
     vol = synthetic_volume(3)
