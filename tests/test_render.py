@@ -1670,6 +1670,29 @@ def test_render_samples_deep_tiles_in_batches(tmp_path, monkeypatch):
     np.testing.assert_array_equal(layers, expected)
 
 
+@pytest.mark.parametrize("size", [0, 7, 9])
+def test_cached_chunk_size_before_decode(tmp_path, monkeypatch, size):
+    volume = tmp_path / "ct"
+    (volume / "0").mkdir(parents=True)
+    (volume / "0/.zarray").write_text(json.dumps(dict(
+        dtype="|u1", shape=[2] * 3, chunks=[2] * 3, filters=[dict(id="delta", dtype="|u1")],
+    )))
+    store = R.ChunkStore(str(volume), tmp_path / "cache")
+    key = (0, 0, 0)
+    path = store.path(key)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(bytes(size))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("read or decoded a wrong-sized cache entry")
+
+    monkeypatch.setattr(np, "fromfile", unexpected)
+    monkeypatch.setattr(np, "cumsum", unexpected)
+    with pytest.raises(ValueError, match=f"{size} bytes, expected 8") as exc:
+        store.chunk(key)
+    assert str(path) in str(exc.value)
+
+
 def test_read_box_releases_chunks_before_loading_the_next(tmp_path, monkeypatch):
     import weakref
 

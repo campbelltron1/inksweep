@@ -449,10 +449,18 @@ class ChunkStore:
 
     def chunk(self, c: tuple[int, int, int]) -> Optional[np.ndarray]:
         p = self.path(c)
-        if not p.exists():
+        try:
+            f = p.open("rb", buffering=0)
+        except FileNotFoundError:
             return None
-        filters = self.render_filters()
-        raw = np.fromfile(p, np.uint8)
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            if size != self.chunk_bytes:
+                raise ValueError(f"{p}: cached CT chunk has {size} bytes, expected {self.chunk_bytes}")
+            filters = self.render_filters()
+            raw = np.fromfile(f, np.uint8, count=self.chunk_bytes)
+            if raw.size != self.chunk_bytes or f.read(1):
+                raise ValueError(f"{p}: cached CT chunk size changed while reading")
         # Cache files retain the filtered bytes so export can reproduce the source Zarr.
         for _ in reversed(filters):
             # Signed and unsigned one-byte deltas agree modulo 256.
