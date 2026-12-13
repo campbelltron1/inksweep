@@ -97,6 +97,21 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
     s = grid_scale / render_scale
     gr = (rows.astype(np.float64) + pix_off) * s
     gc = (cols.astype(np.float64) + pix_off) * s
+    # Keep the four bilinear gathers and their float64 products to one strip.
+    if gr.size <= 1 or gr.size * gc.size <= 65536:
+        return _sample_grid(p, n, gr, gc)
+    gr = gr.ravel()
+    pts = np.empty((gr.size, gc.size, 3), np.float32)
+    nrm = np.empty_like(pts)
+    # Avoid a nearly full-size temporary for grids just above the cutoff.
+    strip_rows = max(1, min(65536 // gc.size, (gr.size + 1) // 2))
+    for start in range(0, gr.size, strip_rows):
+        strip = slice(start, start + strip_rows)
+        pts[strip], nrm[strip] = _sample_grid(p, n, gr[strip], gc)
+    return pts, nrm
+
+
+def _sample_grid(p: np.ndarray, n: np.ndarray, gr: np.ndarray, gc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     # Broadcast the row and column indices only when gathering positions and normals.
     GR, GC = np.meshgrid(gr, gc, indexing="ij", sparse=True)
     r0 = np.floor(GR).astype(np.int64)

@@ -51,3 +51,25 @@ def test_sample_normals_match_dense_grid(monkeypatch):
     for result, reference in zip(actual, expected):
         assert np.isfinite(result).any()
         np.testing.assert_array_equal(result, reference)
+
+
+@pytest.mark.parametrize("height, width", [(257, 513), (2, 65537)])
+def test_sample_large_grid_in_strips(monkeypatch, height, width):
+    p = np.random.default_rng(23).normal(size=(9, 13, 3)).astype(np.float32)
+    p[5, 4] = np.nan
+    n = render.vertex_normals(p)
+    rows = np.linspace(6, 1, height)
+    cols = np.linspace(-1, 12, width)
+    # Sample narrower grids as a reference with different strip boundaries.
+    parts = [render.surface_at_pixels(p, n, rows, c, 1.0) for c in np.array_split(cols, 3)]
+    norm = np.linalg.norm
+
+    def bounded_norm(a, *args, **kwargs):
+        assert a.size <= 3 * max(65536, width)
+        return norm(a, *args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "norm", bounded_norm)
+    actual = render.surface_at_pixels(p, n, rows, cols, 1.0)
+    for result, pieces in zip(actual, zip(*parts)):
+        assert np.isfinite(result).any()
+        np.testing.assert_array_equal(result, np.concatenate(pieces, axis=1))
