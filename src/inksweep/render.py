@@ -236,6 +236,13 @@ def _check_export_marker(marker: Path, identity: bytes) -> None:
                          "Use a separate export destination.")
 
 
+def _chunk_file_size(path: Path) -> int:
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{path}: expected a regular CT chunk file")
+    return info.st_size
+
+
 class ChunkStore:
     """Level-0 chunks of an OME-Zarr v2 uint8 volume (local folder or HTTPS URL), cached on disk.
 
@@ -530,12 +537,10 @@ class ChunkStore:
             return False
         p = self.path(c)
         try:
-            info = p.stat()
+            size = _chunk_file_size(p)
         except FileNotFoundError:
             return True
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"{p}: expected a regular CT chunk file")
-        self._check_size(p, info.st_size)
+        self._check_size(p, size)
         return False
 
     def chunk(self, c: tuple[int, int, int]) -> Optional[np.ndarray]:
@@ -686,13 +691,10 @@ def export_level(volume: str, cache: str | os.PathLike, dest: str | os.PathLike,
     for p in sorted(_chunk_paths(root, 3)):
         if not p.name.isdigit():  # Skip temporary files.
             continue
-        info = p.stat()
-        if not stat.S_ISREG(info.st_mode):
-            continue
+        actual_size = _chunk_file_size(p)
         parts = p.relative_to(root).parts
         if any(not part.isascii() or (len(part) > 1 and part.startswith("0")) for part in parts):
             raise ValueError(f"{p}: noncanonical CT cache chunk path")
-        actual_size = info.st_size
         if actual_size != size:
             raise ValueError(f"{p}: {actual_size} bytes, a chunk of {volume} has {size}: another volume's cache?")
         key = tuple(int(s) for s in parts)
@@ -763,12 +765,11 @@ def _count_retained_chunks(level_dir: Path, store: ChunkStore, cached_keys: set[
             continue
         match = key_pattern.fullmatch(key)
         if match and all(int(i) * chunk < size for i, chunk, size in zip(match.groups(), store.chunks, store.shape)):
-            info = path.stat()
-            if stat.S_ISREG(info.st_mode):
-                # Only raw Zarr chunks have a fixed size on disk.
-                if store.codec is None and info.st_size != store.chunk_bytes:
-                    raise ValueError(f"{path}: retained CT chunk has {info.st_size} bytes, expected {store.chunk_bytes}")
-                retained += 1
+            size = _chunk_file_size(path)
+            # Only raw Zarr chunks have a fixed size on disk.
+            if store.codec is None and size != store.chunk_bytes:
+                raise ValueError(f"{path}: retained CT chunk has {size} bytes, expected {store.chunk_bytes}")
+            retained += 1
     return retained
 
 

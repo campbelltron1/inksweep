@@ -911,6 +911,40 @@ def test_ct_rejects_invalid_chunk_order_before_claiming_cache(tmp_path, order):
 
 
 @pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_export_nonfile_chunk_preserves_previous_manifest(tmp_path, retained, separator):
+    src = tmp_path / "volume"
+    level = src / "0"
+    level.mkdir(parents=True)
+    (level / ".zarray").write_text(json.dumps(dict(
+        dtype="|u1", shape=[1, 1, 2], chunks=[1] * 3, dimension_separator=separator,
+    )))
+    store = R.ChunkStore(str(src), tmp_path / "cache")
+    dest = tmp_path / "export.zarr"
+    first, second = (0, 0, 0), (0, 0, 1)
+    iox.write_bytes(store.path(first), b"a")
+    R.export_level(str(src), store.cache, dest)
+    manifest = dest / "inksweep_export.json"
+    previous = manifest.read_bytes()
+    store.path(first).unlink()
+    iox.write_bytes(store.path(second), b"b")
+
+    entry = dest / "0" / store.key(first) if retained else store.path(second)
+    saved = entry.rename(tmp_path / "saved")
+    entry.mkdir()
+    with pytest.raises(ValueError, match="regular CT chunk"):
+        R.export_level(str(src), store.cache, dest)
+    assert manifest.read_bytes() == previous
+    assert not (dest / "0" / store.key(second)).exists()
+
+    entry.rmdir()
+    saved.rename(entry)
+    assert R.export_level(str(src), store.cache, dest)["total_chunks"] == 2
+    assert (dest / "0" / store.key(first)).read_bytes() == b"a"
+    assert (dest / "0" / store.key(second)).read_bytes() == b"b"
+
+
+@pytest.mark.parametrize("retained", [False, True])
 @pytest.mark.parametrize("depth", [0, 1, 2])
 def test_export_broken_link_preserves_previous_manifest(tmp_path, retained, depth):
     vol = np.array([29, 71], dtype=np.uint8).reshape(2, 1, 1)
