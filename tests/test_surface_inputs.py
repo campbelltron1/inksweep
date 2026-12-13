@@ -5,7 +5,18 @@ import pytest
 import tifffile
 import zarr
 
-from inksweep.io import open_surface
+from inksweep.io import SurfaceVolume, open_surface
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_reversed_singleton_surface_can_back_a_tensor(tmp_path, axis):
+    import torch
+
+    layers = np.flip(np.expand_dims(np.arange(20, dtype=np.uint8).reshape(4, 5), axis), axis)
+    surface = SurfaceVolume(tmp_path, "test", layers, "mem")
+    result = surface.read()
+    np.testing.assert_array_equal(torch.from_numpy(result).numpy(), layers)
+    assert np.shares_memory(result, layers)
 
 
 @pytest.mark.parametrize("contract", [False, True])

@@ -67,7 +67,11 @@ class SurfaceVolume:
             out = self.layers[:, r0:r1, c0:c1]
         else:
             out = np.asarray(self.layers[:, r0:r1, c0:c1])
-        return np.ascontiguousarray(to_uint8(out))
+        out = np.ascontiguousarray(to_uint8(out))
+        # A flipped singleton can still be C-contiguous. Rebuild its strides for torch.from_numpy.
+        if min(out.strides) < 0:
+            return np.frombuffer(out, dtype=out.dtype).reshape(out.shape)
+        return out
 
     def iter_row_blocks(self, block: int = 256) -> Iterator[tuple[int, np.ndarray]]:
         """``(row0, uint8 block (L, rows, W))`` over the whole volume."""
