@@ -204,6 +204,35 @@ def test_v8in_grid_and_count_stitching(tmp_path):
     assert np.array_equal(fixed, ref_fix)
 
 
+@pytest.mark.parametrize("storage", [None, "u8_floor", "u8_round"])
+def test_calibration_reuses_clipped_map(tmp_path, monkeypatch, storage):
+    sweep = Sweep(surface_of(synthetic_volume(h=2, w=4)), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    spec = fake_spec(calibration="label_smoothing_0.5", storage=storage)
+    raw = np.array([[-1, 0, 0.25, 0.5], [0.501, 0.75, 1, 2]], dtype=np.float32)
+    raw.flags.writeable = False
+    expected = np.clip(raw, 0, 1)
+    if storage:
+        scaled = expected * 255
+        q = np.rint(scaled) if storage == "u8_round" else np.floor(scaled)
+        expected = np.clip((q - 64) / 128, 0, 1)
+    else:
+        expected = np.clip((expected - 0.25) / 0.5, 0, 1)
+
+    clip = np.clip
+    buffers = []
+
+    def record_clip(*args, **kwargs):
+        result = clip(*args, **kwargs)
+        buffers.append(result)
+        return result
+
+    monkeypatch.setattr(np, "clip", record_clip)
+    result = sweep.calibrate(spec, raw)
+    assert np.array_equal(result, expected)
+    assert not np.shares_memory(result, raw)
+    assert result is buffers[0]  # no second float32 plane on the native grid
+
+
 def test_label_smoothing_calibration_and_storage_emulation(tmp_path):
     vol = synthetic_volume(8)
     cfg = SweepConfig(depths=[0], orientations=("reverse",), mode="exact", reference_storage=True)
