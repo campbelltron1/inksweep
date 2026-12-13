@@ -401,6 +401,8 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
     # Receipt lookup assumes that the selected name owns both output directories.
     if Path(name).name != name or name == "..":
         raise DepthMeanInputError(f"expected a single model name for --name, got {name!r}")
+    if name.casefold() == "ensemble":
+        raise DepthMeanInputError("the ensemble output name is reserved. Use a different --name")
     source_directories = [
         directory for side in ("reading", "blind")
         if (directory := map_file(out, model, side, 0).parent).is_dir()
@@ -438,9 +440,12 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
 
     reading_directory = map_file(out, name, "reading", 0).parent
     blind_directory = map_file(out, name, "blind", 0).parent
+    ensemble_dirs = [map_file(out, "ensemble", side, 0).parent for side in ("reading", "blind")]
     for directory in (reading_directory, blind_directory):
         if directory.is_symlink():
             raise DepthMeanInputError(f"output directory is a symlink: {directory}. Use a different --name")
+        if directory.is_dir() and any(p.is_dir() and p.samefile(directory) for p in ensemble_dirs):
+            raise DepthMeanInputError(f"{directory} overlaps ensemble outputs. Use a different --name")
     if (reading_directory.is_dir() and blind_directory.is_dir()
             and reading_directory.samefile(blind_directory)):
         raise DepthMeanInputError(

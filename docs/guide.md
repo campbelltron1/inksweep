@@ -122,7 +122,7 @@ inksweep bench SURFACE --out B --readers hecate --depths=-1..1 --configs fast --
 inksweep depth-mean OUT --model hecate --offsets=-1,0,1                     # Hecate's +-1 depth ensemble
 
 # For a custom depth mean, use a single model name and ordinary output directories.
-# A nested path or symlink can point at another reader's maps.
+# A nested path or symlink can point at another reader's maps. The name ensemble is reserved.
 inksweep depth-mean OUT --model hecate --offsets=-2,0,2 --name hecate_wide
 
 # two renders of one mesh, layer by layer (e.g. VC3D's against inksweep's); the CT cache as a local OME-Zarr

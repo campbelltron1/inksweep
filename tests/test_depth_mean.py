@@ -233,3 +233,19 @@ def test_depth_mean_cannot_replace_another_readers_maps(tmp_path, inputs, capsys
     assert main([*inputs, "--name", name]) == 1
     assert "--name" in capsys.readouterr().err
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", ["ensemble", "Ensemble", "linked"])
+def test_depth_mean_preserves_ensemble_maps(tmp_path, inputs, capsys, name):
+    root = tmp_path / "ink"
+    if name == "linked":
+        (root / name).mkdir()
+        (root / "ensemble").symlink_to(name, target_is_directory=True)
+    for side in ("reading", "blind"):
+        iox.write_tif(E.map_file(tmp_path, "ensemble", side, 0), np.ones((2, 4), np.float32))
+
+    before = snapshot(tmp_path)
+    assert main([*inputs, "--name", name]) == 1
+    assert "--name" in capsys.readouterr().err
+    assert snapshot(tmp_path) == before
+    assert main([*inputs, "--name", "ensemble_mean"]) == 0
