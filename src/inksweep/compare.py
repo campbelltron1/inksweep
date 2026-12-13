@@ -177,11 +177,31 @@ def quantise(m: np.ndarray, storage: str) -> np.ndarray:
     return levels
 
 
+def _read_reference_tif(path: Path) -> np.ndarray:
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(path) as tif:
+            # Some codecs pad a short strip with zeros instead of failing.
+            size = tif.filehandle.size
+            if not tif.series:
+                raise ValueError("no TIFF image")
+            for page in tif.series[0].pages:
+                if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+                    raise ValueError("truncated TIFF data")
+            return tif.asarray()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise OSError(f"cannot read {path}: {exc}") from exc
+
+
 def read_reference(path: Path) -> np.ndarray:
     if path.suffix.lower() == ".png":
         import cv2
 
-        a = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        try:
+            a = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        except cv2.error as exc:
+            raise OSError(f"cannot read {path}: {exc}") from exc
         if a is None:
             raise OSError(f"cannot read {path}")
         if a.ndim == 3:
@@ -190,7 +210,7 @@ def read_reference(path: Path) -> np.ndarray:
                 raise ValueError(f"{path}: expected an 8-bit grey map, got different colour channels")
             a = a[..., 0]
     else:
-        a = iox.read_tif(path)
+        a = _read_reference_tif(path)
     return _grey_levels(a, path)
 
 
@@ -346,7 +366,13 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                                               "missing: " + ("ours" if not raw.is_file() else "reference")))
                     continue
                 ours = quantise(iox.read_tif(raw), storage)
-                ref = read_reference(refp)
+                try:
+                    ref = read_reference(refp)
+                except OSError as exc:
+                    rows.append(MapComparison(reader, side, orientation, d, refp.name, tuple(ours.shape),
+                                              float("nan"), float("nan"), float("nan"), 0.0, 1.0, False, str(exc)))
+                    del ours
+                    continue
                 res = compare_map(ours, ref, r_min, max_diff)
                 rows.append(MapComparison(reader, side, orientation, d, refp.name, tuple(ours.shape), **res))
                 del ours, ref  # Release both maps before decoding the next float TIFF.
@@ -476,11 +502,14 @@ def markdown_table(report: dict, limit: int = 40) -> str:
     lines = [f"maps {s['maps']}, compared {s['compared']}, passed {s['passed']}, missing {s['missing']}; "
              f"worst r {metric(s['worst_r']):.6f}, worst max |diff| {metric(s['worst_max_abs_diff']) * 255:.0f}/255; "
              f"criteria r >= {metric(criteria['r_min'])}, max |diff| <= {limit_text}",
-             "", "| reader | side | d | r | max abs diff | equal px | pass |", "|---|---|---|---|---|---|---|"]
+             "", "| reader | side | d | r | max abs diff | equal px | pass | note |",
+             "|---|---|---|---|---|---|---|---|"]
     rows = sorted(report["maps"], key=order)
     for r in rows[:limit]:
+        note = " ".join(r.get("note", "").splitlines()).replace("|", "&#124;")
         lines.append(f"| {r['reader']} | {r['side']} | {r['depth']:+d} | {metric(r['pearson_r']):.6f} | "
-                     f"{metric(r['max_abs_diff']) * 255:.0f}/255 | {r['frac_equal']:.4f} | {'yes' if r['passed'] else 'NO'} |")
+                     f"{metric(r['max_abs_diff']) * 255:.0f}/255 | {r['frac_equal']:.4f} | "
+                     f"{'yes' if r['passed'] else 'NO'} | {note} |")
     return "\n".join(lines)
 
 

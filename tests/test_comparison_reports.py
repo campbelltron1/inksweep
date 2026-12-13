@@ -36,6 +36,45 @@ def test_shape_mismatch_fails_without_skewing_measured_statistics(tmp_path, dept
         assert summary["mean_frac_equal"] == 1
 
 
+@pytest.mark.parametrize("reader", ["studio", "hecate"])
+def test_corrupt_map_keeps_other_results(tmp_path, capsys, reader):
+    raw = tmp_path / "ink" / reader / "raw" / "reading"
+    raw.mkdir(parents=True)
+    ref = tmp_path / "reference"
+    for d in (0, 1):
+        tifffile.imwrite(raw / f"{depth_tag(d)}.tif", np.eye(5, dtype=np.float32))
+    compare.export_reference(tmp_path, ref, "sample", [reader], [0, 1], ["reverse"])
+    bad = ref / compare.reference_name("sample", reader, "reverse", 0)
+    bad.write_bytes(b"incomplete download")
+
+    assert cli.main(["compare", str(tmp_path), str(ref), "--name", "sample", "--readers", reader,
+                     "--depths=0,1", "--orientations", "reverse"]) == 1
+    report = json.loads((tmp_path / "compare.json").read_text())
+    failed, passed = report["maps"]
+    assert not failed["passed"] and failed["max_abs_diff"] is None and passed["passed"]
+    summary = report["summary"]
+    assert not summary["all_passed"] and summary["missing"] == 0 and summary["passed"] == 1
+    assert summary["worst_r"] == summary["mean_frac_equal"] == 1
+    assert summary["worst_max_abs_diff"] == 0
+    for text in (failed["note"], capsys.readouterr().out, (tmp_path / "compare.md").read_text()):
+        assert bad.name in text
+
+
+def test_corrupt_map_truncated_strip_is_not_measured(tmp_path):
+    raw = tmp_path / "ink/studio/raw/reading/d+00.tif"
+    raw.parent.mkdir(parents=True)
+    ref = tmp_path / compare.reference_name("sample", "studio", "reverse", 0)
+    # Padding a short strip with zeros could make these two maps look identical.
+    tifffile.imwrite(raw, np.zeros((32, 32), np.float32))
+    tifffile.imwrite(ref, np.zeros((32, 32), np.uint8), compression="lzw")
+    ref.write_bytes(ref.read_bytes()[:-8])
+    args = tmp_path, tmp_path, "sample", ["studio"], [0], ["reverse"]
+    report = compare.compare(*args)
+    assert not report["summary"]["all_passed"]
+    assert math.isnan(report["summary"]["worst_r"])
+    assert ref.name in report["maps"][0]["note"]
+
+
 def test_negative_block_rows_rejected_before_open_or_report(tmp_path):
     report = tmp_path / "report.json"
     with pytest.raises(ValueError, match="block_rows must be nonnegative"):
