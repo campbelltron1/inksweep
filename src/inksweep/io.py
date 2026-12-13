@@ -286,7 +286,10 @@ def _json_default(o: Any) -> Any:
     return str(o)
 
 
-def sha256_file(path: str | os.PathLike, block: int = 1 << 22) -> str:
+def sha256_file(path: str | os.PathLike, block: int = 1 << 18) -> str:
+    """Hash a file in 256 KiB reads by default, including small Zarr chunks."""
+    if block == 0:
+        raise ValueError("a zero block size would hash every file as empty")
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(block), b""):

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from inksweep.io import sha256_file
 from inksweep.render import tree_sha256
 
 
@@ -44,3 +45,19 @@ def test_tree_sha256_propagates_io_errors(tmp_path, monkeypatch, failure):
         patch.setattr(os, operation, deny)
         with pytest.raises(PermissionError, match="cannot read layer tree"):
             tree_sha256(tmp_path)
+
+
+def test_sha256_file_crosses_read_boundaries(tmp_path):
+    chunk = tmp_path / "0.0.0"
+    data = bytes(range(256)) * 1024 + b"tail"
+    chunk.write_bytes(data)
+    expected = hashlib.sha256(data).hexdigest()
+    assert sha256_file(chunk) == expected
+    assert sha256_file(chunk, block=127) == expected
+
+
+def test_sha256_file_rejects_zero_block(tmp_path):
+    chunk = tmp_path / "0.0.0"
+    chunk.write_bytes(b"data")
+    with pytest.raises(ValueError, match="block"):
+        sha256_file(chunk, block=0)
