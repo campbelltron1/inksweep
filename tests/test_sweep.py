@@ -372,6 +372,25 @@ def test_selection_keeps_reference_batches_only_in_exact_mode(tmp_path, mode):
     assert [b[:, 1].tolist() for b in batches] == expected
 
 
+@pytest.mark.parametrize("skip,expected", [
+    ("tile", [[2], [4]]),
+    ("batch", [[0, 1], [2, 3], [4]]),
+])
+def test_exact_selection_with_partly_empty_batches(tmp_path, skip, expected):
+    spec = fake_spec()
+    spec.stride = TILE
+    spec.schedule = "grid"
+    spec.skip_empty = skip
+    vol = np.zeros((W_LAYERS, TILE, TILE * 5), dtype=np.uint8)
+    vol[0, 0, ::2 * TILE] = 255
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    need = np.zeros(vol.shape[1:], bool)
+    # Only the empty tile in the first batch is needed. The final batch is short.
+    need[0, [TILE, 2 * TILE, 4 * TILE]] = True
+    batches = sweep.tile_batches(spec, sweep.vol, need, (0, 0), batch_size=2)
+    assert [(b[:, 1] // TILE).tolist() for b in batches] == expected
+
+
 @pytest.mark.parametrize("centred", [True, False])
 def test_tile_centres_prove_occupancy_but_cannot_rule_it_out(tmp_path, monkeypatch, centred):
     spec = fake_spec()

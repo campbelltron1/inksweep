@@ -473,24 +473,20 @@ class Sweep:
                     return [grid[i:i + batch_size].copy() for i in starts[selected]]
                 grid = grid[needed]
             return [grid[i:i + batch_size] for i in range(0, len(grid), batch_size)]
-        if needed is None:
-            needed = np.ones(len(grid), bool)
         if self.cfg.mode == "fast":
-            keep = grid[nonempty & needed]
+            keep = grid[nonempty if needed is None else nonempty & needed]
             return [keep[i:i + batch_size] for i in range(0, len(keep), batch_size)]
-        batches = []
-        for i in range(0, len(grid), batch_size):
-            sl = slice(i, i + batch_size)
-            ne, nd = nonempty[sl], needed[sl]
-            if spec.skip_empty == "tile":
-                if (ne & nd).any():
-                    batches.append(grid[sl][ne])
-            elif spec.skip_empty == "batch":
-                if ne.any() and nd.any():
-                    batches.append(grid[sl])
-            elif nd.any():
-                batches.append(grid[sl])
-        return batches
+
+        starts = np.arange(0, len(grid), batch_size)
+        if spec.skip_empty == "tile":
+            # A needed tile must itself survive the empty-tile filter.
+            selected = np.logical_or.reduceat(nonempty if needed is None else nonempty & needed, starts)
+            return [grid[i:i + batch_size][nonempty[i:i + batch_size]] for i in starts[selected]]
+        # With batch skipping the nonempty and needed tiles may be different.
+        selected = np.logical_or.reduceat(nonempty, starts)
+        if needed is not None:
+            selected &= np.logical_or.reduceat(needed, starts)
+        return [grid[i:i + batch_size] for i in starts[selected]]
 
     def _forward_fn(self, spec: ReaderSpec, module: torch.nn.Module, batch_size: int,
                     amp: Optional[torch.dtype]) -> Callable[[torch.Tensor], torch.Tensor]:
