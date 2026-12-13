@@ -71,13 +71,25 @@ def test_inside_mask_positions_match_v8in():
         assert [(int(x), int(y)) for y, x in ours] == ref
 
 
+def test_inside_mask_positions_with_gap():
+    mask = np.full((300, 420), 255, dtype=np.uint8)
+    mask[65:121, 95:151] = 0
+    ours = T.inside_mask_positions(mask, 64, 21)
+    ref = v8in_tile_positions(mask, 64, 21)
+    assert ref and ours.flags.c_contiguous and ours.dtype == np.int64
+    assert [(int(x), int(y)) for y, x in ours] == ref
+
+
 def test_v8in_coverage_closing():
     import cv2
 
     m = np.zeros((50, 50), np.uint8)
     m[10:40, 10:40] = 7
     m[20, 20] = 0                                   # a hole the closing fills
+    m = m.T
+    m.flags.writeable = False
     cov = T.v8in_coverage(m)
+    assert not np.shares_memory(cov, m) and cov.dtype == np.uint8
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     ref = cv2.morphologyEx(((m > 0).astype(np.uint8) * 255), cv2.MORPH_CLOSE, kernel)
     assert np.array_equal(cov, ref) and cov[20, 20] == 255
@@ -118,7 +130,7 @@ def test_inside_mask_strided_view(tile, stride):
     mask.flags.writeable = False
     expected = [(y, x) for x, y in v8in_tile_positions(mask, tile, stride)]
     result = T.inside_mask_positions(mask, tile, stride)
-    assert result.dtype == np.int64
+    assert result.dtype == np.int64 and result.flags.c_contiguous
     np.testing.assert_array_equal(result, np.array(expected).reshape(-1, 2))
 
 

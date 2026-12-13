@@ -56,9 +56,12 @@ def v8in_coverage(window_max: np.ndarray) -> np.ndarray:
     """v8-in coverage mask: ``max over depth > 0`` then a 7x7 elliptical closing (uint8 0/255)."""
     import cv2
 
-    coverage = (np.asarray(window_max) > 0).astype(np.uint8) * 255
+    # Threshold and close in one contiguous buffer, leaving the input untouched.
+    coverage = np.empty(np.shape(window_max), dtype=np.uint8)
+    np.greater(window_max, 0, out=coverage)
+    coverage *= 255
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-    return cv2.morphologyEx(coverage, cv2.MORPH_CLOSE, kernel)
+    return cv2.morphologyEx(coverage, cv2.MORPH_CLOSE, kernel, dst=coverage)
 
 
 def _mask_integral(mask: np.ndarray) -> np.ndarray:
@@ -84,10 +87,13 @@ def inside_mask_positions(mask: np.ndarray, tile: int, stride: int) -> np.ndarra
     if len(ys) == 0 or len(xs) == 0:
         return np.zeros((0, 2), np.int64)
     integral = _mask_integral(mask)
-    yy, xx = np.meshgrid(ys, xs, indexing="ij")
-    total = (integral[yy + tile, xx + tile] - integral[yy, xx + tile] - integral[yy + tile, xx] + integral[yy, xx])
-    keep = total == tile * tile
-    return np.stack([yy[keep], xx[keep]], axis=1).astype(np.int64).reshape(-1, 2)
+    # Broadcast the axes instead of storing two full coordinate grids.
+    y0, x0 = np.ix_(ys, xs)
+    y1, x1 = y0 + tile, x0 + tile
+    total = integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+    del integral
+    rows, cols = np.nonzero(total == tile * tile)
+    return np.column_stack((ys[rows], xs[cols]))
 
 
 def tiles_touching(origins: np.ndarray, tile: int, need: np.ndarray) -> np.ndarray:
