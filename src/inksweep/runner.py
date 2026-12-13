@@ -17,6 +17,7 @@ from . import __version__
 from . import io as iox
 from .readers import builtin_readers, load_plugin
 from .readers import checkpoints as ck
+from .readers import v8in
 from .readers.spec import ReaderSpec
 from .sweep import Sweep, SweepConfig, run_parallel
 
@@ -56,8 +57,10 @@ def resolve_checkpoints(specs: Sequence[ReaderSpec], ckpt_dir: str, download: bo
                         explicit: Optional[dict] = None) -> tuple[dict, dict]:
     """Paths per reader (``explicit`` wins) and their records (pinned key, sha256 of the file actually used)."""
     paths, records = {}, {}
-    explicit = explicit or {}
+    explicit = dict(explicit or {})
     for s in specs:
+        if s.name in explicit and s.load is v8in._load:
+            explicit[s.name] = v8in.checkpoint_paths(explicit[s.name])
         if s.name in explicit:
             files = [str(Path(p)) for p in explicit[s.name]]
             paths[s.name] = files

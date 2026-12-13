@@ -14,11 +14,12 @@ Reference: ``ink8um.inference.predict_stack`` at revision ``d89166b4`` with one 
 
 The model class (``ink8um.modeling.InkDetector``) and weights are fetched from the model repository at the pinned
 revision and checked against their sha256 before import; nothing of them is copied into inksweep.
+For an explicit override, point to model.safetensors in a trusted copy of the same layout. The configuration and
+Python sources alongside it are included in the checkpoint record. Local overrides execute local model code.
 """
 from __future__ import annotations
 
 import os
-import sys
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -33,16 +34,32 @@ from .spec import ReaderSpec
 CLIP_MAX = 200
 
 
-def _load(paths: Any, device: torch.device | str) -> nn.Module:
-    """``paths``: the fetched v8-in files (all in one folder); loads ``InkDetector`` from that folder."""
-    folder = Path(str(list(paths)[0])).parent
-    if (folder / "config.json").exists() is False:
-        raise FileNotFoundError(f"{folder}: config.json missing")
-    if str(folder) not in sys.path:
-        sys.path.insert(0, str(folder))
-    from ink8um import InkDetector  # noqa: E402  (pinned model code)
+def checkpoint_paths(paths: Any) -> list[Path]:
+    """Expand a local model.safetensors to the same package layout as the pinned download."""
+    files = [Path(paths)] if isinstance(paths, (str, os.PathLike)) else list(map(Path, paths))
+    weights = [p for p in files if p.name == "model.safetensors"]
+    if len(weights) != 1:
+        raise ValueError("v8-in requires one model.safetensors")
+    expected = [weights[0].parent / Path(key).relative_to("v8in") for key in V8IN_FILES]
+    supplied = set(files)
+    if len(supplied) != len(files) or not supplied.issubset(expected):
+        raise ValueError("v8-in checkpoint files must belong to a single package without duplicates")
+    return expected
 
-    model = InkDetector.from_pretrained(str(folder))
+
+def _load(paths: Any, device: torch.device | str) -> nn.Module:
+    """Load the detector defined alongside these weights, even after loading another package."""
+    files = checkpoint_paths(paths)
+    for path in files:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    folder = files[0].parent
+    # The released modeling.py is self-contained. Read the source directly so neither an
+    # existing ink8um import nor timestamp-based bytecode can override the selected file.
+    source = folder / "ink8um/modeling.py"
+    namespace = {"__name__": "_inksweep_v8in", "__file__": str(source)}
+    exec(compile(source.read_bytes(), str(source), "exec", dont_inherit=True), namespace)
+    model = namespace["InkDetector"].from_pretrained(str(folder))
     if (model.in_depth, model.tile_size, model.stride, model.clip_max) != (24, 64, 21, CLIP_MAX):
         raise ValueError("unexpected v8-in configuration")
     return model.eval().to(device)
