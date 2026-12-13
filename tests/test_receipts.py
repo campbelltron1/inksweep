@@ -134,6 +134,39 @@ def test_redraw_with_original_voxel_override(tmp_path):
     assert main(args + ["--voxel-um", "9"]) == 0
 
 
+def test_redraw_checks_numbered_tiffs_from_cached_layers(tmp_path, monkeypatch):
+    import tifffile
+
+    folder = tmp_path / "layers"
+    folder.mkdir()
+    data = np.arange(5 * 16 * 16, dtype=np.uint16).reshape(5, 16, 16) + 512
+    for i, plane in enumerate(data):
+        tifffile.imwrite(folder / f"{i}.tif", plane)
+    original = io.open_surface(folder, voxel_size_um=9)
+    _record_map(tmp_path, "test", "reading", 0, _fingerprint(original))
+    cfg = EnsembleConfig(["test"], [0], [0], display_depth=0)
+    compute(tmp_path, original, cfg)
+    stats = tmp_path / "ink/stats.json"
+    before = stats.stat().st_mtime_ns, stats.read_bytes()
+
+    tifffile.imwrite(folder / "4.tif", data[-1] + 256)
+    replacement = io.open_surface(folder, voxel_size_um=9)
+    read = replacement.read
+
+    def read_rows(rows=None, cols=None):
+        assert rows is not None
+        assert len(replacement.layers._cache) == 1
+        block = read(rows, cols)
+        # Once the statistics pass has loaded the layers, no files are needed.
+        folder.rename(tmp_path / "moved")
+        return block
+
+    monkeypatch.setattr(replacement, "read", read_rows)
+    with pytest.raises(RuntimeError, match="redraw CT"):
+        compute(tmp_path, replacement, cfg)
+    assert (stats.stat().st_mtime_ns, stats.read_bytes()) == before
+
+
 def test_redraw_does_not_materialize_lazy_ct(tmp_path):
     data = np.full((5, 270, 16), 90, np.uint8)
 

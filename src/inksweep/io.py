@@ -373,14 +373,14 @@ def require_published_map(out: Path, reader: str, side: str, depth: int, tiff: P
     return digest
 
 
-def surface_digest(volume: np.ndarray, voxel_um: float) -> str:
+def surface_digest(volume: np.ndarray | TiffStack, voxel_um: float) -> str:
     """Hash loaded voxels in sweep order without making a contiguous copy of the entire volume."""
     digest = hashlib.sha256(json.dumps([volume.shape, float(voxel_um)]).encode())
-    if volume.dtype == np.uint8 and volume.flags.c_contiguous:
+    if isinstance(volume, np.ndarray) and volume.dtype == np.uint8 and volume.flags.c_contiguous:
         digest.update(volume)
     else:
-        for layer in volume:
-            digest.update(np.ascontiguousarray(to_uint8(layer)))
+        for i in range(volume.shape[0]):
+            digest.update(np.ascontiguousarray(to_uint8(volume[i])))
     return digest.hexdigest()
 
 
@@ -392,8 +392,8 @@ class MapSelection:
         self._first: Optional[tuple[str, Path]] = None
 
     def check_surface(self, surface: SurfaceVolume) -> None:
-        """Compare the redraw CT with the selected maps without forcing a lazy stack into memory."""
-        if self._first is None or not isinstance(surface.layers, np.ndarray):
+        """Compare the loaded CT with the selected maps after the statistics pass."""
+        if self._first is None or not isinstance(surface.layers, (np.ndarray, TiffStack)):
             return
         expected, path = self._first
         if surface.voxel_size_um is None:
