@@ -168,6 +168,36 @@ def test_publication_preserves_linked_inputs_of_incomplete_windows(tmp_path, sid
     np.testing.assert_array_equal(iox.read_tif(E.map_file(tmp_path, "safe", "reading", 1)), 0.75)
 
 
+@pytest.mark.parametrize("side", ["reading", "blind"])
+def test_rewriting_input_between_windows_preserves_outputs(tmp_path, inputs, monkeypatch, side):
+    args = [*inputs, "--name", "derived"]
+    assert main(args) == 0
+    outputs = tmp_path / "ink/derived"
+    before = snapshot(outputs)
+    shared = E.map_file(tmp_path, "reader", side, 1)
+    replacement = iox.write_tif(tmp_path / "new.tif", np.full((2, 4), 0.75, np.float32))
+    read = iox.read_tif
+    inode = shared.stat().st_ino
+
+    def rewrite(path):
+        image = read(path)
+        if path == shared:
+            # Depths 0 and 1 read the same file. Change its contents without replacing its inode.
+            shared.write_bytes(replacement.read_bytes())
+        return image
+
+    with monkeypatch.context() as patch:
+        patch.setattr(iox, "read_tif", rewrite)
+        with pytest.raises(E.DepthMeanInputError, match="changed") as error:
+            E.depth_mean(tmp_path, "reader", [0, 1], [0, 1], "derived")
+    assert str(shared) in str(error.value)
+    assert shared.stat().st_ino == inode
+    assert snapshot(outputs) == before
+    assert main(args) == 0
+    for depth, expected in enumerate((0.375, 0.625)):
+        np.testing.assert_array_equal(read(E.map_file(tmp_path, "derived", side, depth)), expected)
+
+
 def test_mean_window_owns_accumulator(monkeypatch):
     # A decoder can return a view of the same scratch space on each call.
     scratch = np.empty((3, 4), np.float32)

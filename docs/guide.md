@@ -121,6 +121,7 @@ inksweep bench SURFACE --out B --readers dnative,hecate --depths 0 --rows 0:2048
 inksweep bench SURFACE --out B --readers hecate --depths=-1..1 --configs fast --profile   # time per stage
 inksweep depth-mean OUT --model hecate --offsets=-1,0,1                     # Hecate's +-1 depth ensemble
 
+# Keep the inputs stable across windows. If a TIFF changes during staging, retry once writes finish.
 # For a custom depth mean, use a single model name and ordinary output directories.
 # A nested path or symlink can point at another reader's maps. The name ensemble is reserved.
 inksweep depth-mean OUT --model hecate --offsets=-2,0,2 --name hecate_wide

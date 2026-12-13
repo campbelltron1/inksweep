@@ -303,16 +303,25 @@ def _mean_window(files: Sequence[Path]) -> np.ndarray:
     return acc
 
 
-def _input_id(path: Path) -> Optional[tuple[int, int]]:
-    if not path.is_file():
+def _input_id(path: Path) -> Optional[tuple[int, int, int, int, int]]:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    info = path.stat()
-    return info.st_dev, info.st_ino
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _publish_depth_maps(staged: list[tuple[Path, Path]], retained: set[Path],
-                        sources: dict[Path, Optional[tuple[int, int]]]) -> None:
+                        sources: dict[Path, Optional[tuple[int, int, int, int, int]]]) -> None:
     """Restore directory entries after a publication error or interrupt."""
+    # Overlapping windows can read different versions of the same inode.
+    # Check before creating hard-link backups, which can change ctime.
+    for source, original in sources.items():
+        if _input_id(source) != original:
+            raise DepthMeanInputError(f"input changed while computing depth means: {source}")
+
     # Finish all backup writes before changing any live directory entry.
     prepared = []
     for temporary, target in staged:
@@ -352,8 +361,9 @@ def _publish_depth_maps(staged: list[tuple[Path, Path]], retained: set[Path],
         # incomplete window. Check actual filesystem lookup while we can undo it.
         for source, original in sources.items():
             current = _input_id(source)
-            if current != original:
-                output = published.get(current, "output directory")
+            identity = current[:2] if current else None
+            if identity != (original[:2] if original else None):
+                output = published.get(identity, "output directory")
                 raise DepthMeanInputError(f"{output} overlaps a selected input map: {source}")
     except (DepthMeanInputError, OSError, KeyboardInterrupt) as exc:
         for temporary, target, backup, installed in reversed(attempted):
