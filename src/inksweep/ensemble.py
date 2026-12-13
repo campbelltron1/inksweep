@@ -303,11 +303,18 @@ def _mean_window(files: Sequence[Path]) -> np.ndarray:
             raise DepthMeanInputError(f"{path} has shape {image.shape}, expected a 2D ink map")
         if acc is not None and image.shape != acc.shape:
             raise DepthMeanInputError(f"{path} has shape {image.shape}, expected {acc.shape} from {files[0]}")
-        if acc is None:
-            # Own the accumulator even when the decoder reuses a float32 buffer.
-            acc = image.astype(np.float32)
-        else:
-            acc += image.astype(np.float32, copy=False)
+        if image.dtype.kind not in "buif":
+            raise DepthMeanInputError(f"{path} must contain real samples, got {image.dtype}")
+        # Check the sum to catch non-finite inputs and overflow in either the cast or addition.
+        with np.errstate(over="ignore", invalid="ignore"):
+            if acc is None:
+                # Own the accumulator even when the decoder reuses a float32 buffer.
+                acc = image.astype(np.float32)
+            else:
+                np.add(acc, image, out=acc, dtype=np.float32)
+        # Reductions propagate NaNs without allocating a full-size mask.
+        if not np.isfinite(acc.min()) or not np.isfinite(acc.max()):
+            raise DepthMeanInputError(f"non-finite depth sum while adding {path}")
         del image
     acc /= len(files)
     return acc

@@ -64,6 +64,26 @@ def test_late_input_failure_preserves_all_outputs(tmp_path, inputs, capsys, side
     np.testing.assert_array_equal(iox.read_tif(E.map_file(tmp_path, "derived", "reading", 0)), 0.5)
 
 
+@pytest.mark.parametrize("value", [0.25 + 1j, complex(0.25, np.nan), np.nan, np.inf, 1e100, np.finfo(np.float32).max])
+def test_depth_mean_rejects_invalid_samples(tmp_path, inputs, capsys, value):
+    args = [*inputs, "--name", "derived"]
+    assert main(args) == 0
+    capsys.readouterr()
+    iox.write_tif(E.map_file(tmp_path, "reader", "reading", 0), np.ones((2, 4), np.float32))
+    bad = E.map_file(tmp_path, "reader", "blind", 2)
+    image = np.zeros((2, 4), dtype=np.asarray(value).dtype)
+    image[-1, -1] = value
+    tifffile.imwrite(bad, image)
+    if value == float(np.finfo(np.float32).max):
+        # Both maps fit in float32, but the second window's sum does not.
+        tifffile.imwrite(E.map_file(tmp_path, "reader", "blind", 1), image)
+
+    before = snapshot(tmp_path)
+    assert main(args) == 1
+    assert str(bad) in capsys.readouterr().err
+    assert snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize("obstruction", ["same", "alias", "blind", "directory", "file", "dangling"])
 def test_destination_conflicts_precede_writes(tmp_path, inputs, capsys, obstruction):
     dest = tmp_path / "ink" / "derived"
