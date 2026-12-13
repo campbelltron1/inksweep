@@ -46,6 +46,18 @@ def fake_spec(grid="sliding", blend="hann", stitch="threshold", zero_empty=False
                       reference_batch=3)
 
 
+@pytest.mark.parametrize("field", ["min_weight", "blend_floor"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_reader_rejects_nonfinite_blend_settings(field, value):
+    with pytest.raises(ValueError, match=field):
+        fake_spec().with_options(**{field: value})
+
+
+def test_reader_allows_zero_blend_settings():
+    spec = fake_spec().with_options(min_weight=0.0, blend_floor=0.0)
+    assert spec.min_weight == spec.blend_floor == 0.0
+
+
 def synthetic_volume(seed=0, n=11, h=70, w=101):
     rng = np.random.default_rng(seed)
     vol = rng.integers(1, 255, size=(n, h, w), dtype=np.uint8)

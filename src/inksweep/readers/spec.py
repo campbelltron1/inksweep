@@ -26,6 +26,7 @@ reproduce their reference implementations exactly.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional, Sequence
 
@@ -91,15 +92,15 @@ class ReaderSpec:
         CDF-based kernel divided by its maximum), ``"hann_sum1"`` (numpy Hann outer product divided by its sum, the
         organisers' optimized_inference) or ``"constant"``.
     blend_floor:
-        Floor of the Hann window (0.001 in villa and Hecate).
+        Finite floor of the Hann window (0.001 in villa and Hecate).
     grid:
         ``"sliding"``: positions ``0, stride, 2*stride, ...`` plus a final position flush with the far edge (villa
         ``iter_blocks`` and Hecate ``axis_starts`` give the same grid); tiles whose raw window is all zero are skipped.
         ``"inside_mask"``: v8-in's rule, only tiles lying entirely inside the coverage mask (window maximum > 0 followed
         by a 7x7 elliptical closing), no final edge-aligned position, no empty-tile skip.
     min_weight:
-        With ``stitch="threshold"`` a pixel gets a value only where the summed blend weight exceeds this (villa 1e-6;
-        Hecate and v8-in 0); with ``stitch="clamp"`` the weight sum is clamped to at least this.
+        Finite threshold. With ``stitch="threshold"`` a pixel gets a value only where the summed blend weight exceeds this
+        (1e-6 in villa, 0 in Hecate and v8-in). With ``stitch="clamp"`` the weight sum is clamped to at least this.
     stitch:
         ``"threshold"``, ``"clamp"`` or ``"count"`` (see ``STITCHES``). ``"count"`` reproduces the released v8-in
         code, which divides by the number of tiles instead of the summed weight; the v8-in reader uses the fixed
@@ -193,6 +194,9 @@ class ReaderSpec:
             raise ValueError(f"{self.name}: blend must be one of {BLEND_MODES}, got {self.blend!r}")
         if self.stitch not in STITCHES:
             raise ValueError(f"{self.name}: stitch must be one of {STITCHES}, got {self.stitch!r}")
+        for key in ("blend_floor", "min_weight"):
+            if not math.isfinite(getattr(self, key)):
+                raise ValueError(f"{self.name}: {key} must be finite")
         if self.schedule not in SCHEDULES:
             raise ValueError(f"{self.name}: schedule must be one of {SCHEDULES}, got {self.schedule!r}")
         if self.skip_empty not in SKIPS:
