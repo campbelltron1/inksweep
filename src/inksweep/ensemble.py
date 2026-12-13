@@ -398,6 +398,9 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
         raise DepthMeanInputError("depth mean requires at least one offset")
     out = Path(out_dir)
     name = new_name or f"{model}_dmean{'_'.join(str(o) for o in offsets)}"
+    # Receipt lookup assumes that the selected name owns both output directories.
+    if Path(name).name != name or name == "..":
+        raise DepthMeanInputError(f"expected a single model name for --name, got {name!r}")
     source_directories = [
         directory for side in ("reading", "blind")
         if (directory := map_file(out, model, side, 0).parent).is_dir()
@@ -435,6 +438,9 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
 
     reading_directory = map_file(out, name, "reading", 0).parent
     blind_directory = map_file(out, name, "blind", 0).parent
+    for directory in (reading_directory, blind_directory):
+        if directory.is_symlink():
+            raise DepthMeanInputError(f"output directory is a symlink: {directory}. Use a different --name")
     if (reading_directory.is_dir() and blind_directory.is_dir()
             and reading_directory.samefile(blind_directory)):
         raise DepthMeanInputError(

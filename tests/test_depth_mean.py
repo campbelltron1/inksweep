@@ -208,3 +208,28 @@ def test_depth_mean_preserves_sweep_outputs(tmp_path, inputs, capsys, state):
     # A receipt for another depth must not block refreshing an unrelated window.
     assert main([*inputs[:-1], "0", "--name", "other"]) == 0
     np.testing.assert_array_equal(iox.read_tif(E.map_file(tmp_path, "other", "reading", 0)), 0.5)
+
+
+@pytest.mark.parametrize("layout", ["nested", "raw", "linked_model", "linked_blind"])
+def test_depth_mean_cannot_replace_another_readers_maps(tmp_path, inputs, capsys, layout):
+    root = tmp_path / "ink"
+    other = root / "other"
+    iox.write_json(other / ".done/blind_d+00.json", {"reader": "other", "side": "blind", "depth": 0})
+    for subdir in ("blind", "raw/blind"):
+        iox.write_tif(other / subdir / "d+00.tif", np.ones((2, 4), np.float32))
+
+    name = "derived"
+    if layout == "nested":
+        name = "other/blind"
+    elif layout == "raw":
+        name = "other/raw/blind"
+    elif layout == "linked_model":
+        (root / name).symlink_to(other / "blind", target_is_directory=True)
+    else:
+        (root / name).mkdir()
+        (root / name / "blind").symlink_to(other / "blind", target_is_directory=True)
+
+    before = snapshot(tmp_path)
+    assert main([*inputs, "--name", name]) == 1
+    assert "--name" in capsys.readouterr().err
+    assert snapshot(tmp_path) == before
