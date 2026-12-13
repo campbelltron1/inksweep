@@ -19,7 +19,7 @@ Jude Wallis), re-implemented here:
   around numpy's interpolation index (cached), so the result is numpy's whatever arithmetic numpy uses internally;
 * clipping, the median and the MAD follow numpy's float32 arithmetic (NEP 50: Python floats adopt float32);
 * patches that take numpy's fallback branch (scaled MAD < 1e-6, e.g. a patch that is more than half zero padding) are
-  normalised on the CPU by :func:`normalize_robust_reference`.
+  normalised on the CPU. For CPU inputs we can reuse the clipped, centred values and just compute the divisor.
 
 The result is bit-identical to the CPU function for the same numpy version (``tests/test_norm.py``).
 """
@@ -166,14 +166,22 @@ class RobustMadGPU:
         return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
 
     def _fill_fallbacks(self, patches: torch.Tensor, x: torch.Tensor, rows: list[int]) -> None:
-        if patches.device.type == "cpu":
-            # The reference copies its input. Read each patch in place and write the result
-            # to its own output row without gathering or stacking the fallback batch.
+        if patches.device.type == "cpu" and all(0 <= q <= 100 for q in self.percentiles):
+            # Fallback rows used a unit divisor above, so x is already clipped and centred.
+            # Work on the original rows without gathering or stacking a second batch.
             source = patches.resolve_neg().numpy()
             target = x.numpy()
 
             def fill(i: int) -> None:
-                target[i] = normalize_robust_reference(source[i], *self.percentiles)
+                row = source[i]
+                if np.ptp(row) == 0:
+                    return  # a constant patch is already zero
+                # First fallback in the reference, with the same float32 reduction order.
+                std = float(np.std(np.asarray(row, dtype=np.float32, order="C").reshape(-1)))
+                if std >= MAD_FLOOR:
+                    target[i] /= std
+                else:
+                    target[i] = normalize_robust_reference(row, *self.percentiles)
 
             if len(rows) > 1 and self.threads > 1:
                 from concurrent.futures import ThreadPoolExecutor

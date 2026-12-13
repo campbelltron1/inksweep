@@ -97,7 +97,7 @@ def test_mixed_batch_and_fallback_count():
 
 
 @pytest.mark.parametrize("threads", [1, 2])
-def test_cpu_fallback_reads_strided_rows_without_staging_a_batch(monkeypatch, threads):
+def test_cpu_fallback_reuses_centered_strided_rows(monkeypatch, threads):
     from inksweep.readers import norm
 
     rng = np.random.default_rng(7)
@@ -107,11 +107,10 @@ def test_cpu_fallback_reads_strided_rows_without_staging_a_batch(monkeypatch, th
     before = batch.copy()
     expected = np.stack([villa_normalize_robust(row) for row in batch])
 
-    def check_row(row, *percentiles):
-        assert np.shares_memory(row, batch)
-        return normalize_robust_reference(row, *percentiles)
+    def unexpected_reference(*args):
+        pytest.fail("CPU fallback repeated the full normalization")
 
-    monkeypatch.setattr(norm, "normalize_robust_reference", check_row)
+    monkeypatch.setattr(norm, "normalize_robust_reference", unexpected_reference)
     normaliser = RobustMadGPU(batch[0].size)
     normaliser.threads = threads
     got = normaliser(torch.from_numpy(batch)).numpy()
