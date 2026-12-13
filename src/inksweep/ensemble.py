@@ -121,9 +121,27 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
     return valid, [ct_lo, ct_hi], dict(ct=ct, layers=[lo_l, hi_l], mid=mid)
 
 
+def _decode_reader_map(path: Path) -> np.ndarray:
+    import tifffile
+
+    with tifffile.TiffFile(path) as tif:
+        # The default decode can silently select one series or return palette indices.
+        if len(tif.pages) != 1 or len(tif.series) != 1:
+            raise ValueError(f"{path}: expected a single reader map")
+        page = tif.pages[0]
+        if page.photometric == tifffile.PHOTOMETRIC.PALETTE:
+            raise ValueError(f"{path}: palette indices cannot be used as probabilities")
+        if page.axes != "YX" or page.shape != tif.series[0].shape:
+            raise ValueError(f"{path}: expected a 2D reader map, got TIFF shape {page.shape}")
+        size = tif.filehandle.size
+        if any(offset + count > size for offset, count in zip(page.dataoffsets, page.databytecounts)):
+            raise ValueError(f"{path}: truncated TIFF data")
+        return tif.asarray()
+
+
 def _reader_map(path: Path, valid: np.ndarray) -> np.ndarray:
     """Mask undefined margins and check reader probabilities before converting to float32."""
-    m = iox.read_tif(path)
+    m = _decode_reader_map(path)
     if m.shape != valid.shape:
         raise ValueError(f"{path}: shape {m.shape} != surface {valid.shape}")
     # Clear margins in the decoded array before any arithmetic. Bound the temporary mask by rows.

@@ -82,6 +82,39 @@ def test_bad_write_map_shape_stops_before_first_write(tmp_path, redraw, side, sh
         assert iox.read_tif(ens.map_file(tmp_path, "ensemble", side, 1)).shape == (9, 11)
 
 
+@pytest.mark.parametrize("side, depth", [("reading", 0), ("blind", 1)])
+@pytest.mark.parametrize("problem", ["series", "palette", "truncated"])
+def test_invalid_reader_tiff_preserves_redraw(tmp_path, redraw, side, depth, problem):
+    redraw()
+    source = ens.map_file(tmp_path, "other", side, depth)
+    values = iox.read_tif(source)
+    if problem == "series":
+        with tifffile.TiffWriter(source) as tif:
+            tif.write(1 - values)
+            tif.write(values)
+    elif problem == "palette":
+        palette = np.tile(np.arange(255, -1, -1, dtype=np.uint16) * 257, (3, 1))
+        tifffile.imwrite(source, (values > 0.5).astype(np.uint8), photometric="palette", colormap=palette)
+    else:
+        tifffile.imwrite(source, values, compression="zlib")
+        source.write_bytes(source.read_bytes()[:-4])
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError) as error:
+        redraw()
+    assert str(source) in str(error.value)
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("options", [{"rowsperstrip": 3}, {"tile": (16, 16), "compression": "zlib"}])
+def test_reader_tiff_storage_preserves_redraw(tmp_path, redraw, options):
+    redraw()
+    source = ens.map_file(tmp_path, "other", "reading", 0)
+    tifffile.imwrite(source, iox.read_tif(source), **options)
+    before = snapshot(tmp_path)
+    redraw()
+    assert snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize("shape", [(1, 11), (9, 11), (2, 9, 11)])
 def test_tiff_shape_matches_decoded_first_series(tmp_path, shape):
     path = tmp_path / "series.tif"
@@ -151,7 +184,7 @@ def test_read_only_reader_map(tmp_path, monkeypatch, margin):
         pixels[~valid] = np.nan
     tifffile.imwrite(path, pixels)
     decoded = tifffile.memmap(path, mode="r")
-    monkeypatch.setattr(iox, "read_tif", lambda p: decoded)
+    monkeypatch.setattr(ens, "_decode_reader_map", lambda p: decoded)
 
     result = ens._reader_map(path, valid)
     np.testing.assert_array_equal(result, np.where(valid, pixels, 0))
@@ -483,7 +516,7 @@ def test_blind_only_output_creates_missing_parent(tmp_path, redraw):
 
 def test_reader_replaced_between_statistics_and_output(tmp_path, redraw, monkeypatch):
     source = ens.map_file(tmp_path, "other", "reading", 0)
-    read = iox.read_tif
+    read = ens._decode_reader_map
     replacement = read(source) * 0.5
     redraw()
     before = snapshot(tmp_path)
@@ -497,7 +530,7 @@ def test_reader_replaced_between_statistics_and_output(tmp_path, redraw, monkeyp
         return read(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(iox, "read_tif", replace_on_second_read)
+        patch.setattr(ens, "_decode_reader_map", replace_on_second_read)
         with pytest.raises(ValueError, match="changed") as error:
             redraw()
     assert str(source) in str(error.value)

@@ -198,7 +198,9 @@ normal, positive away from the scroll axis. On such renders the readers' **readi
 (the released readers read inward); `--reading forward` changes that for renders stacked the other way. The voxel size
 comes from `surface.json` (`voxel_size_um`) or `--voxel-um`, never from a file name.
 
-**Redrawing an ensemble.** Allow space for one new set of compressed outputs alongside the old files.
+**Redrawing an ensemble.** Each reader TIFF must contain one 2D map of probabilities.
+Use the sample values directly. Palette indices and files with multiple pages or series are rejected.
+Allow space for one new set of compressed outputs alongside the old files.
 If the filesystem lacks hard links, allow space for a backup copy of the old files too.
 Keep the reading and blind ensemble directories separate from one another and from reader maps,
 including when using symbolic links. Reader TIFFs can link to separate storage. If publishing a redraw
