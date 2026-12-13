@@ -15,7 +15,7 @@ import numpy as np
 
 from . import __version__
 from . import io as iox
-from .readers import builtin_readers, load_plugin
+from .readers import builtin_readers, canonical, load_plugin
 from .readers import checkpoints as ck
 from .readers.spec import ReaderSpec
 from .sweep import Sweep, SweepConfig, run_parallel
@@ -140,6 +140,14 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
     paths, ck_records = resolve_checkpoints(specs, ckpt_dir, download, explicit_checkpoints)
     phase_mask = iox.load_phase_mask(phase_mask_spec, (surface.height, surface.width)) if phase_mask_spec else None
     surface_args = dict(path=str(surface_path), voxel_size_um=voxel_um, name=name)
+    # Workers rebuild specs from overrides. Pass the exact source bytes used for
+    # the parent resume digest, even if a checkout changes before worker startup.
+    for i, spec in enumerate(specs):
+        bound = canonical.bind_sources(spec)
+        if bound is not spec:
+            specs[i] = bound
+            changes = (overrides or {}).get(spec.name, {})
+            overrides = {**(overrides or {}), spec.name: dict(changes, load=bound.load, options=bound.options)}
     t_sweep = time.time()
     if len(devices) > 1:
         factory = partial(make_specs, list(reader_names), list(plugins), overrides)

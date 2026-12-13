@@ -22,8 +22,9 @@ import builtins
 import importlib.util
 import os
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -46,11 +47,35 @@ def villa_root() -> Path:
     return Path(vesuvius.__file__).resolve().parents[3]
 
 
-def _import_decoder_module() -> Any:
+class _Sources(NamedTuple):
+    folder: Path
+    decoder: bytes
+    backbone: bytes
+
+
+def _read_sources() -> _Sources:
     folder = villa_root() / "ink-detection" / "optimized_inference"
     if not (folder / "model_resnet3d_3d_decoder.py").is_file():
         raise FileNotFoundError(f"{folder}: villa optimized_inference not found (sparse checkout needs ink-detection)")
 
+    return _Sources(folder, (folder / "model_resnet3d_3d_decoder.py").read_bytes(),
+                    (folder / "models/resnetall.py").read_bytes())
+
+
+def bind_sources(spec: ReaderSpec) -> ReaderSpec:
+    """Freeze the two Villa files once per run, before looking up completed maps."""
+    if spec.load is not _load:
+        return spec
+    sources = _read_sources()
+    hashes = {"model_resnet3d_3d_decoder.py": sha256(sources.decoder).hexdigest(),
+              "models/resnetall.py": sha256(sources.backbone).hexdigest()}
+    import_decoder = partial(_import_decoder_module, sources)
+    return spec.with_options(load=partial(_load, _import_decoder_module=import_decoder),
+                             options=dict(spec.options, villa_source_sha256=hashes))
+
+
+def _import_decoder_module(sources: _Sources | None = None) -> Any:
+    folder, decoder, helper = sources or _read_sources()
     # Villa uses an absolute import for its local backbone. Resolve that one
     # import inside the decoder without changing sys.path or sys.modules.
     def local_import(name, globals=None, locals=None, fromlist=(), level=0):
@@ -58,19 +83,20 @@ def _import_decoder_module() -> Any:
             return backbone
         return builtins.__import__(name, globals, locals, fromlist, level)
 
-    backbone = _load_source("models.resnetall", folder / "models/resnetall.py")
-    return _load_source("model_resnet3d_3d_decoder", folder / "model_resnet3d_3d_decoder.py", local_import)
+    backbone = _load_source("models.resnetall", folder / "models/resnetall.py", helper)
+    return _load_source("model_resnet3d_3d_decoder", folder / "model_resnet3d_3d_decoder.py",
+                        decoder, local_import)
 
 
-def _load_source(name: str, path: Path, importer=builtins.__import__) -> Any:
+def _load_source(name: str, path: Path, source: bytes, importer=builtins.__import__) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     module.__builtins__ = dict(vars(builtins), __import__=importer)
-    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)
+    exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
     return module
 
 
-def _load(paths: Any, device: torch.device | str) -> nn.Module:
+def _load(paths: Any, device: torch.device | str, *, _import_decoder_module=_import_decoder_module) -> nn.Module:
     """villa ``model_resnet3d_3d_decoder.load_model`` without its DataParallel wrapping, missing weights fatal."""
     path = str(list(paths)[0]) if not isinstance(paths, (str, os.PathLike)) else str(paths)
     mod = _import_decoder_module()
