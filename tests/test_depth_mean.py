@@ -184,3 +184,27 @@ def test_mean_window_owns_accumulator(monkeypatch):
     assert result.dtype == np.float32
     np.testing.assert_array_equal(result, 0.5)
     np.testing.assert_array_equal(scratch, 0.875)
+
+
+@pytest.mark.parametrize("state", ["complete", "pending", "dangling"])
+def test_depth_mean_preserves_sweep_outputs(tmp_path, inputs, capsys, state):
+    args = [*inputs, "--name", "other"]
+    assert main(args) == 0
+    capsys.readouterr()
+    marker = tmp_path / "ink" / "other" / ".done" / "blind_d+01.json"
+    marker.parent.mkdir()
+    if state == "dangling":
+        marker.symlink_to("missing")
+    else:
+        iox.write_json(marker, {"write_pending": state == "pending"})
+    if state == "pending":
+        E.map_file(tmp_path, "other", "blind", 1).unlink()
+    iox.write_tif(E.map_file(tmp_path, "reader", "reading", 0), np.full((2, 4), 0.75, np.float32))
+    before = snapshot(tmp_path)
+    assert main(args) == 1
+    error = capsys.readouterr().err
+    assert str(marker) in error and "--name" in error
+    assert snapshot(tmp_path) == before
+    # A receipt for another depth must not block refreshing an unrelated window.
+    assert main([*inputs[:-1], "0", "--name", "other"]) == 0
+    np.testing.assert_array_equal(iox.read_tif(E.map_file(tmp_path, "other", "reading", 0)), 0.5)

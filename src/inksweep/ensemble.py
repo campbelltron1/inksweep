@@ -414,6 +414,16 @@ def depth_mean(out_dir: str | Path, model: str, offsets: Sequence[int], depths: 
                     sources[path] = _input_id(path)
             missing = next((path for path in files if sources[path] is None), None)
             if missing is None:
+                # Replacing a sweep TIFF would leave its resume marker certifying a derived map.
+                marker = out / "ink" / name / ".done" / f"{side}_{depth_tag(d)}.json"
+                try:
+                    marker.lstat()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise DepthMeanInputError(f"cannot check sweep receipt {marker}: {exc}") from exc
+                else:
+                    raise DepthMeanInputError(f"{target} has a sweep receipt at {marker}. Use a different --name")
                 jobs.append((target, files))
             elif target.is_file():
                 raise DepthMeanInputError(
