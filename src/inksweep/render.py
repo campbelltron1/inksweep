@@ -55,11 +55,17 @@ def load_tifxyz(folder: str | os.PathLike) -> tuple[np.ndarray, np.ndarray, dict
     import tifffile
 
     d = Path(folder)
-    x = tifffile.imread(d / "x.tif").astype(np.float32)
-    y = tifffile.imread(d / "y.tif").astype(np.float32)
-    z = tifffile.imread(d / "z.tif").astype(np.float32)
+    # Copy each plane into the final array before decoding the next one.
+    for i, axis in enumerate("xyz"):
+        plane = tifffile.imread(d / f"{axis}.tif")
+        if i == 0:
+            p = np.empty((*plane.shape, 3), np.float32)
+        elif plane.shape != p.shape[:-1]:
+            raise ValueError(f"{axis}.tif has shape {plane.shape}, expected {p.shape[:-1]} to match x.tif")
+        p[..., i] = plane
+        del plane
     meta = json.loads((d / "meta.json").read_text())
-    p = np.stack([x, y, z], -1)
+    x, y, z = np.moveaxis(p, -1, 0)
     valid = (x != -1) & np.isfinite(x) & ~((x == 0) & (y == 0) & (z == 0))
     p[~valid] = np.nan
     return p, valid, meta
