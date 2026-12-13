@@ -342,6 +342,14 @@ def check_report_inputs(path: Path, *inputs: Path) -> None:
         check_publication(outputs, source, "a comparison input", operation="comparison report", include_missing=True)
 
 
+def _reference_stamp(path: Path) -> Optional[tuple[int, int, int, int, int]]:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: Sequence[str],
             depths: Sequence[int], orientations: Sequence[str] = ("reverse", "forward"), reading: str = "reverse",
             r_min: float = 0.9999, max_diff: float = 1 / 255, n_layers: int = 66,
@@ -353,6 +361,11 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
                              n_layers, exporting=False)
     out, ref_dir = Path(out_dir), Path(reference_dir)
+    # A reference export replaces maps one at a time. Check the whole selection
+    # across the read loop, including files that were missing at the start.
+    references = {(reader, orientation, d): ref_dir / reference_name(name, reader, orientation, d, n_layers)
+                  for reader in readers for orientation in orientations for d in depths}
+    before = {path: _reference_stamp(path) for path in references.values()}
     storages = storages or {}
     rows: list[MapComparison] = []
     for reader in readers:
@@ -361,7 +374,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             side = "reading" if orientation == reading else "blind"
             for d in depths:
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
-                refp = ref_dir / reference_name(name, reader, orientation, d, n_layers)
+                refp = references[reader, orientation, d]
                 if report_path is not None:
                     check_report_inputs(report_path, raw, refp)
                 if not raw.is_file() or not refp.is_file():
@@ -380,6 +393,9 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 res = compare_map(ours, ref, r_min, max_diff)
                 rows.append(MapComparison(reader, side, orientation, d, refp.name, tuple(ours.shape), **res))
                 del ours, ref  # Release both maps before decoding the next float TIFF.
+    for path, stamp in before.items():
+        if _reference_stamp(path) != stamp:
+            raise RuntimeError(f"{path}: reference changed during comparison. Retry after writes finish")
     compared = [r for r in rows if not r.note.startswith("missing")]
     measured = [r for r in compared if math.isfinite(r.max_abs_diff)]
     summary = dict(maps=len(rows), compared=len(compared), passed=sum(r.passed for r in rows),

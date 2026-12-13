@@ -1274,3 +1274,82 @@ def test_report_rollback_without_hard_links(tmp_path, monkeypatch, committed):
         assert path.read_bytes() == b"old JSON"
         assert table.read_bytes() == b"old table"
     assert set(tmp_path.iterdir()) == {path, table}
+
+
+@pytest.mark.parametrize("reader", ["studio", "hecate"])
+def test_compare_rejects_mixed_reference_versions(tmp_path, monkeypatch, reader):
+    raw = tmp_path / "ink" / reader / "raw" / "reading"
+    raw.mkdir(parents=True)
+    ref = tmp_path / "ref"
+    image = np.eye(5, dtype=np.float32)
+    for d in (0, 1):
+        tifffile.imwrite(raw / f"{depth_tag(d)}.tif", image if d == 0 else 1 - image)
+    compare.export_reference(tmp_path, ref, "sample", [reader], [0, 1], ["reverse"], n_layers=71)
+    first, second = (ref / compare.reference_name("sample", reader, "reverse", d, 71) for d in (0, 1))
+    good, inverse = first.read_bytes(), second.read_bytes()
+    second.write_bytes(good)
+    args = ["compare", str(tmp_path), str(ref), "--name", "sample", "--readers", reader,
+            "--depths=0,1", "--orientations", "reverse", "--layers", "71"]
+    assert cli.main(args) == 1
+    report = tmp_path / "compare.json"
+    prior = {p: p.read_bytes() for p in (report, report.with_suffix(".md"))}
+    read = compare.read_reference
+    reads = []
+
+    def replace_after_read(path):
+        data = read(path)
+        reads.append(path)
+        if path == first:
+            # Change [pass, fail] to [fail, fail] then [fail, pass]. Both never pass together.
+            for target in (first, second):
+                staged = ref / "staged"
+                staged.write_bytes(inverse)
+                staged.replace(target)
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compare, "read_reference", replace_after_read)
+        with pytest.raises(RuntimeError, match="changed during comparison") as error:
+            cli.main(args)
+    assert first.name in str(error.value)
+    assert reads == [first, second]
+    assert all(p.read_bytes() == data for p, data in prior.items())
+    assert cli.main(args) == 1
+    assert [row["passed"] for row in json.loads(report.read_text())["maps"]] == [False, True]
+
+
+@pytest.mark.parametrize("change", ["in_place", "remove", "appear", "unselected"])
+def test_compare_reference_changes(tmp_path, monkeypatch, change):
+    raw = tmp_path / "ink/studio/raw/blind"
+    raw.mkdir(parents=True)
+    args = tmp_path, tmp_path / "ref", "sample", ["studio"], [0, 1], ["forward"]
+    for d in (0, 1):
+        tifffile.imwrite(raw / f"{depth_tag(d)}.tif", np.eye(5, dtype=np.float32))
+    layers = np.uint8(242)
+    compare.export_reference(*args, n_layers=layers)
+    first, second, other = (args[1] / compare.reference_name("sample", "studio", "forward", d, 242)
+                            for d in (0, 1, 2))
+    if change == "appear":
+        second.unlink()
+    read = compare.read_reference
+
+    def change_after_read(path):
+        data = read(path)
+        if path == first:
+            if change == "in_place":
+                first.write_bytes(b"changed")
+            elif change == "remove":
+                first.unlink()
+            elif change == "appear":
+                second.write_bytes(first.read_bytes())
+            else:
+                other.write_bytes(b"unselected")
+        return data
+
+    monkeypatch.setattr(compare, "read_reference", change_after_read)
+    if change == "unselected":
+        assert compare.compare(*args, n_layers=layers)["summary"]["all_passed"]
+    else:
+        with pytest.raises(RuntimeError, match="changed during comparison") as error:
+            compare.compare(*args, n_layers=layers)
+        assert (second if change == "appear" else first).name in str(error.value)
