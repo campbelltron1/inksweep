@@ -7,7 +7,8 @@ The PHerc. 343 recipe stores villa maps as ``<name>__<model>__L66s<s>[_reverse].
 
 :func:`compare` quantises inksweep's raw maps with the reference's own rule and compares them with the reference files
 in those 8-bit units: Pearson r, the largest absolute difference (in units of 1/255), the share of equal pixels.
-A map passes when ``r >= r_min`` and ``max_abs_diff <= max_diff`` (exact mode: 0.9999 and 1/255; fast mode: 0.999).
+Both thresholds must be finite. A map passes when ``r >= r_min`` and ``max_abs_diff <= max_diff``
+(exact mode: 0.9999 and 1/255; fast mode: 0.999).
 :func:`export_reference` writes inksweep maps under the reference names, so the recipe's own ``ensemble_maps.py`` and
 ``make_submission_image.py`` can be run on them unchanged.
 
@@ -256,8 +257,16 @@ def _map_sums(ours: np.ndarray, ref: np.ndarray, mask: Optional[np.ndarray] = No
     return s
 
 
+def _validate_map_thresholds(r_min: float, max_diff: float) -> None:
+    if not math.isfinite(r_min):
+        raise ValueError("r_min must be finite")
+    if not math.isfinite(max_diff):
+        raise ValueError("max_diff must be finite")
+
+
 def compare_map(ours: np.ndarray, ref: np.ndarray, r_min: float, max_diff: float,
                 mask: Optional[np.ndarray] = None) -> dict:
+    _validate_map_thresholds(r_min, max_diff)
     if ours.shape != ref.shape:
         return dict(pearson_r=float("nan"), max_abs_diff=float("nan"), mean_abs_diff=float("nan"), frac_equal=0.0,
                     frac_off_by_more_than_one=1.0, passed=False, note=f"shape {ours.shape} != {ref.shape}")
@@ -304,6 +313,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
             r_min: float = 0.9999, max_diff: float = 1 / 255, n_layers: int = 66,
             storages: Optional[dict] = None, *, report_path: Optional[Path] = None) -> dict:
     """Compare every (reader, orientation, depth) raw map with the reference file; returns the report dict."""
+    _validate_map_thresholds(r_min, max_diff)
     depths = _validate_reference_selection(readers, depths, orientations, reading, storages)
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
                              n_layers, exporting=False)

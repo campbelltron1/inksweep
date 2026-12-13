@@ -729,3 +729,32 @@ def test_render_report_preserves_inputs(tmp_path, target):
     with pytest.raises(ValueError, match="comparison report"):
         cli.main(["compare-render", str(a), str(b), "--report", str(report)])
     assert snapshot() == before
+
+
+@pytest.mark.parametrize("threshold", ["r_min", "max_diff"])
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_compare_rejects_nonfinite_thresholds(tmp_path, threshold, value):
+    criteria = {"r_min": 0.9999, "max_diff": 1 / 255, threshold: value}
+    pixels = np.array([[0, 64, 128, 192]], dtype=np.uint8)
+
+    with pytest.raises(ValueError, match=f"{threshold} must be finite"):
+        compare.compare_map(pixels, pixels + 30, **criteria)
+    with pytest.raises(ValueError, match=f"{threshold} must be finite"):
+        compare.compare(tmp_path / "run", tmp_path, "seg", ["dnative"], [0], **criteria)
+
+
+def test_compare_map_honors_finite_tolerance():
+    pixels = np.array([[0, 64, 128, 192]], dtype=np.uint8)
+
+    assert not compare.compare_map(pixels, pixels + 30, 0.9999, 1 / 255)["passed"]
+    assert compare.compare_map(pixels, pixels + 30, 0.9999, 31 / 255)["passed"]
+
+
+@pytest.mark.parametrize("option", ["--max-diff=1e999", "--r-min=-1e999"])
+def test_nonfinite_threshold_preserves_previous_report(tmp_path, option):
+    path = tmp_path / "compare.json"
+    path.write_text("previous")
+    with pytest.raises(ValueError, match="must be finite"):
+        cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", option])
+    assert path.read_text() == "previous"
+    assert not path.with_suffix(".md").exists()
