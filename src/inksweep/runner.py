@@ -52,6 +52,15 @@ def make_specs(names: Sequence[str], plugins: Sequence[str] = (), overrides: Opt
     return out
 
 
+def _worker_specs(names, plugins, overrides, plugin_hashes) -> list[ReaderSpec]:
+    """Check the rebuilt specs before using them to plan or execute jobs."""
+    specs = make_specs(names, plugins, overrides)
+    for spec in specs:
+        if spec._plugin_source_sha256 != plugin_hashes[spec.name]:
+            raise ValueError(f"{spec.name}: plugin fingerprint changed after planning the sweep")
+    return specs
+
+
 def validate_unique_reader_names(specs: Sequence[ReaderSpec]) -> None:
     names = [spec.name for spec in specs]
     if len(set(names)) != len(names):
@@ -215,7 +224,9 @@ def run(surface_path: str, out_dir: str, reader_names: Sequence[str], cfg: Sweep
     surface_args = dict(path=str(surface_path), voxel_size_um=voxel_um, name=name)
     t_sweep = time.time()
     if len(devices) > 1:
-        factory = partial(make_specs, list(reader_names), list(plugins), overrides)
+        # Include built-ins too: a renamed plugin can start or stop shadowing one.
+        plugin_hashes = {s.name: s._plugin_source_sha256 for s in specs}
+        factory = partial(_worker_specs, list(reader_names), list(plugins), overrides, plugin_hashes)
         records = run_parallel(factory, surface_args, str(out), cfg, paths, list(devices), phase_mask,
                                checkpoint_hashes=checkpoint_hashes)
         load_s = None
