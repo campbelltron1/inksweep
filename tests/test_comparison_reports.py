@@ -838,6 +838,22 @@ def test_reference_storage_overrides_for_plugin_and_hecate(tmp_path):
         assert compare.compare(*args, storages=rules)["summary"]["passed"] == 2
 
 
+@pytest.mark.parametrize("ours, reference, absolute, relative, overflow", [
+    (1e308, -1e308, None, 2.0, "Absolute"),
+    (-1e308, 1e308, None, 2.0, "Absolute"),
+    (1e308, 0, 1e308, None, "Relative"),
+    (10**308, -(10**308), 2 * 10**308, 2.0, None),
+    (1e-25, 0, 1e-25, 1e-13, None),
+])
+def test_stats_delta_range(ours, reference, absolute, relative, overflow):
+    stats = compare.compare_stats({"ct": {"p1": ours}}, {"ct": {"p1": reference}})
+    expected = dict(ours=ours, reference=reference, abs_diff=absolute, rel_diff=relative)
+    if overflow:
+        expected["note"] = f"{overflow} difference exceeds the finite float range"
+    assert stats["ct"]["p1"] == expected
+    json.dumps(stats, allow_nan=False)
+
+
 @pytest.mark.parametrize("side, content", [
     ("ours", None), ("reference", None), ("ours", b'{"models":'), ("reference", b"\xff"),
     ("ours", b"[]"), ("reference", b'{"ct": null}'), ("ours", b'{"models": []}'),

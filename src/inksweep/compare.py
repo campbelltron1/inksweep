@@ -479,7 +479,18 @@ def _ours_name(recipe_name: str) -> str:
 def _rel(a, b):
     if a is None or b is None:
         return None
-    return dict(ours=a, reference=b, abs_diff=abs(a - b), rel_diff=abs(a - b) / max(abs(b), 1e-12))
+    absolute = abs(a - b)
+    scale = max(abs(b), 1e-12)
+    # An exact integer difference may be larger than the largest float.
+    if absolute == math.inf:
+        # Scale before subtracting to recover a finite ratio for opposite signs.
+        return dict(ours=a, reference=b, abs_diff=None, rel_diff=abs(a / scale - b / scale),
+                    note="Absolute difference exceeds the finite float range")
+    relative = absolute / scale
+    if relative == math.inf:
+        return dict(ours=a, reference=b, abs_diff=absolute, rel_diff=None,
+                    note="Relative difference exceeds the finite float range")
+    return dict(ours=a, reference=b, abs_diff=absolute, rel_diff=relative)
 
 
 def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: Sequence[str],
