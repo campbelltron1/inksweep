@@ -382,7 +382,8 @@ class Sweep:
         if cfg.phase_merge == "select":
             self.phase_mask = np.array(phase_mask, dtype=bool, order="C", copy=True)
             self._phase_mask_digest = hashlib.sha256(self.phase_mask).hexdigest()
-        self.occupancy = (self.vol != 0).any(0)                      # CT data in any layer (villa's occupancy scan)
+        # Reduce before converting to bool: a per-voxel comparison needs another volume on the device.
+        self.occupancy = self.vol.any(0).bool()
         self._graphs: dict[Any, Any] = {}
 
     def _stage(self, name: str) -> contextlib.AbstractContextManager:

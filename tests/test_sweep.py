@@ -119,6 +119,16 @@ def test_exact_map_equals_villa_reference(tmp_path, d, orientation):
     assert rec.tiles > 0
 
 
+def test_occupancy_is_boolean_across_all_layers(tmp_path):
+    vol = np.zeros((11, 16, 16), dtype=np.uint8)
+    vol[0] = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    vol[-1, 0, 1] = 1
+    vol[0, 0, 1] = 0
+    sweep = Sweep(surface_of(vol), tmp_path, SweepConfig(depths=[0]), device="cpu")
+    assert sweep.occupancy.dtype == torch.bool
+    np.testing.assert_array_equal(sweep.occupancy.numpy(), (vol != 0).any(axis=0))
+
+
 def test_orientation_changes_the_map(tmp_path):
     vol = synthetic_volume(1)
     cfg = SweepConfig(depths=[0], orientations=("forward", "reverse"), mode="exact")
