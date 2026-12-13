@@ -503,6 +503,39 @@ def test_unclaimed_cache_rejects_offline_history(tmp_path, load_absent):
     assert target.read_text() == "0.0.0\n"
 
 
+def test_claimed_cache_rejects_offline_history(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+
+    def missing(store, key):
+        if key == "0/.zarray":
+            return json.dumps(dict(dtype="|u1", shape=[1, 1, 2], chunks=[1, 1, 1])).encode()
+        raise HTTPError(key, 404, "missing", None, None)
+
+    monkeypatch.setattr(R.ChunkStore, "_get_bytes", missing)
+    args = ("https://example.invalid/ct.zarr", tmp_path / "cache", 1)
+    history = R.ChunkStore(*args).absent_file
+    target = tmp_path / "history"
+    target.write_bytes(b"0.0.0")
+    history.symlink_to(target)
+    store = R.ChunkStore(*args)
+    assert store.absent == {"0.0.0"}
+
+    saved = target.rename(tmp_path / "offline")
+    key = (0, 0, 1)
+    with pytest.raises(FileNotFoundError):
+        store.ensure([key])
+    assert history.is_symlink() and not target.exists()
+    assert store.absent == {"0.0.0"}
+    with pytest.raises(FileNotFoundError):
+        R.ChunkStore(*args)
+    assert not R.ChunkStore(*args, load_absent=False).absent
+
+    saved.rename(target)
+    assert store.ensure([key]) == 1
+    assert target.read_bytes() == b"0.0.0\n0.0.1\n"
+    assert R.ChunkStore(*args).absent == {"0.0.0", "0.0.1"}
+
+
 def test_absent_history_reopen_after_404(tmp_path, monkeypatch):
     from urllib.error import HTTPError
 

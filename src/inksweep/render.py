@@ -243,6 +243,19 @@ def _chunk_file_size(path: Path) -> int:
     return info.st_size
 
 
+def _open_history(path: str, flags: int) -> int:
+    # Follow working links, but never create a file through a dangling one.
+    existing = flags & ~os.O_CREAT
+    try:
+        return os.open(path, existing)
+    except FileNotFoundError:
+        try:
+            return os.open(path, flags | os.O_EXCL)
+        except FileExistsError:
+            # A concurrent writer created the history, or the link is still dangling.
+            return os.open(path, existing)
+
+
 def _missing_chunk(root: str, path: str) -> bool:
     # ENOENT can also mean a dangling link. Find the nearest existing
     # entry without following links, then verify any linked parent resolves.
@@ -342,7 +355,7 @@ class ChunkStore:
         self.absent_file = self.cache / ".absent"
         self._check_cache_source()
         self.absent: set[str] = set()
-        if load_absent and self.absent_file.exists():
+        if load_absent and os.path.lexists(self.absent_file):
             # Carry a key across block boundaries without materializing the full history.
             partial = ""
             with self.absent_file.open() as history:
@@ -471,7 +484,7 @@ class ChunkStore:
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
                     with self.lock:
-                        with self.absent_file.open("a+b") as f:
+                        with open(self.absent_file, "a+b", opener=_open_history) as f:
                             # Keep the last key intact if the file lacks a final newline.
                             prefix = b""
                             if f.tell():
