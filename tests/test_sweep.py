@@ -507,6 +507,27 @@ def reference_batch_sizes(vol, d, orientation, batch):
     return sizes
 
 
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+@pytest.mark.parametrize("size", [-1, 0])
+def test_reject_nonpositive_reader_batch(tmp_path, mode, size):
+    spec = fake_spec()
+    if mode == "exact":
+        spec.reference_batch = size
+    else:
+        spec.options["fast_batch"] = size
+    cfg = SweepConfig(depths=[0], orientations=("reverse",), mode=mode)
+    sweep = Sweep(surface_of(synthetic_volume()), tmp_path, cfg, device="cpu")
+    with pytest.raises(ValueError, match="batch size must be positive"):
+        sweep.run_reader(spec, None)
+    assert not sweep.done_path(spec, "reading", 0).exists()
+    assert not sweep.map_path(spec, "reading", 0).exists()
+
+    # An explicit batch overrides the reader default.
+    cfg.batch = 2
+    assert sweep.run_reader(spec, None)[0].tiles > 0
+    assert sweep.run_reader(spec, None) == []
+
+
 def test_exact_mode_keeps_reference_batch_composition(tmp_path):
     vol = synthetic_volume(10)
     vol[3:, 34:70, 60:101] = 0                          # data only in layers 0-2: scheduled, but the d=0 window

@@ -412,7 +412,11 @@ class Sweep:
         return iox.receipt_path(self.out, spec.name, side, d)
 
     def _batch_size(self, spec: ReaderSpec) -> int:
-        return self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
+        batch = self.cfg.batch or (spec.reference_batch if self.cfg.mode == "exact" else fast_batch(spec))
+        # A negative range step would silently skip every tile and mark a blank map complete.
+        if batch <= 0:
+            raise ValueError(f"{spec.name}: batch size must be positive, got {batch}")
+        return batch
 
     def _group_tiles(self, spec: ReaderSpec, batch_size: int) -> int:
         # Apple GPUs share system memory. Always fit at least one forward batch.
