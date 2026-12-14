@@ -59,6 +59,36 @@ def test_late_bad_input_preserves_outputs(tmp_path, operation, damage):
     assert snapshot() == before
 
 
+def test_compare_checks_raw_even_without_reference(tmp_path, monkeypatch):
+    out, refs = tmp_path / "maps", tmp_path / "refs"
+    pixels = np.eye(4, dtype=np.float32)
+    for d in (0, 1):
+        io.write_tif(out / f"ink/test/raw/reading/d{d:+03d}.tif", pixels)
+    assert export_reference(out, refs, "sample", ["test"], [1], ["reverse"]) == 1
+    args = out, refs, "sample", ["test"], [0, 1], ["reverse"]
+    result = compare(*args)
+    assert result["maps"][0]["note"] == "missing: reference"
+    assert result["maps"][1]["passed"] and not result["summary"]["all_passed"]
+
+    marker = io.write_json(io.receipt_path(out, "test", "reading", 0), {"write_pending": True})
+    with pytest.raises(RuntimeError, match="pending"):
+        compare(*args)
+    assert compare(out, refs, "sample", ["test"], [1], ["reverse"])["summary"]["all_passed"]
+
+    io.write_json(marker, {})
+    from inksweep import compare as comparison
+
+    read = comparison.read_reference
+
+    def replace_marker(path):
+        io.write_json(marker, {"write_pending": True})
+        return read(path)
+
+    monkeypatch.setattr(comparison, "read_reference", replace_marker)
+    with pytest.raises(RuntimeError, match="changed during verification"):
+        compare(*args)
+
+
 @pytest.mark.parametrize("payload", ['{', '[]', '{"pending": 0}', '{"write_pending": true, "write_pending": false}'])
 def test_invalid_receipt_is_not_an_import(tmp_path, payload):
     marker = tmp_path / "marker.json"

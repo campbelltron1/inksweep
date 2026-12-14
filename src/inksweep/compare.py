@@ -122,9 +122,15 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
                 refp = ref_dir / reference_name(name, reader, orientation, d, n_layers)
                 if not raw.is_file() or not refp.is_file():
+                    # A missing reference must not hide an unfinished sweep.
+                    if raw.is_file():
+                        selection.check(reader, side, d, raw, raw=True)
+                        missing = "reference"
+                    else:
+                        missing = "ours"
                     rows.append(MapComparison(reader, side, orientation, d, refp.name, (), float("nan"), float("nan"),
                                               float("nan"), 0.0, 1.0, False,
-                                              "missing: " + ("ours" if not raw.is_file() else "reference")))
+                                              "missing: " + missing))
                     continue
                 selection.check(reader, side, d, raw, raw=True)
                 ours = quantise(iox.read_tif(raw), storage)
