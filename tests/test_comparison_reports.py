@@ -651,7 +651,7 @@ def test_nested_images_reject_parent_pattern(tmp_path):
 
 
 @pytest.mark.parametrize("side", ["ours", "reference"])
-def test_grey_decode_error_keeps_map_verdict_and_other_images(tmp_path, monkeypatch, side):
+def test_grey_decode_error_keeps_map_verdict_and_other_images(tmp_path, monkeypatch, side, capsys):
     import cv2
 
     raw = tmp_path / "ink/studio/raw/reading/d+00.tif"
@@ -682,6 +682,9 @@ def test_grey_decode_error_keeps_map_verdict_and_other_images(tmp_path, monkeypa
         first, second = report["grey_images"]["images"]
         assert first["image"] == "a.png" and side in first["note"]
         assert second["image"] == "b.png" and second["frac_equal"] == 1
+        for text in (capsys.readouterr().out, (tmp_path / "compare.md").read_text()):
+            assert f"a.png: {first['note']}" in text
+            assert "b.png" not in text
 
 
 def test_compare_images_keeps_diagnostics_in_reference_order(tmp_path):
@@ -1001,7 +1004,7 @@ def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
                 "--orientations", "reverse", "--depths", depths, "--ref-stats", str(paths["reference"])]
         assert cli.main(args) == expected
         report = compare.load_json(tmp_path / "compare.json")
-        err = capsys.readouterr().err
+        out, err = capsys.readouterr()
         assert report["summary"]["passed"] == 1
         assert report["summary"]["missing"] == expected
         if side is None:
@@ -1011,7 +1014,9 @@ def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
         else:
             assert "stats" not in report
             assert str(paths[side]) in report["stats_note"]
-            assert report["stats_note"] in err
+            note = report["stats_note"]
+            assert err.count(note) == 1 and note not in out
+            assert note in (tmp_path / "compare.md").read_text()
 
 
 def test_stats_keep_models_named_like_aggregate_sections():
@@ -1023,6 +1028,29 @@ def test_stats_keep_models_named_like_aggregate_sections():
     assert stats["ensemble"]["p1"] is None
     assert stats["ensemble"]["model"]["mean"]["rel_diff"] == 2
     json.dumps(stats, allow_nan=False)
+
+
+def test_comparison_diagnostic_limits(tmp_path):
+    report = compare.compare(tmp_path, tmp_path, "sample", ["studio"], [0], orientations=["reverse"])
+    report["grey_images"] = {"images": [
+        {"image": "matched.png", "frac_equal": 1.0},
+        {"image": "first.png", "note": "decoder\nerror"},
+        {"image": "second.png", "note": "missing in ours\udcf0"},
+    ]}
+    report["stats"] = compare.compare_stats(
+        {"models": {"studio": {"sd": 1e308}, "ct": {"mean": 1e308}}},
+        {"models": {"studio": {"sd": 0}, "ct": {"mean": -1e308}}},
+    )
+    table = compare.markdown_table(report, limit=1)
+    assert "first.png: decoder error" in table and "matched.png" not in table
+    assert "studio.sd: Relative difference exceeds" in table
+    assert table.count("1 more in the JSON report") == 2
+    assert "second.png" not in table and "ct.model.mean" not in table
+    compare.save_report(report, tmp_path / "compare.json")
+    full = (tmp_path / "compare.md").read_text()
+    assert "ct.model.mean: Absolute difference exceeds" in full
+    assert r"second.png: missing in ours\udcf0" in full
+    assert full == compare.markdown_table(_read_strict(tmp_path / "compare.json")) + "\n"
 
 
 def test_stats_ignore_duplicates_outside_compared_fields(tmp_path):
@@ -1074,7 +1102,10 @@ def test_optional_grey_reports_unavailable_references(tmp_path, capsys, kind):
     diagnostic = compare.load_json(tmp_path / "compare.json")["grey_images"]
     assert diagnostic["images"] == []
     assert str(grey) in diagnostic["note"]
-    assert diagnostic["note"] in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    note = diagnostic["note"]
+    assert err.count(note) == 1 and note not in out
+    assert note in (tmp_path / "compare.md").read_text()
 
 
 @pytest.mark.parametrize("source", ["raw", "reference", "stats", "ref_stats", "grey", "ref_grey"])

@@ -312,7 +312,8 @@ def cmd_compare(a: argparse.Namespace) -> int:
         if note := report["grey_images"].get("note"):
             print(note, file=sys.stderr)
     cmp.save_report(report, path)
-    print(cmp.markdown_table(report, limit=20))
+    # File warnings have already gone to stderr.
+    print(cmp.markdown_table(report, limit=20, include_file_notes=False))
     s = report["summary"]
     print(f"ACCEPTANCE: {'PASS' if s['all_passed'] else 'FAIL'} ({s['passed']}/{s['maps']} maps; "
           f"r >= {a.r_min}, max |diff| <= {cmp.format_diff_limit(a.max_diff)})")

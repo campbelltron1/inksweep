@@ -247,7 +247,11 @@ InkSweep checks the optional diagnostics separately. For `--ref-grey` it checks 
 sides of every preview pair before and after reading the images. For `--ref-stats` it checks both statistics files
 across the two reads. Each statistics section, model name and compared field must occur at most once in its
 JSON object. If a file changes or a compared key repeats, InkSweep omits the affected diagnostic and reports a
-note in the JSON and on stderr. The raw maps still determine the exit status.
+note in the JSON, in the Markdown report and on stderr. The raw maps still determine the exit status.
+
+For individual grey images that could not be compared and statistics differences outside the finite float range,
+the terminal shows up to 20 diagnostics of each kind and the Markdown report shows up to 40. The JSON report
+keeps all the details.
 
 If a reference model is named `ct` or `ensemble`, its differences appear under `stats.ct.model` or
 `stats.ensemble.model` in the JSON report. The aggregate fields stay at their usual paths, such as `stats.ct.p1`.

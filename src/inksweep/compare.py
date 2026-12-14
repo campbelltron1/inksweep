@@ -623,7 +623,17 @@ def format_diff_limit(limit: float) -> str:
     return f"{levels:.15g}/255"
 
 
-def markdown_table(report: dict, limit: int = 40) -> str:
+def _stats_notes(stats):
+    for group, fields in stats.items():
+        for field, delta in fields.items():
+            if field == "model":
+                # A model named ct or ensemble shares the aggregate's section.
+                yield from _stats_notes({f"{group}.model": delta})
+            elif delta and "note" in delta:
+                yield f"{group}.{field}: {delta['note']}"
+
+
+def markdown_table(report: dict, limit: int = 40, *, include_file_notes: bool = True) -> str:
     # Saved reports use JSON null for an unavailable measurement.
     def metric(value):
         return math.nan if value is None else value
@@ -646,6 +656,32 @@ def markdown_table(report: dict, limit: int = 40) -> str:
         lines.append(f"| {r['reader']} | {r['side']} | {r['depth']:+d} | {metric(r['pearson_r']):.6f} | "
                      f"{metric(r['max_abs_diff']) * 255:.0f}/255 | {r['frac_equal']:.4f} | "
                      f"{'yes' if r['passed'] else 'NO'} | {note} |")
+
+    def single_line(text):
+        # Paths and model names can contain newlines or escaped non-UTF-8 bytes.
+        return " ".join(text.splitlines()).encode("utf-8", "backslashreplace").decode("utf-8")
+
+    def diagnostics(title, details):
+        cap = max(0, limit)
+        count = 0
+        for detail in details:
+            if count == 0:
+                lines.extend(("", title, ""))
+            if count < cap:
+                lines.append("- " + single_line(detail))
+            count += 1
+        if count > cap:
+            lines.append(f"- {count - cap} more in the JSON report")
+
+    grey = report.get("grey_images", {})
+    if include_file_notes:
+        for note in (report.get("stats_note"), grey.get("note")):
+            if note:
+                lines.extend(("", single_line(note)))
+    diagnostics("Statistics diagnostics", _stats_notes(report.get("stats", {})))
+    diagnostics("Grey image diagnostics", (
+        f"{row['image']}: {row['note']}" for row in grey.get("images", ()) if row.get("note")
+    ))
     return "\n".join(lines)
 
 
