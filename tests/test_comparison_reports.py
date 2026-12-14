@@ -1019,6 +1019,28 @@ def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
             assert note in (tmp_path / "compare.md").read_text()
 
 
+@pytest.mark.parametrize("seed", [42, 43])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_stats_match_reader_and_recipe_names_once(seed, reverse):
+    ours, ref = f"ink9_s{seed}", f"ink9-{seed}"
+    if reverse:
+        ours, ref = ref, ours
+
+    def compare_models(local, reference):
+        return compare.compare_stats({"models": local}, {"models": reference})
+
+    local = {ours: {"mean": 3}}
+    reference = {ref: {"mean": 5}}
+    assert compare_models(local, reference)[ref]["mean"]["abs_diff"] == 2
+
+    # Exact names take precedence, even for a model without measurements.
+    assert compare_models({**local, ref: {}}, reference)[ref]["mean"] is None
+    for both in ({**reference, ours: {"mean": 7}}, {ours: {"mean": 7}, **reference}):
+        stats = compare_models(local, both)
+        assert stats[ours]["mean"]["abs_diff"] == 4
+        assert stats[ref]["mean"] is None
+
+
 def test_stats_keep_models_named_like_aggregate_sections():
     ours = {"ct": {"p1": 1}, "models": {"ct": {"mean": 3}, "ensemble": {"mean": 1e308}}}
     ref = {"ct": {"p1": 2}, "models": {"ct": {"mean": 6}, "ensemble": {"mean": -1e308}}}

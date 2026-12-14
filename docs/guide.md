@@ -253,6 +253,10 @@ For individual grey images that could not be compared and statistics differences
 the terminal shows up to 20 diagnostics of each kind and the Markdown report shows up to 40. The JSON report
 keeps all the details.
 
+Statistics match exact model names first. For seeds 42 and 43, a reader name such as `ink9_s42` also matches
+its recipe name `ink9-42` in either direction when neither name has an exact match. An empty entry still reserves
+its name. A missing measurement appears as `null` in the JSON report.
+
 If a reference model is named `ct` or `ensemble`, its differences appear under `stats.ct.model` or
 `stats.ensemble.model` in the JSON report. The aggregate fields stay at their usual paths, such as `stats.ct.p1`.
 

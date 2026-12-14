@@ -548,9 +548,18 @@ def compare_stats_files(ours: Path, reference: Path) -> dict:
 
 def compare_stats(ours: dict, ref: dict) -> dict:
     """Compare recipe statistics, nesting a model under 'model' if its name matches an aggregate."""
+    from .ensemble import RECIPE_NAMES
+
+    local = ours.get("models", {})
+    reference = ref.get("models", {})
+    aliases = {recipe: reader for reader, recipe in RECIPE_NAMES.items()}
+    aliases.update(RECIPE_NAMES)
     out: dict = {}
-    for m, s in ref.get("models", {}).items():
-        o = ours.get("models", {}).get(m) or ours.get("models", {}).get(_ours_name(m), {})
+    for m, s in reference.items():
+        # Reserve exact matches before using an alias, regardless of reference order.
+        alias = aliases.get(m)
+        key = alias if m not in local and alias is not None and alias not in reference else m
+        o = local.get(key, {})
         out[m] = {k: _rel(o.get(k), s.get(k)) for k in ("p1", "p99_5", "mean", "sd")}
     for section in ("ensemble", "ct"):
         model = out.pop(section, None)
@@ -559,10 +568,6 @@ def compare_stats(ours: dict, ref: dict) -> dict:
         if model is not None:
             out[section]["model"] = model
     return out
-
-
-def _ours_name(recipe_name: str) -> str:
-    return {"ink9-42": "ink9_s42", "ink9-43": "ink9_s43"}.get(recipe_name, recipe_name)
 
 
 def _rel(a, b):
