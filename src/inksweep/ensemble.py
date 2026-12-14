@@ -336,12 +336,29 @@ def ensemble_bins(ink_json: dict, models: Optional[Sequence[str]] = None) -> dic
 
 
 def load_ink_json(out_dir: str | Path) -> dict:
+    from stat import S_ISREG
+
     p = Path(out_dir) / "ink.json"
-    if not p.is_file():
-        return {}
+
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError(f"duplicate field {key!r}")
+            fields[key] = value
+        return fields
+
     try:
-        manifest = json.loads(p.read_text(encoding="utf-8"))
-    except ValueError as exc:
+        try:
+            info = p.stat()
+        except FileNotFoundError:
+            if p.is_symlink():
+                raise
+            return {}
+        if not S_ISREG(info.st_mode):
+            raise ValueError("expected a regular file")
+        manifest = json.loads(p.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+    except (ValueError, OSError, RecursionError) as exc:
         raise RuntimeError(f"{p}: invalid ensemble manifest: {exc}") from exc
 
     def require_object(value: object, field: str) -> None:

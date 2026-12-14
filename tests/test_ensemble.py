@@ -153,6 +153,8 @@ def test_orientation_flags():
     ("invalid", "field"),
     [
         (b'{"readers":', None),
+        (b'{"settings": {"reference_storage": true, "reference_storage": false}}', None),
+        (br'{"ensemble_settings": {"models": [], "mo\u0064els": ["hecate"]}}', None),
         (b"null", None),
         (b"[]", None),
         (b"\xff", None),
@@ -461,3 +463,19 @@ def test_output_names_protect_runner_maps_outside_the_ensemble(tmp_path):
     with pytest.raises(ValueError, match="output name.*ensemble"):
         E.compute(out, surface, cfg)
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_broken_ensemble_manifest_is_not_an_import(tmp_path):
+    manifest = tmp_path / "ink.json"
+    assert E.load_ink_json(tmp_path) == {}
+    manifest.symlink_to("saved.json")
+    with pytest.raises(RuntimeError, match="ink.json.*invalid ensemble manifest"):
+        E.load_ink_json(tmp_path)
+    (tmp_path / "saved.json").write_text('{"settings": {"reference_storage": true}}')
+    assert E.load_ink_json(tmp_path)["settings"]["reference_storage"] is True
+
+
+def test_directory_is_not_an_ensemble_manifest(tmp_path):
+    (tmp_path / "ink.json").mkdir()
+    with pytest.raises(RuntimeError, match="ink.json.*regular file"):
+        E.load_ink_json(tmp_path)
