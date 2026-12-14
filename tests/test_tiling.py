@@ -163,6 +163,35 @@ def test_window_positions_step_one_equal_indices():
             assert np.array_equal(T.window_positions(109, d, w, 1.0), np.array(T.window_indices(109, d, w), float))
 
 
+def test_fractional_window_at_first_layer():
+    # Fifteen gaps of 25/3 layers span exactly 125 layers, starting at zero.
+    step = 9.6 / 1.152
+    pos = T.window_positions(128, -1, 16, step)
+    assert pos[0] == 0 and pos[-1] == 125
+    np.testing.assert_allclose(pos, np.arange(16) * 25 / 3, rtol=0, atol=2e-14)
+    assert T.depth_range(128, 16, step) == (-1, 1)
+
+
+def test_fractional_window_at_both_ends():
+    # A rounded pitch ratio can put both endpoints just outside the stack.
+    step = 17.64 / (12 * 0.35)
+    pos = T.window_positions(64, 0, 16, step)
+    assert pos[0] == 0 and pos[-1] == 63
+    np.testing.assert_array_equal(pos[1:-1], 31.5 + (np.arange(1, 15) - 7.5) * step)
+
+
+@pytest.mark.parametrize("d", [-1, 1])
+def test_fractional_window_outside_stack(d):
+    with pytest.raises(ValueError):
+        T.window_positions(128, d, 16, 9.6 / 1.152 + 1e-10)
+
+
+@pytest.mark.parametrize("step", [np.nan, np.inf, -np.inf])
+def test_nonfinite_window_step(step):
+    with pytest.raises(ValueError):
+        T.window_positions(128, 0, 16, step)
+
+
 def test_window_outside_stack_raises():
     with pytest.raises(ValueError):
         T.window_indices(66, 30, 17)

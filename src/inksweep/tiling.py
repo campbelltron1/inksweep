@@ -172,9 +172,18 @@ def window_positions(n_layers: int, depth: int, window: int, step: float) -> np.
     ``step = 1`` the positions are exactly :func:`window_indices`.
     """
     c = window_centre(n_layers, depth, window)
-    pos = c + (np.arange(window) - (window - 1) / 2.0) * float(step)
-    if pos.min() < 0 or pos.max() > n_layers - 1:
-        raise ValueError(f"depth {depth:+d} needs planes {pos.min():.2f}..{pos.max():.2f}, outside 0..{n_layers - 1}")
+    half = (window - 1) / 2.0
+    half_span = half * float(step)
+    if not math.isfinite(half_span):
+        raise ValueError("window half-span must be finite")
+    pos = c + (np.arange(window) - half) * float(step)
+    lo, hi = pos.min(), pos.max()
+    if lo < 0 or hi > n_layers - 1:
+        # Allow rounding of the pitch ratio and its product with the half-window.
+        # Clamp before interpolation so a tiny negative position never floors to -1.
+        if max(-lo, hi - (n_layers - 1)) > 2 * math.ulp(half_span):
+            raise ValueError(f"depth {depth:+d} needs planes {lo:.2f}..{hi:.2f}, outside 0..{n_layers - 1}")
+        np.clip(pos, 0, n_layers - 1, out=pos)
     return pos
 
 
