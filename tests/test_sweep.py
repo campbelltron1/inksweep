@@ -218,6 +218,47 @@ def test_label_smoothing_calibration_and_storage_emulation(tmp_path):
     assert np.allclose(contract2, np.clip((raw2 - 0.25) / 0.5, 0, 1), atol=1e-7)
 
 
+@pytest.mark.parametrize("target,tolerance,low,high", [
+    (9.0, 0.10, 8.1, 9.9),
+    (9.6, 0.02, 9.408, 9.792),
+    (2.4, 0.02, 2.352, 2.448),
+    (9.36, 0.12, 8.2368, 10.4832),
+    (8.0, 0.20, 6.4, 9.6),
+    (2.4, 0.10, 2.16, 2.64),
+    (9.0, 0.0, 9.0, 9.0),
+])
+def test_inclusive_resampling_limits(target, tolerance, low, high):
+    spec = fake_spec().with_options(voxel_size_um=target, resample_tolerance=tolerance)
+    for limit, outside in [(low, -np.inf), (high, np.inf)]:
+        assert not spec.needs_resampling(limit)
+        assert not spec.needs_resampling(np.nextafter(limit, target))
+        assert spec.needs_resampling(np.nextafter(limit, outside))
+
+
+@pytest.mark.parametrize("pitch,changed", [(8.1, True), (9.9, True), (9.45, False), (10.0, False)])
+def test_resampling_limit_resume(tmp_path, pitch, changed):
+    import json
+
+    surface = surface_of(synthetic_volume())
+    surface.voxel_size_um = pitch
+    cfg = SweepConfig(depths=[0], orientations=("forward",), mode="exact")
+    sweep = Sweep(surface, tmp_path, cfg, device="cpu")
+    spec = fake_spec()
+    rec, = sweep.run_reader(spec, None)
+    if changed:
+        assert rec.shape_model == surface.layers.shape[1:]
+    assert sweep.run_reader(spec, None) == []
+
+    # Earlier releases used only the config digest, even when the grid was different.
+    marker = sweep.done_path(spec, rec.side, 0)
+    iox.write_json(marker, json.loads(marker.read_text()) | {"digest": cfg.digest(spec)})
+    if changed:
+        with pytest.raises(RuntimeError, match="other settings"):
+            sweep.run_reader(spec, None)
+    else:
+        assert sweep.run_reader(spec, None) == []
+
+
 def test_resume_markers_and_digest(tmp_path):
     vol = synthetic_volume(9)
     cfg = SweepConfig(depths=[0, 1], orientations=("reverse",), mode="exact")

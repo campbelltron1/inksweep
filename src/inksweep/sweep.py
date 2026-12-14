@@ -315,14 +315,23 @@ class Sweep:
     def done_path(self, spec: ReaderSpec, side: str, d: int) -> Path:
         return self.out / "ink" / spec.name / ".done" / f"{side}_{depth_tag(d)}.json"
 
+    def _map_digest(self, spec: ReaderSpec) -> str:
+        digest = self.cfg.digest(spec)
+        # Preserve existing markers unless the old ratio test chose a different sampling grid.
+        previous = abs(self.voxel_um / float(spec.voxel_size_um) - 1.0) > float(spec.resample_tolerance)
+        if previous != spec.needs_resampling(self.voxel_um):
+            return hashlib.sha256(f"{digest}:pitch={self.voxel_um}".encode()).hexdigest()[:16]
+        return digest
+
     def is_done(self, spec: ReaderSpec, orientation: str, d: int) -> bool:
         p = self.done_path(spec, self.cfg.side(orientation), d)
         if not p.is_file():
             return False
         rec = json.loads(p.read_text())
-        if rec.get("digest") != self.cfg.digest(spec):
+        digest = self._map_digest(spec)
+        if rec.get("digest") != digest:
             raise RuntimeError(f"{p}: made with other settings (digest {rec.get('digest')} != "
-                               f"{self.cfg.digest(spec)}); use a new output folder or delete the reader's maps")
+                               f"{digest}); use a new output folder or delete the reader's maps")
         return self.map_path(spec, self.cfg.side(orientation), d).is_file()
 
     # ------------------------------------------------------------------ geometry
@@ -620,7 +629,7 @@ class Sweep:
         peak_allocated, peak_reserved = gpu_peaks(self.device)
         rec = MapRecord(reader=spec.name, orientation=orientation, side=side, depth=int(d),
                         seconds=round(time.time() - t0, 3), tiles=tiles, shape_model=tuple(merged.shape),
-                        files=files, phases=phase_recs, digest=cfg.digest(spec),
+                        files=files, phases=phase_recs, digest=self._map_digest(spec),
                         gpu_peak_allocated_mb=peak_allocated, gpu_peak_reserved_mb=peak_reserved,
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
         iox.write_json(self.done_path(spec, side, d), asdict(rec) | dict(batch=bs, amp=str(amp),

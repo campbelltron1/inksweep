@@ -27,6 +27,7 @@ reproduce their reference implementations exactly.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from decimal import Context, Decimal, localcontext
 from typing import Any, Callable, Optional, Sequence
 
 import torch
@@ -213,7 +214,13 @@ class ReaderSpec:
 
     def needs_resampling(self, render_voxel_um: float) -> bool:
         """True if a render at ``render_voxel_um`` must be resampled to this reader's voxel size."""
-        return abs(float(render_voxel_um) / float(self.voxel_size_um) - 1.0) > float(self.resample_tolerance)
+        # Compute the inclusive limits from the decimal settings and round each to float once.
+        # A ratio test can put both 8.1 and 9.9 outside 9 ± 10%. An epsilon would admit neighbours too.
+        with localcontext(Context(prec=40)):
+            target = Decimal(str(float(self.voxel_size_um)))
+            tolerance = Decimal(str(float(self.resample_tolerance)))
+            low, high = float(target * (1 - tolerance)), float(target * (1 + tolerance))
+        return not low <= float(render_voxel_um) <= high
 
     def describe(self) -> dict[str, Any]:
         """JSON-serialisable description for ``ink.json``."""
