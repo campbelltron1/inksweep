@@ -207,6 +207,8 @@ reader explicitly overrides both. Use a fresh output folder when changing spacin
 InkSweep renders require a positive, finite CT voxel size unless you supply `--voxel-um`.
 When both `surface.json` and `layers.zarr` describe an InkSweep render, the reader checks that
 their effective spacings agree unless you override them. A mismatch can indicate an interrupted render.
+If `surface.json` only adds annotations such as a sample name, the reader keeps those annotations
+and uses the spacing embedded in `layers.zarr`.
 
 The benchmark reports the effective pixel and layer spacing in `bench.md` and in the
 `voxel_size_um` and `layer_spacing_um` fields of `bench.json`, including for crops.

@@ -20,6 +20,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import sys
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -155,6 +157,45 @@ def read_surface_json(folder: Path) -> dict:
     return json.loads(p.read_text()) if p.is_file() else {}
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"duplicate field {key!r}")
+        fields[key] = value
+    return fields
+
+
+def read_map_marker(path: Path) -> Optional[dict]:
+    """Imported maps can lack a marker. A broken or ambiguous marker is an error."""
+    try:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("expected a regular file")
+        rec = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+        if not isinstance(rec, dict):
+            raise ValueError("expected a JSON object")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RuntimeError(f"{path}: invalid completion marker ({exc})") from exc
+    return rec
+
+
+def receipt_spacing(rec: dict, path: Path) -> Optional[list[float]]:
+    """A missing field is a legacy marker. A present field must describe both pitches."""
+    if "spacing_um" not in rec:
+        return None
+    pair = rec["spacing_um"]
+    if (not isinstance(pair, list) or len(pair) != 2
+            or any(type(v) not in (int, float) or not 0 < v <= sys.float_info.max for v in pair)):
+        raise RuntimeError(f"{path}: expected two finite positive numbers for spacing_um")
+    return pair
+
+
 def voxel_size_from_meta(meta: dict) -> Optional[float]:
     for key in VOXEL_KEYS:
         if key in meta:
@@ -232,6 +273,10 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
         if meta is not embedded and _is_inksweep_render(embedded):
             if _render_spacing(p / "layers.zarr", embedded) != (vox, layer_spacing):
                 raise ValueError(f"{p}: inconsistent render spacing in surface.json and layers.zarr")
+    elif (voxel_size_um is None and _is_inksweep_render(embedded)
+          and not any(key in meta for key in (*VOXEL_KEYS, "renderer", "render_scale", "step"))):
+        # An annotation-only surface.json should not hide the calibration on the layers.
+        vox, layer_spacing = _render_spacing(p / "layers.zarr", embedded)
     else:
         vox = voxel_size_um if voxel_size_um is not None else voxel_size_from_meta(meta)
     stem = name or (p.name[:-5] if p.name.endswith(".zarr") else p.name)

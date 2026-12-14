@@ -247,3 +247,82 @@ def test_sidecar_only_render_defaults(tmp_path):
     side.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="voxel size"):
         iox.open_surface(tmp_path)
+
+
+@pytest.mark.parametrize("sidecar", [{"sample": "w00"}, {"volume_id": "CT", "notes": "test"}])
+def test_annotation_keeps_embedded_render_spacing(tmp_path, sidecar):
+    path = render(tmp_path, scale=2, step=-2)
+    (tmp_path / "surface.json").write_text(json.dumps(sidecar))
+    surface = iox.open_surface(tmp_path)
+    assert surface.meta == sidecar
+    assert (surface.voxel_size_um, surface.layer_spacing_um) == (4.5, 18.)
+    assert surface.layer_spacing_um == iox.open_surface(path).layer_spacing_um
+    manual = iox.open_surface(tmp_path, voxel_size_um=7)
+    assert (manual.voxel_size_um, manual.layer_spacing_um) == (7, None)
+
+
+@pytest.mark.parametrize("sidecar", [{"voxel_um": 8}, {"renderer": "other"}, {"render_scale": 2}, {"step": -1}])
+def test_sidecar_geometry_takes_precedence(tmp_path, sidecar):
+    render(tmp_path, scale=2, step=-2)
+    (tmp_path / "surface.json").write_text(json.dumps(sidecar))
+    surface = iox.open_surface(tmp_path)
+    assert (surface.voxel_size_um, surface.layer_spacing_um) == (sidecar.get("voxel_um"), None)
+
+
+@pytest.mark.parametrize("bad", [[True, 1], [1, True], [True, True]])
+def test_boolean_pitch_cannot_confirm_redraw(tmp_path, bad):
+    from inksweep import ensemble as ens
+
+    path = render(tmp_path)
+    surface = iox.open_surface(path, voxel_size_um=1)
+    cfg = ens.EnsembleConfig(["fake"], [0], [0], display_depth=0, grey=False)
+    iox.write_tif(ens.map_file(tmp_path, "fake", "reading", 0), np.full(surface.shape[1:], .5, np.float32))
+    marker = tmp_path / "ink/fake/.done/reading_d+00.json"
+    iox.write_json(marker, dict(spacing_um=[1, 1.]))
+    ens.compute(tmp_path, surface, cfg)
+    valid = tmp_path / "ink/valid.tif"
+    valid.write_bytes(b"previous mask")
+    iox.write_json(marker, dict(spacing_um=bad))
+    with pytest.raises(RuntimeError, match="spacing"):
+        ens.compute(tmp_path, surface, cfg)
+    assert valid.read_bytes() == b"previous mask"
+
+
+def test_resume_rejects_explicit_null_spacing(tmp_path):
+    path = render(tmp_path)
+    job = sweep(tmp_path, iox.open_surface(path))
+    spec = fake_spec()
+    assert len(job.run_reader(spec, None)) == 1
+    marker = job.done_path(spec, job.cfg.side("forward"), 0)
+    rec = json.loads(marker.read_text())
+    rec["spacing_um"] = None
+    marker.write_text(json.dumps(rec))
+    with pytest.raises(RuntimeError, match="spacing"):
+        job.run_reader(spec, None)
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "broken_link"])
+def test_unreadable_map_spacing_stops_resume_and_redraw(tmp_path, problem):
+    from inksweep import ensemble as ens
+
+    surface = iox.open_surface(render(tmp_path))
+    job = sweep(tmp_path, surface)
+    spec = fake_spec()
+    orientation = job.cfg.reading
+    job.run_reader(spec, None, orientations=[orientation])
+    assert job.is_done(spec, orientation, 0)
+    marker = job.done_path(spec, "reading", 0)
+    if problem == "duplicate":
+        # The last value matches the current surface, hiding the conflicting first value.
+        rec = json.loads(marker.read_text())
+        rec["spacing_um"] = [job.voxel_um, job.layer_um]
+        marker.write_text('{"spacing_um":[9,18],' + json.dumps(rec)[1:])
+    else:
+        marker.unlink()
+        marker.symlink_to("missing.json")
+
+    with pytest.raises(RuntimeError, match="completion"):
+        job.is_done(spec, orientation, 0)
+    cfg = ens.EnsembleConfig([spec.name], [0], [0], display_depth=0, grey=False)
+    with pytest.raises(RuntimeError, match="completion"):
+        ens.compute(job.out, surface, cfg)

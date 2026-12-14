@@ -108,13 +108,13 @@ def _check_map_spacing(out: Path, surface: iox.SurfaceVolume, cfg: EnsembleConfi
                 if not map_file(out, model, side, d).is_file():
                     continue
                 marker = out / "ink" / model / ".done" / f"{side}_{depth_tag(d)}.json"
-                try:
-                    rec = json.loads(marker.read_text())
-                except FileNotFoundError:
-                    continue  # Imported maps have no completion marker.
-                if "spacing_um" in rec and rec["spacing_um"] != expected:
+                rec = iox.read_map_marker(marker)
+                if rec is None:
+                    continue
+                spacing = iox.receipt_spacing(rec, marker)
+                if spacing is not None and spacing != expected:
                     raise RuntimeError(f"{marker}: surface spacing {expected} differs from the sweep "
-                                       f"{rec['spacing_um']}. Use the original surface and voxel size")
+                                       f"{spacing}. Use the original surface and voxel size")
 
 
 def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[np.ndarray, list, dict]:

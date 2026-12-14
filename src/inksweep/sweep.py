@@ -320,10 +320,10 @@ class Sweep:
 
     def is_done(self, spec: ReaderSpec, orientation: str, d: int) -> bool:
         p = self.done_path(spec, self.cfg.side(orientation), d)
-        if not p.is_file():
+        rec = iox.read_map_marker(p)
+        if rec is None:
             return False
-        rec = json.loads(p.read_text())
-        spacing = rec.get("spacing_um")
+        spacing = iox.receipt_spacing(rec, p)
         if spacing is None and self.surface.layer_spacing_um is not None:
             # Old readers used the CT pitch on both axes, regardless of render scale and step.
             spacing = [iox.voxel_size_from_meta(self.surface.meta)] * 2
