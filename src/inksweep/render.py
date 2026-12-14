@@ -15,9 +15,9 @@ Conventions (those of ``vc_render_tifxyz``):
 * layer ``i`` of ``n`` samples the CT at ``(i - (n - 1) / 2) * step`` voxels along ``N`` (``--flip-normals``: along
   ``-N``), trilinear, zero outside the volume, truncated to uint8.
 
-So without flipping, layer ``i`` lies at depth ``d = i - n // 2`` (+ 0.5 voxel) along ``N``. The surface-volume
-contract needs +d away from the scroll axis: ``--normal-sign auto`` measures, against the scroll's umbilicus, the share
-of directional normals that point outward and flips the normals when it is below one half. It ignores tangent
+Depth index ``d = i - n // 2`` increases with the layer index. To keep +d away from the scroll axis,
+``--normal-sign auto`` measures the share of outward normals against the scroll's umbilicus and accounts for
+the sign of the layer step when deciding whether to flip. It ignores tangent
 normals and refuses meshes with a share between 0.2 and 0.8 or no radial measurements unless ``--force``. A forced render
 with no measurement keeps the original sign. ``keep`` renders like ``vc_render_tifxyz`` without
 ``--flip-normals`` (the PHerc. 343 render), ``flip`` like ``--flip-normals``. The decision and the measured share are
@@ -1385,7 +1385,9 @@ def _render_from_mesh(a: argparse.Namespace, out: Path, mesh: Path, t0: float) -
             raise SystemExit("normal sign ambiguous: no valid normal samples; give --normal-sign or --force")
         if 0.2 < fout < 0.8 and not a.force:
             raise SystemExit(f"normal sign ambiguous: outward share {fout:.3f}; give --normal-sign or --force")
-        flip = fout < 0.5
+        # Increasing layer index follows -N for a negative step before any flip.
+        # Ties and missing measurements keep the original sign under --force.
+        flip = fout > 0.5 if a.step < 0 else fout < 0.5
     else:
         flip = a.normal_sign == "flip"
     store = ChunkStore(a.volume, a.cache, workers=a.fetch_workers)
@@ -1424,11 +1426,15 @@ def _render_from_mesh(a: argparse.Namespace, out: Path, mesh: Path, t0: float) -
     layers = render_layers(pts, nrm, a.layers, store_args, a.step, flip, procs=a.procs)
     del pts, nrm
     render_s = time.time() - t_r
-    if outward_share is None:
+    if a.step == 0:
+        plus_d = None
+        positive_d = "undefined (zero layer step)"
+    elif outward_share is None:
         plus_d = None
         positive_d = "unknown (no radial normal samples)" if a.umbilicus else "unknown (no umbilicus given)"
     else:
-        plus_d = 1 - outward_share if flip else outward_share
+        reversed_depth = flip != (a.step < 0)
+        plus_d = 1 - outward_share if reversed_depth else outward_share
         if plus_d == 0.5:
             positive_d = "mixed (equal inward and outward shares)"
         else:

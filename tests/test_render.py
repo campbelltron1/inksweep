@@ -727,6 +727,53 @@ def test_render_plan_reports_uncached_decoded_bytes(tmp_path, capsys):
     assert not output.exists()
 
 
+@pytest.mark.parametrize("axis_x", [0, 60])
+@pytest.mark.parametrize("sign, step", [
+    ("auto", 2), ("auto", -2), ("keep", -2), ("flip", -2), ("auto", 0),
+])
+def test_render_signed_depth_step(tmp_path, capsys, axis_x, sign, step):
+    import tifffile
+
+    from inksweep.cli import main
+
+    # Swapping X and Z gives a plane at X=30 with normal -X. Intensities encode X.
+    mesh = make_mesh(tmp_path, rows=5, cols=5, step=4.0)
+    x, z = (tifffile.imread(mesh / f"{coord}.tif") for coord in ("x", "z"))
+    tifffile.imwrite(mesh / "x.tif", z)
+    tifffile.imwrite(mesh / "z.tif", x)
+    axis = tmp_path / "axis.json"
+    axis.write_text(json.dumps({"control_points": [{"x": axis_x, "y": 0, "z": 0}]}))
+    ramp = np.broadcast_to(np.arange(64, dtype=np.uint8), (64, 64, 64)).copy()
+    volume = iox.write_zarr_layers(tmp_path / "vol.zarr", ramp)
+    output = tmp_path / "surface"
+    args = [
+        "render", str(mesh), "--volume", str(volume), "--cache", str(tmp_path / "cache"),
+        "--out", str(output), "--umbilicus", str(axis), "--voxel-um", "8", "--procs", "1",
+        "--normal-sign", sign, "--layers", "3", "--step", str(step),
+    ]
+    assert main(args + ["--plan-only"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert main(args) == 0
+    assert plan == json.loads(capsys.readouterr().out.splitlines()[0])
+
+    outward_x = 1 if axis_x == 0 else -1
+    dx = abs(step) * outward_x if sign == "auto" else (step if sign == "flip" else -step)
+    np.testing.assert_array_equal(iox.open_surface(output).read()[:, 8, 8], [30 - dx, 30, 30 + dx])
+    manifest = json.loads((output / "surface.json").read_text())
+    attrs = json.loads((output / "layers.zarr" / ".zattrs").read_text())["inksweep_render"]
+    for meta in (manifest, attrs):
+        assert meta["flip_normals"] is plan["flip_normals"]
+        assert meta["outward_share_mesh_normals"] == plan["outward_share"] == float(axis_x == 60)
+        if step:
+            assert meta["flip_normals"] is (dx == step)
+            assert meta["outward_share_plus_d"] == float(dx * outward_x > 0)
+            assert meta["positive_d"] == ("away from the scroll axis" if dx * outward_x > 0
+                                           else "towards the scroll axis")
+        else:
+            assert meta["outward_share_plus_d"] is None
+            assert meta["positive_d"] == "undefined (zero layer step)"
+
+
 @pytest.mark.parametrize("with_axis", [False, True])
 def test_render_reports_outward_share_as_valid_json(tmp_path, capsys, with_axis):
     import tifffile

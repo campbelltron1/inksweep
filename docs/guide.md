@@ -304,8 +304,11 @@ release and segment used in validation.
 
 Layer order and `--flip-normals`: without flipping, layer index increases along the mesh normal (as
 `vc_render_tifxyz` without `--flip-normals`, the PHerc. 343 render); `--normal-sign flip` stacks along −N (as
-`--flip-normals`). The surface-volume contract wants +d away from the scroll axis, so `--normal-sign auto` measures the
-share of outward normals among samples with a radial component and flips when it is below one half. Auto requires
+`--flip-normals`). These orders assume a positive `--step`. A negative step reverses either order.
+A zero step repeats the central sample and leaves the depth direction undefined.
+
+To keep +d away from the scroll axis, `--normal-sign auto` measures the share of outward normals among samples
+with a radial component. It flips below one half for a positive step and above one half for a negative step. Auto requires
 `--force` or an explicit sign when the share is ambiguous or there are no radial measurements. The decision and the
 measured share are written to `surface.json`. CT chunks are fetched
 once into a disk cache; a missing chunk is never cached as zeros, and a chunk missing where the volume's coarse level
