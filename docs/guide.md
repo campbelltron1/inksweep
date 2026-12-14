@@ -245,8 +245,12 @@ Wait for the export to finish and retry. This check does not lock files or detec
 
 InkSweep checks the optional diagnostics separately. For `--ref-grey` it checks the reference PNG list and both
 sides of every preview pair before and after reading the images. For `--ref-stats` it checks both statistics files
-across the two reads. If either check detects a change, InkSweep omits that diagnostic and reports a note in the
-JSON and on stderr. The raw maps still determine the exit status.
+across the two reads. Each statistics section, model name and compared field must occur at most once in its
+JSON object. If a file changes or a compared key repeats, InkSweep omits the affected diagnostic and reports a
+note in the JSON and on stderr. The raw maps still determine the exit status.
+
+If a reference model is named `ct` or `ensemble`, its differences appear under `stats.ct.model` or
+`stats.ensemble.model` in the JSON report. The aggregate fields stay at their usual paths, such as `stats.ct.p1`.
 
 For `compare` and `compare-render`, `--report cmp.json` writes JSON to `cmp.json` and a Markdown table to `cmp.md`.
 The `.md` suffix is reserved for the table. Both files replace existing links without writing through them.

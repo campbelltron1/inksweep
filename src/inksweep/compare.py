@@ -484,26 +484,49 @@ def _compare_image(mine: Path, ref: Path) -> dict:
                 pearson_r=_pixel_pearson(s))
 
 
+class _StatsObject(dict):
+    """Keep duplicate keys until we know which fields the comparison uses."""
+
+    def __init__(self, pairs=()):
+        super().__init__()
+        self.duplicates = set()
+        for key, value in pairs:
+            if key in self:
+                self.duplicates.add(key)
+            self[key] = value
+
+    def require_unique(self, name, fields=None):
+        for key in self.duplicates:
+            if fields is None or key in fields:
+                raise ValueError(f"duplicate key {key!r} in {name}")
+
+
 def load_stats(path: Path) -> dict:
     """Validate only the fields used by compare_stats. Incomplete models can omit statistics."""
     if not path.is_file():
         raise ValueError("expected a regular file")
-    stats = load_json(path)
-    if not isinstance(stats, dict) or not isinstance(stats.get("models", {}), dict):
+    stats = json.loads(path.read_text(), object_pairs_hook=_StatsObject)
+    if not isinstance(stats, _StatsObject) or not isinstance(stats.get("models", {}), dict):
         raise ValueError("expected a statistics object with optional model entries")
 
+    stats.require_unique("statistics", ("models", "ensemble", "ct"))
+    models = stats.get("models", _StatsObject())
+    models.require_unique("models")
+
     def check(section, name, fields):
-        if not isinstance(section, dict):
+        if not isinstance(section, _StatsObject):
             raise ValueError(f"{name} must be an object")
+        section.require_unique(name, fields)
         for key in fields:
             value = section.get(key)
             if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
                 raise ValueError(f"{name}.{key} must be a finite number or null")
 
-    for model, section in stats.get("models", {}).items():
+    for model, section in models.items():
         check(section, f"models.{model}", ("p1", "p99_5", "mean", "sd"))
     for name in ("ensemble", "ct"):
-        check(stats.get(name, {}), name, ("p1", "p99_5"))
+        if name in stats:
+            check(stats[name], name, ("p1", "p99_5"))
     return stats
 
 
@@ -524,14 +547,17 @@ def compare_stats_files(ours: Path, reference: Path) -> dict:
 
 
 def compare_stats(ours: dict, ref: dict) -> dict:
-    """Relative differences of the recipe's statistics (per-model stretch, mean, SD; ensemble stretch)."""
+    """Compare recipe statistics, nesting a model under 'model' if its name matches an aggregate."""
     out: dict = {}
     for m, s in ref.get("models", {}).items():
         o = ours.get("models", {}).get(m) or ours.get("models", {}).get(_ours_name(m), {})
         out[m] = {k: _rel(o.get(k), s.get(k)) for k in ("p1", "p99_5", "mean", "sd")}
-    out["ensemble"] = {k: _rel(ours.get("ensemble", {}).get(k), ref.get("ensemble", {}).get(k))
-                       for k in ("p1", "p99_5")}
-    out["ct"] = {k: _rel(ours.get("ct", {}).get(k), ref.get("ct", {}).get(k)) for k in ("p1", "p99_5")}
+    for section in ("ensemble", "ct"):
+        model = out.pop(section, None)
+        out[section] = {k: _rel(ours.get(section, {}).get(k), ref.get(section, {}).get(k))
+                        for k in ("p1", "p99_5")}
+        if model is not None:
+            out[section]["model"] = model
     return out
 
 

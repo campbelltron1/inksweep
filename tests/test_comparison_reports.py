@@ -975,7 +975,12 @@ def test_stats_delta_range(ours, reference, absolute, relative, overflow):
     ("ours", b"[]"), ("reference", b'{"ct": null}'), ("ours", b'{"models": []}'),
     ("reference", b'{"models": {"studio": 4}}'), ("ours", b'{"ensemble": {"p1": "1"}}'),
     ("reference", b'{"ensemble": {"p1": true}}'), ("ours", b'{"ensemble": {"p1": 1e999}}'),
-    ("reference", b'{"ensemble": {"p1": ' + b"9" * 350 + b'}}'), (None, None),
+    ("reference", b'{"ensemble": {"p1": ' + b"9" * 350 + b'}}'),
+    ("ours", b'{"ensemble": {"p1": 9, "p1": 1}}'),
+    ("reference", b'{"ct": {"p1": 1}, "ct": {"p1": 9}}'),
+    ("ours", b'{"models": {"studio": {"mean": 9}, "studio": {"mean": null}}}'),
+    ("reference", b'{"models": {"studio": {"sd": 1}}, "models": {}}'),
+    (None, None),
 ])
 def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
     raw = tmp_path / "ink/studio/raw/reading/d+00.tif"
@@ -1007,6 +1012,23 @@ def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
             assert "stats" not in report
             assert str(paths[side]) in report["stats_note"]
             assert report["stats_note"] in err
+
+
+def test_stats_keep_models_named_like_aggregate_sections():
+    ours = {"ct": {"p1": 1}, "models": {"ct": {"mean": 3}, "ensemble": {"mean": 1e308}}}
+    ref = {"ct": {"p1": 2}, "models": {"ct": {"mean": 6}, "ensemble": {"mean": -1e308}}}
+    stats = compare.compare_stats(ours, ref)
+    assert stats["ct"]["p1"]["abs_diff"] == 1
+    assert stats["ct"]["model"]["mean"]["abs_diff"] == 3
+    assert stats["ensemble"]["p1"] is None
+    assert stats["ensemble"]["model"]["mean"]["rel_diff"] == 2
+    json.dumps(stats, allow_nan=False)
+
+
+def test_stats_ignore_duplicates_outside_compared_fields(tmp_path):
+    path = tmp_path / "stats.json"
+    path.write_text('{"metadata": {"p1": 1, "p1": 2}, "ct": {"mean": 1, "mean": 2, "p1": 3}}')
+    assert compare.load_stats(path) == compare.load_json(path)
 
 
 def test_optional_stats_do_not_mix_versions(tmp_path, monkeypatch, capsys):
