@@ -11,7 +11,7 @@ Conventions (those of ``vc_render_tifxyz``):
   ``meta.json`` with ``scale`` (grid nodes per render pixel, e.g. 0.05 = 20 px per node);
 * render pixel ``(r, c)`` samples the grid at ``((r + 0.5) * s, (c + 0.5) * s)``, ``s = scale / render_scale``,
   position bilinear between the four nodes;
-* normal: ``N = (P[r, c+1] - P[r, c-1]) x (P[r+1, c] - P[r-1, c])`` at the nearest node, normalised;
+* normal: ``N = (P[r, c+1] - P[r, c-1]) x (P[r+1, c] - P[r-1, c])`` at the nearest node by default, normalised;
 * layer ``i`` of ``n`` samples the CT at ``(i - (n - 1) / 2) * step`` voxels along ``N`` (``--flip-normals``: along
   ``-N``), trilinear, zero outside the volume, truncated to uint8.
 
@@ -78,9 +78,9 @@ def render_shape(p: np.ndarray, grid_scale: float, render_scale: float = 1.0) ->
     return int(np.floor(p.shape[0] / grid_scale * render_scale)), int(np.floor(p.shape[1] / grid_scale * render_scale))
 
 
-def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.ndarray, grid_scale: float,
+def surface_at_pixels(p: np.ndarray, n: np.ndarray | None, rows: np.ndarray, cols: np.ndarray, grid_scale: float,
                       render_scale: float = 1.0, pix_off: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
-    """3D points (bilinear) and unit normals (nearest node) for render pixels ``rows x cols``; NaN where invalid."""
+    """Bilinear positions and unit normals. Pass vertex normals for nearest sampling or None for linear."""
     s = grid_scale / render_scale
     gr = (rows.astype(np.float64) + pix_off) * s
     gc = (cols.astype(np.float64) + pix_off) * s
@@ -96,11 +96,18 @@ def surface_at_pixels(p: np.ndarray, n: np.ndarray, rows: np.ndarray, cols: np.n
     p00, p01 = p[r0c, c0c], p[r0c, c0c + 1]
     p10, p11 = p[r0c + 1, c0c], p[r0c + 1, c0c + 1]
     pts = (p00 * (1 - fr) * (1 - fc) + p01 * (1 - fr) * fc + p10 * fr * (1 - fc) + p11 * fr * fc).astype(np.float32)
-    rn = np.clip(np.rint(GR).astype(np.int64), 0, h - 1)
-    cn = np.clip(np.rint(GC).astype(np.int64), 0, w - 1)
-    nrm = n[rn, cn].astype(np.float32)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        nrm = nrm / np.linalg.norm(nrm, axis=-1, keepdims=True)
+    if n is None:
+        from ._linear_normals import interpolate
+
+        if not pts.size:
+            return pts, np.empty_like(pts)
+        nrm = interpolate(p, r0c[:, 0], c0c[0], fr[:, 0, 0], fc[0, :, 0])
+    else:
+        rn = np.clip(np.rint(GR).astype(np.int64), 0, h - 1)
+        cn = np.clip(np.rint(GC).astype(np.int64), 0, w - 1)
+        nrm = n[rn, cn].astype(np.float32)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            nrm = nrm / np.linalg.norm(nrm, axis=-1, keepdims=True)
     pts[~ok] = np.nan
     nrm[~ok] = np.nan
     return pts, nrm
@@ -457,6 +464,8 @@ def add_render_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--layers", type=int, default=66)
     p.add_argument("--step", type=float, default=1.0)
     p.add_argument("--render-scale", type=float, default=1.0)
+    p.add_argument("--normal-interpolation", choices=("nearest", "linear"), default="nearest",
+                   help="sample the nearest mesh normal (default) or blend unit normals across each cell")
     p.add_argument("--normal-sign", choices=("auto", "keep", "flip"), default="auto")
     p.add_argument("--umbilicus", help="scroll axis JSON (control_points); needed for --normal-sign auto")
     p.add_argument("--force", action="store_true", help="render even if the normal sign is ambiguous")
@@ -472,7 +481,7 @@ def add_render_args(p: argparse.ArgumentParser) -> None:
 def cmd_render(a: argparse.Namespace) -> int:
     t0 = time.time()
     p, _, meta = load_tifxyz(a.tifxyz)
-    n = vertex_normals(p)
+    n = vertex_normals(p) if a.normal_interpolation == "nearest" else None
     gs = float(meta["scale"][0])
     H, W = render_shape(p, gs, a.render_scale)
     pts, nrm = surface_at_pixels(p, n, np.arange(H), np.arange(W), gs, a.render_scale)
@@ -519,6 +528,7 @@ def cmd_render(a: argparse.Namespace) -> int:
         positive_d = "away from the scroll axis" if plus_d > 0.5 else "towards the scroll axis"
     surface = dict(
         sample=a.sample, volume_id=a.volume_id, volume=a.volume, voxel_size_um=float(a.voxel_um),
+        normal_interpolation=a.normal_interpolation,
         n_layers=a.layers, layer_rule="layer i at (i - (n-1)/2) * step voxels along the normal; d = i - n//2",
         positive_d=positive_d, flip_normals=bool(flip), normal_sign_rule=a.normal_sign,
         outward_share_mesh_normals=fout, outward_share_plus_d=plus_d, measured_px=npx,

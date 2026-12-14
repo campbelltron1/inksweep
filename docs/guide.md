@@ -231,6 +231,13 @@ documented behaviour (linear mode): pixel `(r, c)` at grid position `((r + 0.5) 
 it, trilinear sampling, truncation. Against VC3D's current release build every voxel is within one grey level
 ([Validation](validation.md#rendering-inksweep-render-against-vc3d)).
 
+By default, `--normal-interpolation nearest` uses the nearest node as described above.
+Use `--normal-interpolation linear` for both planning and rendering to blend the four unit vertex
+normals and normalize the result. This reduces direction jumps between nodes. At mesh edges and
+beside holes it uses one-sided differences, so more pixels can have a valid direction. A cell still
+needs all four positions. If the blend is undefined, the renderer uses the cell's own tangents,
+leaving degenerate samples empty. The mode is recorded in `surface.json` as `normal_interpolation`.
+
 Layer order and `--flip-normals`: without flipping, layer index increases along the mesh normal (as
 `vc_render_tifxyz` without `--flip-normals`, the PHerc. 343 render); `--normal-sign flip` stacks along −N (as
 `--flip-normals`). The surface-volume contract wants +d away from the scroll axis, so `--normal-sign auto` measures the
