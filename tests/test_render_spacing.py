@@ -150,3 +150,30 @@ def test_legacy_ct_pitch_marker(tmp_path, step):
     else:
         with pytest.raises(RuntimeError, match="spacing|surface"):
             current.run_reader(spec, None)
+
+
+@pytest.mark.parametrize("side,depth", [("reading", -1), ("reading", 0), ("blind", 1)])
+@pytest.mark.parametrize("spacing", [[4.5, 9], [9, 18]])
+def test_redraw_checks_selected_map_spacing_before_writing(tmp_path, side, depth, spacing):
+    from inksweep import ensemble as ens
+
+    path = render(tmp_path, scale=2, step=2)
+    surface = iox.open_surface(path)
+    cfg = ens.EnsembleConfig(["fake"], [-1], [1], display_depth=0, grey=False)
+    values = np.full(surface.shape[1:], .5, np.float32)
+    for selected in {("reading", -1), (side, depth), ("blind", -1)}:
+        iox.write_tif(ens.map_file(tmp_path, "fake", *selected), values)
+    marker = tmp_path / "ink" / "fake" / ".done" / f"{side}_d{depth:+03d}.json"
+    iox.write_json(marker, dict(spacing_um=[4.5, 18]))
+    ens.compute(tmp_path, surface, cfg)
+
+    valid = tmp_path / "ink" / "valid.tif"
+    valid.write_bytes(b"previous mask")
+    iox.write_json(marker, dict(spacing_um=spacing))
+    with pytest.raises(RuntimeError, match="spacing"):
+        ens.compute(tmp_path, surface, cfg)
+    assert valid.read_bytes() == b"previous mask"
+
+    # A different blind depth is outside this redraw, even if its map exists.
+    marker.rename(marker.with_name("blind_d-01.json"))
+    ens.compute(tmp_path, surface, cfg)

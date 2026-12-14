@@ -97,6 +97,26 @@ def map_file(out: Path, model: str, side: str, d: int) -> Path:
     return (base if side == "reading" else base / "blind") / f"{depth_tag(d)}.tif"
 
 
+def _check_map_spacing(out: Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> None:
+    """Check each input before writing, even when maps came from separate sweeps."""
+    xy = surface.voxel_size_um
+    expected = [xy, xy if surface.layer_spacing_um is None else surface.layer_spacing_um]
+    outputs = set(cfg.write_depths) | {cfg.display_depth}
+    for model in cfg.models:
+        for side, depths in (("reading", outputs.union(cfg.stat_depths)), ("blind", outputs)):
+            for d in sorted(depths):
+                if not map_file(out, model, side, d).is_file():
+                    continue
+                marker = out / "ink" / model / ".done" / f"{side}_{depth_tag(d)}.json"
+                try:
+                    rec = json.loads(marker.read_text())
+                except FileNotFoundError:
+                    continue  # Imported maps have no completion marker.
+                if "spacing_um" in rec and rec["spacing_um"] != expected:
+                    raise RuntimeError(f"{marker}: surface spacing {expected} differs from the sweep "
+                                       f"{rec['spacing_um']}. Use the original surface and voxel size")
+
+
 def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[np.ndarray, list, dict]:
     mid = surface.n_layers // 2
     lo_l, hi_l = max(0, mid - 15), min(surface.n_layers - 1, mid + 15)
@@ -118,6 +138,7 @@ def _ct_stats(surface: iox.SurfaceVolume, write_depths: Sequence[int]) -> tuple[
 def compute(out_dir: str | Path, surface: iox.SurfaceVolume, cfg: EnsembleConfig) -> dict:
     """The recipe's statistics, the ensemble maps and the images; returns the stats dict (also ``ink/stats.json``)."""
     out = Path(out_dir)
+    _check_map_spacing(out, surface, cfg)
     flip = parse_flip(cfg.orientation)
     h, w = surface.height, surface.width
     valid, (ct_lo, ct_hi), ctx = _ct_stats(surface, sorted(set(cfg.write_depths) | {cfg.display_depth}))
