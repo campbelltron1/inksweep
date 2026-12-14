@@ -276,6 +276,9 @@ class Sweep:
         self.cfg = cfg
         self.out = Path(out_dir)
         self.surface = surface
+        self.layer_um = float(surface.voxel_size_um if surface.layer_spacing_um is None else surface.layer_spacing_um)
+        if not math.isfinite(self.layer_um) or self.layer_um <= 0:
+            raise ValueError("layer spacing must be finite and positive")
         self.device = torch.device(device)
         if self.device.type == "cuda":
             if self.device.index is None:                     # "cuda" -> the current device, with its index
@@ -320,6 +323,12 @@ class Sweep:
         if not p.is_file():
             return False
         rec = json.loads(p.read_text())
+        spacing = rec.get("spacing_um")
+        if spacing is None and self.surface.layer_spacing_um is not None:
+            # Old readers used the CT pitch on both axes, regardless of render scale and step.
+            spacing = [iox.voxel_size_from_meta(self.surface.meta)] * 2
+        if spacing is not None and spacing != [self.voxel_um, self.layer_um]:
+            raise RuntimeError(f"{p}: made with different surface spacing, use a new output folder")
         if rec.get("digest") != self.cfg.digest(spec):
             raise RuntimeError(f"{p}: made with other settings (digest {rec.get('digest')} != "
                                f"{self.cfg.digest(spec)}); use a new output folder or delete the reader's maps")
@@ -332,10 +341,14 @@ class Sweep:
             return resampled_shape(h, w, self.voxel_um, spec.voxel_size_um)
         return h, w
 
+    def _layer_step(self, spec: ReaderSpec) -> float:
+        return spec.voxel_size_um / self.layer_um if spec.needs_resampling(self.layer_um) else 1.0
+
     def depth_ok(self, spec: ReaderSpec, d: int) -> bool:
         try:
-            if spec.needs_resampling(self.voxel_um):
-                window_positions(self.L, d, spec.window_layers, spec.voxel_size_um / self.voxel_um)
+            step = self._layer_step(spec)
+            if step != 1:
+                window_positions(self.L, d, spec.window_layers, step)
             else:
                 window_indices(self.L, d, spec.window_layers)
             return True
@@ -344,20 +357,23 @@ class Sweep:
 
     def canvas(self, spec: ReaderSpec, d: int, orientation: str, pad: tuple[int, int]) -> torch.Tensor:
         """The reader's input canvas for one depth: uint8 ``[W, Hc, Wc]`` on the GPU, in model depth order."""
-        if not spec.needs_resampling(self.voxel_um):
+        resize_xy = spec.needs_resampling(self.voxel_um)
+        step = self._layer_step(spec)
+        if not resize_xy and step == 1:
             idx = torch.tensor(window_indices(self.L, d, spec.window_layers, orientation), device=self.device)
             planes = self.vol.index_select(0, idx)
             if pad != (0, 0):
                 planes = torch.nn.functional.pad(planes, (pad[1], 0, pad[0], 0))
             return planes
-        step = spec.voxel_size_um / self.voxel_um
+        # A depth-only interpolation must leave the in-plane grid untouched.
+        target_xy = spec.voxel_size_um if resize_xy else self.voxel_um
         pos = window_positions(self.L, d, spec.window_layers, step)
         if self.cfg.mode == "exact":
-            planes_np = resample_window_cpu(self.vol_cpu, pos, self.voxel_um, spec.voxel_size_um, pad=pad,
+            planes_np = resample_window_cpu(self.vol_cpu, pos, self.voxel_um, target_xy, pad=pad,
                                             threads=self.cfg.resample_threads)
             planes = torch.from_numpy(planes_np).to(self.device)
         else:
-            planes = resample_window_gpu(self.vol, pos, self.voxel_um, spec.voxel_size_um, pad=pad)
+            planes = resample_window_gpu(self.vol, pos, self.voxel_um, target_xy, pad=pad)
         return planes.flip(0) if orientation == "reverse" else planes
 
     def need_mask(self, spec: ReaderSpec, phase_index: int, pad: tuple[int, int],
@@ -404,7 +420,7 @@ class Sweep:
         if len(grid) == 0:
             return []
         if spec.schedule == "occupancy":
-            if spec.needs_resampling(self.voxel_um):
+            if spec.needs_resampling(self.voxel_um) or spec.needs_resampling(self.layer_um):
                 occ = (canvas != 0).any(0)                                # resampled readers: the window's data
             else:
                 occ = torch.nn.functional.pad(self.occupancy, (pad[1], 0, pad[0], 0))
@@ -624,7 +640,8 @@ class Sweep:
                         gpu_peak_allocated_mb=peak_allocated, gpu_peak_reserved_mb=peak_reserved,
                         profile=self.profiler.snapshot() if self.profiler is not None else None)
         iox.write_json(self.done_path(spec, side, d), asdict(rec) | dict(batch=bs, amp=str(amp),
-                                                                       device=str(self.device)))
+                                                                       device=str(self.device),
+                                                                       spacing_um=[self.voxel_um, self.layer_um]))
         return rec
 
     def prepare_module(self, spec: ReaderSpec, module: torch.nn.Module) -> torch.nn.Module:

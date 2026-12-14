@@ -1,0 +1,131 @@
+"""Reader geometry for InkSweep renders. Use a linear ramp so the expected planes are exact."""
+import json
+
+import numpy as np
+import pytest
+
+from inksweep import io as iox
+from inksweep.bench import crop_surface
+from inksweep.sweep import Sweep, SweepConfig
+from test_sweep import fake_spec
+
+
+def render(tmp_path, scale=1, step=1, renderer="inksweep.render (test)"):
+    meta = dict(renderer=renderer, voxel_size_um=9, render_scale=scale, step=step)
+    side = int(48 * scale)
+    values = 112 + 4 * step * np.arange(-6, 7)
+    layers = np.broadcast_to(values[:, None, None], (13, side, side)).astype(np.uint8)
+    path = iox.write_zarr_layers(tmp_path / "layers.zarr", layers, attrs={"inksweep_render": meta})
+    (tmp_path / "surface.json").write_text(json.dumps(meta))
+    return path
+
+
+def sweep(tmp_path, surface, mode="exact"):
+    cfg = SweepConfig(depths=[0], orientations=("forward",), mode=mode, resample_threads=1)
+    return Sweep(surface, tmp_path / "maps", cfg, device="cpu")
+
+
+@pytest.mark.parametrize("scale,step,limit", [(1, 1, 4), (2, .5, 2), (.5, 2, 5), (1, -2, 5), (2, 1, 4)])
+@pytest.mark.parametrize("mode", ["exact", "fast"])
+def test_render_grid_and_depth(tmp_path, scale, step, limit, mode):
+    path = render(tmp_path, scale, step)
+    spec = fake_spec()
+    for source in (tmp_path, path):
+        surface = iox.open_surface(source)
+        assert surface.voxel_size_um == 9 / scale
+        job = sweep(tmp_path, surface, mode)
+        assert job.model_shape(spec) == (48, 48)
+        for d in range(-6, 7):
+            assert job.depth_ok(spec, d) == (abs(d) <= limit)
+        for orientation in ("forward", "reverse"):
+            canvas = job.canvas(spec, 0, orientation, (0, 0)).numpy()
+            target = 112 + 4 * np.sign(step) * np.arange(-2, 3)
+            if orientation == "reverse":
+                target = target[::-1]
+            np.testing.assert_array_equal(canvas, np.broadcast_to(target[:, None, None], (5, 48, 48)))
+
+
+def test_crop_keeps_layer_spacing_and_scalar_override_wins(tmp_path):
+    path = render(tmp_path, 2, 2)
+    for source in (tmp_path, path):
+        crop = crop_surface(iox.open_surface(source), (0, 64), (0, 64))
+        job = sweep(tmp_path, crop)
+        assert job.model_shape(fake_spec()) == (32, 32)
+        assert job.depth_ok(fake_spec(), 5)
+        manual = sweep(tmp_path, iox.open_surface(source, voxel_size_um=9))
+        assert manual.model_shape(fake_spec()) == (96, 96)
+        assert not manual.depth_ok(fake_spec(), 5)
+        np.testing.assert_array_equal(manual.canvas(fake_spec(), 0, "forward", (0, 0)), manual.vol_cpu[4:9])
+
+
+def test_only_inksweep_interprets_scale_and_step(tmp_path):
+    render(tmp_path, 2, 2, renderer="other")
+    job = sweep(tmp_path, iox.open_surface(tmp_path))
+    np.testing.assert_array_equal(job.canvas(fake_spec(), 0, "forward", (0, 0)), job.vol_cpu[4:9])
+
+
+def test_resume_checks_layer_spacing(tmp_path):
+    render(tmp_path, step=2)
+    spec = fake_spec()
+    job = sweep(tmp_path, iox.open_surface(tmp_path))
+    assert len(job.run_reader(spec, None)) == 1
+    assert not job.run_reader(spec, None)
+    # The layers and XY pixel size are identical. Only the layer spacing changes.
+    manual = sweep(tmp_path, iox.open_surface(tmp_path, voxel_size_um=9))
+    with pytest.raises(RuntimeError, match="spacing|surface"):
+        manual.run_reader(spec, None)
+
+
+@pytest.mark.parametrize("scale,step,shape", [(1.05, 2, (54, 56)), (2, 1.05, (50, 51))])
+def test_tolerance_is_per_axis(tmp_path, scale, step, shape):
+    path = render(tmp_path, scale, step)
+    surface = iox.open_surface(path)
+    job = sweep(tmp_path, surface)
+    spec = fake_spec()
+    pad = (4, 6)
+    assert job.model_shape(spec, pad) == shape
+    canvas = job.canvas(spec, 0, "forward", pad).numpy()
+    assert canvas.shape == (5, *shape)
+    assert not canvas[:, 0, :].any()
+    if step == 2:
+        np.testing.assert_array_equal(canvas[:, 10, 10], 112 + 4 * np.arange(-2, 3))
+    else:
+        np.testing.assert_array_equal(canvas[:, 10, 10], surface.read()[4:9, 0, 0])
+
+
+def test_zero_step_can_be_read_but_not_swept(tmp_path):
+    path = render(tmp_path, step=0)
+    surface = iox.open_surface(path)
+    assert surface.n_layers == 13
+    with pytest.raises(ValueError, match="layer spacing"):
+        sweep(tmp_path, surface)
+
+
+@pytest.mark.parametrize("key,value", [("step", True), ("step", "nan"), ("render_scale", 0), ("render_scale", -1)])
+def test_invalid_render_geometry(tmp_path, key, value):
+    render(tmp_path)
+    path = tmp_path / "surface.json"
+    meta = json.loads(path.read_text())
+    meta[key] = value
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="render"):
+        iox.open_surface(tmp_path)
+    assert iox.open_surface(tmp_path, voxel_size_um=8).voxel_size_um == 8
+
+
+@pytest.mark.parametrize("step", [1, 2])
+def test_legacy_ct_pitch_marker(tmp_path, step):
+    render(tmp_path, step=step)
+    spec = fake_spec()
+    legacy = sweep(tmp_path, iox.open_surface(tmp_path, voxel_size_um=9))
+    legacy.run_reader(spec, None)
+    path = legacy.done_path(spec, legacy.cfg.side("forward"), 0)
+    rec = json.loads(path.read_text())
+    rec.pop("spacing_um", None)
+    path.write_text(json.dumps(rec))
+    current = sweep(tmp_path, iox.open_surface(tmp_path))
+    if step == 1:
+        assert not current.run_reader(spec, None)
+    else:
+        with pytest.raises(RuntimeError, match="spacing|surface"):
+            current.run_reader(spec, None)

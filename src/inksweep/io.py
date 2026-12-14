@@ -39,8 +39,9 @@ class SurfaceVolume:
     name: str
     layers: Any
     kind: str
-    voxel_size_um: Optional[float] = None
+    voxel_size_um: Optional[float] = None    # in-plane pixel size
     meta: dict = field(default_factory=dict)
+    layer_spacing_um: Optional[float] = None  # defaults to the in-plane pixel size
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -91,14 +92,17 @@ def to_uint8(a: np.ndarray) -> np.ndarray:
     raise TypeError(f"surface volumes must be uint8 (or uint16), got {a.dtype}")
 
 
-def _open_zarr(path: Path) -> Any:
+def _open_zarr(path: Path) -> tuple[Any, dict]:
     import zarr
 
     node = zarr.open(str(path), mode="r")
+    meta = node.attrs.get("inksweep_render", {})
+    if not isinstance(meta, dict):
+        raise ValueError(f"{path}: expected an inksweep_render metadata object")
     if hasattr(node, "shape"):
-        return node
+        return node, meta
     try:
-        return node["0"]
+        return node["0"], meta
     except KeyError as exc:
         raise ValueError(f"{path}: zarr group without array '0'") from exc
 
@@ -168,11 +172,12 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
         raise FileNotFoundError(p)
     meta: dict = {}
     if p.is_dir() and (p / "layers.zarr").exists():
-        meta = read_surface_json(p)
-        layers, kind = _open_zarr(p / "layers.zarr"), "contract"
+        layers, embedded = _open_zarr(p / "layers.zarr")
+        meta, kind = read_surface_json(p) or embedded, "contract"
     elif p.is_dir() and (p.suffix == ".zarr" or (p / ".zgroup").exists() or (p / ".zarray").exists()
                          or (p / "zarr.json").exists()):
-        layers, kind = _open_zarr(p), "zarr"
+        layers, meta = _open_zarr(p)
+        kind = "zarr"
     elif p.is_dir() and _layer_files(p):
         layers, kind = TiffStack(_layer_files(p)), "tiffdir"
     elif p.is_dir() and (p / "layers").is_dir() and _layer_files(p / "layers"):
@@ -190,8 +195,23 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
     if len(layers.shape) != 3:
         raise ValueError(f"{p}: expected (L, H, W), got {tuple(layers.shape)}")
     vox = voxel_size_um if voxel_size_um is not None else voxel_size_from_meta(meta)
+    layer_spacing = None
+    # InkSweep records the source CT pitch. Zoom changes pixels, signed step changes layers.
+    renderer = str(meta.get("renderer", "")).partition(" ")[0]
+    if voxel_size_um is None and vox is not None and renderer == "inksweep.render":
+        scale, step = meta.get("render_scale", 1), meta.get("step", 1)
+        try:
+            if isinstance(scale, bool) or isinstance(step, bool):
+                raise ValueError
+            layer_spacing = vox * abs(float(step))
+            vox = vox / float(scale)
+        except (TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
+            raise ValueError(f"{p}: invalid render_scale or step") from exc
+        if not (0 < vox < float("inf") and 0 <= layer_spacing < float("inf")):
+            raise ValueError(f"{p}: invalid render spacing")
     stem = name or (p.name[:-5] if p.name.endswith(".zarr") else p.name)
-    return SurfaceVolume(path=p, name=stem, layers=layers, kind=kind, voxel_size_um=vox, meta=meta)
+    return SurfaceVolume(path=p, name=stem, layers=layers, kind=kind, voxel_size_um=vox, meta=meta,
+                         layer_spacing_um=layer_spacing)
 
 
 # ----------------------------------------------------------------------------------------------- tile-phase masks

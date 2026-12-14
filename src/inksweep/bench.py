@@ -38,8 +38,8 @@ def crop_surface(surface: iox.SurfaceVolume, rows: Optional[tuple[int, int]],
         return surface
     data = surface.read(rows=rows, cols=cols)
     return iox.SurfaceVolume(path=surface.path, name=surface.name + "_crop", layers=data, kind="crop",
-                             voxel_size_um=surface.voxel_size_um, meta=dict(surface.meta, crop=dict(rows=rows,
-                                                                                                    cols=cols)))
+                             voxel_size_um=surface.voxel_size_um, layer_spacing_um=surface.layer_spacing_um,
+                             meta=dict(surface.meta, crop=dict(rows=rows, cols=cols)))
 
 
 def reference_seconds(tsv: str | Path) -> dict[str, dict[int, float]]:

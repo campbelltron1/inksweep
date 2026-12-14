@@ -193,10 +193,16 @@ per reader and goes on.
 
 ## Inputs and outputs
 
-Input: a uint8 surface volume `(L, H, W)` where layer `i` sits at depth `d = i − L//2` voxels along the surface
+Input: a uint8 surface volume `(L, H, W)` where layer `i` sits at depth index `d = i − L//2` along the surface
 normal, positive away from the scroll axis. On such renders the readers' **reading side** is the `reverse` orientation
 (the released readers read inward); `--reading forward` changes that for renders stacked the other way. The voxel size
-comes from `surface.json` (`voxel_size_um`) or `--voxel-um`, never from a file name.
+comes from `surface.json` or from the embedded `inksweep_render` metadata when opening `layers.zarr` directly.
+
+For InkSweep renders, `voxel_size_um` is the CT voxel size. The pixel size is `voxel_size_um / render_scale`
+and the layer spacing is `voxel_size_um × abs(step)`. The reader applies its resampling tolerance to each
+independently. The reader keeps the stored order even for a negative step. A zero step repeats the same plane and cannot
+supply a depth window. On other inputs, `voxel_size_um` sets both spacings. Passing `--voxel-um` to the
+reader explicitly overrides both. Use a fresh output folder when changing spacing.
 
 Output directory:
 
