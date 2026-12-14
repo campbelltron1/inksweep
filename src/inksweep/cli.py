@@ -302,16 +302,11 @@ def cmd_compare(a: argparse.Namespace) -> int:
     if a.ref_stats:
         sources = Path(a.out) / "ink" / "stats.json", Path(a.ref_stats)
         cmp.check_report_inputs(path, *sources)
-        stats = []
-        for source in sources:
-            try:
-                stats.append(cmp.load_stats(source))
-            except (OSError, ValueError, OverflowError, RecursionError) as exc:
-                report["stats_note"] = f"Could not read statistics file {source}: {exc}"
-                print(report["stats_note"], file=sys.stderr)
-                break
-        else:
-            report["stats"] = cmp.compare_stats(*stats)
+        try:
+            report["stats"] = cmp.compare_stats_files(*sources)
+        except (OSError, ValueError) as exc:
+            report["stats_note"] = str(exc)
+            print(report["stats_note"], file=sys.stderr)
     if a.ref_grey:
         report["grey_images"] = cmp.compare_images(Path(a.out) / "ink" / "grey", a.ref_grey, report_path=path)
         if note := report["grey_images"].get("note"):

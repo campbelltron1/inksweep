@@ -243,6 +243,11 @@ shows data stops the render.
 reading the maps. If a reference changes, appears or disappears, the comparison stops before writing either report.
 Wait for the export to finish and retry. This check does not lock files or detect changes after the final check.
 
+InkSweep checks the optional diagnostics separately. For `--ref-grey` it checks the reference PNG list and both
+sides of every preview pair before and after reading the images. For `--ref-stats` it checks both statistics files
+across the two reads. If either check detects a change, InkSweep omits that diagnostic and reports a note in the
+JSON and on stderr. The raw maps still determine the exit status.
+
 For `compare` and `compare-render`, `--report cmp.json` writes JSON to `cmp.json` and a Markdown table to `cmp.md`.
 The `.md` suffix is reserved for the table. Both files replace existing links without writing through them.
 If the table rename fails, InkSweep tries to restore the previous JSON or remove a newly created one.

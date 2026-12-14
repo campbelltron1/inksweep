@@ -425,15 +425,32 @@ def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str
         raise ValueError("image pattern must not contain '..'")
     if not reference.is_dir():
         return dict(images=[], note=f"Reference grey image directory unavailable: {reference}")
-    images = []
-    for ref in sorted(reference.glob(pattern)):
-        relative = ref.relative_to(reference)
-        mine = ours / relative
+
+    def pairs() -> list[tuple[Path, Path]]:
+        selected = [(ours / ref.relative_to(reference), ref) for ref in sorted(reference.glob(pattern))]
         if report_path is not None:
-            check_report_inputs(report_path, mine, ref)
-        images.append(dict(image=relative.as_posix(), **_compare_image(mine, ref)))
-    if not images:
+            for mine, ref in selected:
+                check_report_inputs(report_path, mine, ref)
+        return selected
+
+    selected = pairs()
+    if not selected:
         return dict(images=[], note=f"No reference grey images matching {pattern!r} in {reference}")
+
+    # A redraw replaces one preview at a time. Check the whole set on both
+    # sides so individually correct rows cannot describe different redraws.
+    try:
+        before = {p: _reference_stamp(p) for pair in selected for p in pair}
+    except OSError as exc:
+        return dict(images=[], note=f"Could not check grey images: {exc}")
+    images = [dict(image=ref.relative_to(reference).as_posix(), **_compare_image(mine, ref))
+              for mine, ref in selected]
+    current = pairs()
+    try:
+        if current != selected or any(_reference_stamp(p) != stamp for p, stamp in before.items()):
+            return dict(images=[], note="Grey images changed during comparison. Retry after writes finish")
+    except OSError as exc:
+        return dict(images=[], note=f"Could not check grey images: {exc}")
     return dict(images=images)
 
 
@@ -488,6 +505,22 @@ def load_stats(path: Path) -> dict:
     for name in ("ensemble", "ct"):
         check(stats.get(name, {}), name, ("p1", "p99_5"))
     return stats
+
+
+def compare_stats_files(ours: Path, reference: Path) -> dict:
+    """Compare a pair of statistics files only if both stay unchanged across the two reads."""
+    sources = ours, reference
+    before = {path: _reference_stamp(path) for path in sources}
+    stats = []
+    for path in sources:
+        try:
+            stats.append(load_stats(path))
+        except (OSError, ValueError, OverflowError, RecursionError) as exc:
+            raise ValueError(f"Could not read statistics file {path}: {exc}") from exc
+    for path, stamp in before.items():
+        if _reference_stamp(path) != stamp:
+            raise ValueError(f"{path}: statistics changed during comparison. Retry after writes finish")
+    return compare_stats(*stats)
 
 
 def compare_stats(ours: dict, ref: dict) -> dict:

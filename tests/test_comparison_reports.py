@@ -564,6 +564,58 @@ def test_compare_images_wide_png_blocks(tmp_path, monkeypatch, left, right):
     assert row["pearson_r"] == pytest.approx(np.corrcoef(a.ravel(), b.ravel())[0, 1], abs=1e-12)
 
 
+@pytest.mark.parametrize("side", ["ours", "reference"])
+def test_grey_images_do_not_mix_versions(tmp_path, monkeypatch, side):
+    import cv2
+
+    ours, ref = tmp_path / "ours", tmp_path / "reference"
+    pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    for root in (ours, ref):
+        (root / "run").mkdir(parents=True)
+        assert cv2.imwrite(str(root / "run/a.png"), pixels)
+        assert cv2.imwrite(str(root / "run/b.png"), pixels)
+    changing = tmp_path / side / "run"
+    assert cv2.imwrite(str(changing / "b.png"), 255 - pixels)
+    original = compare._compare_image
+
+    def redraw(mine, reference):
+        result = original(mine, reference)
+        if mine.name == "a.png":
+            # The first pair stops matching before the second starts matching.
+            for name, image in (("a.png", 255 - pixels), ("b.png", pixels)):
+                staged = tmp_path / "next.png"
+                assert cv2.imwrite(str(staged), image)
+                staged.replace(changing / name)
+        return result
+
+    monkeypatch.setattr(compare, "_compare_image", redraw)
+    report = compare.compare_images(ours, ref, "**/*.png")
+    assert report["images"] == []
+    assert "changed" in report["note"]
+
+
+@pytest.mark.parametrize("addition", ["reference", "ours", "unselected"])
+def test_grey_image_arrival_during_comparison(tmp_path, monkeypatch, addition):
+    ours, ref = tmp_path / "ours", tmp_path / "ref"
+    ours.mkdir()
+    ref.mkdir()
+    (ref / "a.png").touch()
+    original = compare._compare_image
+
+    def publish(mine, reference):
+        result = original(mine, reference)
+        {"reference": ref / "b.png", "ours": mine, "unselected": ref / "b.txt"}[addition].touch()
+        return result
+
+    monkeypatch.setattr(compare, "_compare_image", publish)
+    report = compare.compare_images(ours, ref)
+    if addition == "unselected":
+        assert report == {"images": [{"image": "a.png", "note": "missing in ours"}]}
+    else:
+        assert report["images"] == []
+        assert "changed" in report["note"]
+
+
 def test_nested_images_match_relative_paths(tmp_path):
     import cv2
 
@@ -955,6 +1007,37 @@ def test_optional_stats_preserve_map_verdict(tmp_path, capsys, side, content):
             assert "stats" not in report
             assert str(paths[side]) in report["stats_note"]
             assert report["stats_note"] in err
+
+
+def test_optional_stats_do_not_mix_versions(tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "ink/studio/raw/reading/d+00.tif"
+    raw.parent.mkdir(parents=True)
+    ref = tmp_path / "ref"
+    tifffile.imwrite(raw, np.eye(4, dtype=np.float32))
+    compare.export_reference(tmp_path, ref, "sample", ["studio"], [0], ["reverse"])
+    ours, reference = tmp_path / "ink/stats.json", ref / "stats.json"
+    load = compare.load_stats
+
+    def redraw(path):
+        result = load(path)
+        if path == ours:
+            # (1, 2) -> (3, 2) -> (3, 1). The two values are never equal.
+            for target, value in ((ours, 3), (reference, 1)):
+                staged = tmp_path / "next.json"
+                staged.write_text(json.dumps({"ct": {"p1": value}}))
+                staged.replace(target)
+        return result
+
+    monkeypatch.setattr(compare, "load_stats", redraw)
+    for depths, expected in [("0", 0), ("0,1", 1)]:
+        ours.write_text('{"ct": {"p1": 1}}')
+        reference.write_text('{"ct": {"p1": 2}}')
+        assert cli.main(["compare", str(tmp_path), str(ref), "--name", "sample", "--readers", "studio",
+                         "--orientations", "reverse", "--depths", depths, "--ref-stats", str(reference)]) == expected
+        report = compare.load_json(tmp_path / "compare.json")
+        assert "stats" not in report
+        assert "changed" in report["stats_note"]
+        assert report["stats_note"] in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("kind", ["missing", "file", "empty"])
