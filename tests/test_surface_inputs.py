@@ -182,3 +182,20 @@ def test_broken_metadata_link_does_not_drop_voxel_size(surface):
     opened = open_surface(root)
     assert opened.voxel_size_um == 2.4
     np.testing.assert_array_equal(opened.read(), voxels)
+
+
+@pytest.mark.parametrize("field", ["voxel_size_um", r"voxel_\u0073ize_um", "step"])
+def test_surface_metadata_rejects_duplicate_fields(surface, field):
+    root, voxels = surface
+    path = root / "surface.json"
+    key = "step" if field == "step" else "voxel_size_um"
+    path.write_text('{"%s": 2.4, "%s": 9}' % (key, field))
+    with pytest.raises(ValueError, match=f"surface.json.*duplicate.*{key}"):
+        open_surface(root)
+
+    # A field in a separate object is independent of the top-level scale.
+    path.write_text('{"voxel_size_um": 2.4, "source": {"voxel_size_um": 9}}')
+    opened = open_surface(root)
+    assert opened.voxel_size_um == 2.4
+    assert opened.meta["source"]["voxel_size_um"] == 9
+    np.testing.assert_array_equal(opened.read(), voxels)

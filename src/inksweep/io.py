@@ -170,7 +170,16 @@ def read_surface_json(folder: Path) -> dict:
     mode = _optional_mode(p)
     if mode is None or not S_ISREG(mode):
         return {}
-    meta = json.loads(p.read_text())
+
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError(f"{p}: duplicate field {key!r}")
+            fields[key] = value
+        return fields
+
+    meta = json.loads(p.read_text(), object_pairs_hook=unique_fields)
     if not isinstance(meta, dict):
         raise ValueError(f"{p}: expected a JSON object")
     return meta
