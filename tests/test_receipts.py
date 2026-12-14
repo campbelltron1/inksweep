@@ -517,3 +517,28 @@ def test_legacy_redraw_rejects_a_restored_layer(tmp_path, monkeypatch, numbered)
         compute(tmp_path, surface, cfg)
     assert layer[140, 0] == 90
     assert (stats.stat().st_mtime_ns, stats.read_bytes()) == before
+
+
+@pytest.mark.parametrize("operation", [compare, export_reference])
+def test_missing_raw_appears_during_read(tmp_path, monkeypatch, operation):
+    from inksweep import compare as comparison
+
+    out, refs = tmp_path / "maps", tmp_path / "refs"
+    raw = out / "ink/test/raw/reading"
+    pixels = np.eye(4, dtype=np.float32)
+    io.write_tif(raw / "d+01.tif", pixels)
+    args = out, refs, "sample", ["test"], [0, 1], ["reverse"]
+    assert export_reference(*args) == 1
+    assert compare(*args)["maps"][0]["note"] == "missing: ours"
+    prior, = refs.iterdir()
+    before = prior.stat()
+    quantise = comparison.quantise
+
+    def publish(data, storage):
+        io.write_tif(raw / "d+00.tif", pixels)
+        return quantise(data, storage)
+
+    monkeypatch.setattr(comparison, "quantise", publish)
+    with pytest.raises(RuntimeError, match="changed during verification"):
+        operation(*args)
+    assert list(refs.iterdir()) == [prior] and prior.stat().st_ino == before.st_ino

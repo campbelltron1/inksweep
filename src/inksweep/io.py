@@ -472,12 +472,20 @@ class MapSelection:
 
     def __init__(self, out: Path) -> None:
         self._before: dict[Path, Optional[tuple[int, int, int, int, int]]] = {}
+        self._missing: set[Path] = set()
         self.out = out
         self._first: Optional[tuple[str, Path]] = None
         self._layers: Optional[tuple[str, Path]] = None
 
+    def record_missing(self, path: Path) -> None:
+        """Remember skipped raw maps so a late arrival cannot leave a partial export."""
+        self._missing.add(path)
+
     def check_unchanged(self) -> None:
         """Recheck all selected inputs, including the ones verified before the last hash."""
+        for path in self._missing:
+            if path.is_file():
+                raise RuntimeError(f"{path}: changed during verification. Retry after writes finish")
         for path, before in self._before.items():
             if file_identity(path) != before:
                 raise RuntimeError(f"{path}: changed during verification. Retry after writes finish")

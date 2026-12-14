@@ -164,7 +164,8 @@ recomputed. If verification detects a change to the marker or a requested TIFF w
 run stops. Retry after writes finish. This check does not lock the output directory.
 Ensemble, depth mean, comparison and reference export check selected inputs for incomplete
 writes and verify any recorded digests. Comparison checks each selected raw TIFF that exists,
-even when its reference is missing. These commands recheck the file identities of selected TIFFs
+even when its reference is missing. Comparison and reference export stop if a skipped raw map
+appears during verification. These commands recheck the file identities of selected TIFFs
 and completion markers to catch changes during verification. Keep inputs stable until the command
 finishes, as these checks do not lock files. Each command rejects conflicting surface fingerprints
 among the maps it uses, including depths used only for statistics. For numbered TIFF layers, multi-page

@@ -127,6 +127,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                         selection.check(reader, side, d, raw, raw=True)
                         missing = "reference"
                     else:
+                        selection.record_missing(raw)
                         missing = "ours"
                     rows.append(MapComparison(reader, side, orientation, d, refp.name, (), float("nan"), float("nan"),
                                               float("nan"), 0.0, 1.0, False,
@@ -212,6 +213,7 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
                 if raw.is_symlink():
                     links.append(raw)
                 if not raw.is_file():
+                    selection.record_missing(raw)
                     continue
                 selection.check(reader, side, d, raw, raw=True)
                 target = dest / reference_name(name, reader, orientation, d, n_layers)
