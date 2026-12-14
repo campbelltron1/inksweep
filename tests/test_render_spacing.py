@@ -45,6 +45,27 @@ def test_render_grid_and_depth(tmp_path, scale, step, limit, mode):
             np.testing.assert_array_equal(canvas, np.broadcast_to(target[:, None, None], (5, 48, 48)))
 
 
+@pytest.mark.parametrize("ct,scale,step,xy,z", [
+    (4.8, .75, 1.5, 6.4, 7.2),
+    (9.6, 1.5, 1, 6.4, 9.6),
+    (6.4, 1, 1.5, 6.4, 9.6),
+    (3.2, .5, -3, 6.4, 9.6),
+    (6., .75, 1.6, 8., 9.6),
+])
+def test_decimal_render_pitch(tmp_path, ct, scale, step, xy, z):
+    meta = dict(renderer="inksweep.render", voxel_size_um=ct, render_scale=scale, step=step)
+    layers = np.broadcast_to(np.arange(15, dtype=np.uint8)[:, None, None], (15, 40, 60)).copy()
+    path = iox.write_zarr_layers(tmp_path / "layers.zarr", layers, attrs={"inksweep_render": meta})
+    (tmp_path / "surface.json").write_text(json.dumps(meta))
+    for source in (tmp_path, path):
+        surface = iox.open_surface(source)
+        assert surface.voxel_size_um == xy
+        assert surface.layer_spacing_um == z
+        spec = fake_spec().with_options(voxel_size_um=8., resample_tolerance=.2)
+        canvas = sweep(tmp_path, surface).canvas(spec, 0, "forward", (0, 0))
+        np.testing.assert_array_equal(canvas.numpy(), layers[5:10])
+
+
 def test_crop_keeps_layer_spacing_and_scalar_override_wins(tmp_path):
     path = render(tmp_path, 2, 2)
     for source in (tmp_path, path):

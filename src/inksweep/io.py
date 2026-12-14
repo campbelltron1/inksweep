@@ -21,6 +21,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
@@ -203,8 +204,11 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
         try:
             if isinstance(scale, bool) or isinstance(step, bool):
                 raise ValueError
-            layer_spacing = vox * abs(float(step))
-            vox = vox / float(scale)
+            # Keep decimal metadata exact until the final rounding of each pitch.
+            # For example, 4.8 / 0.75 should land on the 6.4 µm reader limit.
+            ct = Fraction(str(vox))
+            layer_spacing = float(ct * abs(Fraction(str(float(step)))))
+            vox = float(ct / Fraction(str(float(scale))))
         except (TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
             raise ValueError(f"{p}: invalid render_scale or step") from exc
         if not (0 < vox < float("inf") and 0 <= layer_spacing < float("inf")):
