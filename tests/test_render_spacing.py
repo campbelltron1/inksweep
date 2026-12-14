@@ -195,3 +195,55 @@ def test_bench_reports_effective_input_spacing(tmp_path, monkeypatch, override, 
 
     del report["voxel_size_um"], report["layer_spacing_um"]
     assert "µm" not in bench.markdown(report)
+
+
+@pytest.mark.parametrize("field,value", [("render_scale", 1), ("step", 1), ("voxel_size_um", 8)])
+def test_stale_render_metadata(tmp_path, field, value):
+    path = render(tmp_path, scale=2, step=-2)
+    sidecar = tmp_path / "surface.json"
+    meta = json.loads(sidecar.read_text())
+    sidecar.write_text(json.dumps({**meta, field: value}))
+    with pytest.raises(ValueError, match="inconsistent render spacing"):
+        iox.open_surface(tmp_path)
+    assert iox.open_surface(path).layer_spacing_um == 18.
+    assert iox.open_surface(tmp_path, voxel_size_um=9).voxel_size_um == 9.
+
+
+def test_render_spacing_with_equivalent_or_missing_manifest(tmp_path):
+    path = render(tmp_path, scale=2, step=-2)
+    sidecar = tmp_path / "surface.json"
+    # Both describe 4.5 µm per pixel and 18 µm per layer.
+    meta = dict(renderer="inksweep.render", voxel_size_um=4.5, render_scale=1, step=4, sample="renamed")
+    sidecar.write_text(json.dumps(meta))
+    assert iox.open_surface(tmp_path).meta == meta
+    sidecar.unlink()
+    for source in (tmp_path, path):
+        surface = iox.open_surface(source)
+        assert (surface.voxel_size_um, surface.layer_spacing_um) == (4.5, 18.)
+
+
+@pytest.mark.parametrize("bad", [{}, {"voxel_size_um": True}, {"voxel_size_um": "unknown"},
+                                  pytest.param({"voxel_size_um": 10**400}, id="overflow")])
+def test_render_requires_ct_pitch(tmp_path, bad):
+    malformed = dict(renderer="inksweep.render", **bad)
+    path = iox.write_zarr_layers(tmp_path / "layers.zarr", np.ones((3, 4, 5), np.uint8),
+                                 attrs={"inksweep_render": malformed})
+    side = tmp_path / "surface.json"
+    side.write_text(json.dumps(dict(renderer="inksweep.render", voxel_size_um=9)))
+    for source in (path, tmp_path):
+        with pytest.raises(ValueError, match="voxel size"):
+            iox.open_surface(source)
+        assert iox.open_surface(source, voxel_size_um=7).voxel_size_um == 7
+
+
+def test_sidecar_only_render_defaults(tmp_path):
+    iox.write_zarr_layers(tmp_path / "layers.zarr", np.ones((3, 4, 5), np.uint8))
+    side = tmp_path / "surface.json"
+    meta = dict(renderer="inksweep.render", voxel_size_um=True, voxel_um="9")
+    side.write_text(json.dumps(meta))
+    surface = iox.open_surface(tmp_path)
+    assert (surface.voxel_size_um, surface.layer_spacing_um) == (9., 9.)
+    del meta["voxel_um"]
+    side.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="voxel size"):
+        iox.open_surface(tmp_path)

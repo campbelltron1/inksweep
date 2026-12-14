@@ -165,6 +165,35 @@ def voxel_size_from_meta(meta: dict) -> Optional[float]:
     return None
 
 
+def _is_inksweep_render(meta: dict) -> bool:
+    return str(meta.get("renderer", "")).partition(" ")[0] == "inksweep.render"
+
+
+def _render_spacing(p: Path, meta: dict) -> tuple[float, float]:
+    try:
+        vox = voxel_size_from_meta({k: v for k, v in meta.items() if not isinstance(v, bool)})
+    except OverflowError as exc:
+        raise ValueError(f"{p}: render voxel size must be finite and positive") from exc
+    if vox is None or not 0 < vox < float("inf"):
+        raise ValueError(f"{p}: render voxel size must be finite and positive")
+
+    # InkSweep records the source CT pitch. Zoom changes pixels, signed step changes layers.
+    scale, step = meta.get("render_scale", 1), meta.get("step", 1)
+    try:
+        if isinstance(scale, bool) or isinstance(step, bool):
+            raise ValueError
+        # Keep decimal metadata exact until the final rounding of each pitch.
+        # For example, 4.8 / 0.75 should land on the 6.4 µm reader limit.
+        ct = Fraction(str(vox))
+        layer_spacing = float(ct * abs(Fraction(str(float(step)))))
+        vox = float(ct / Fraction(str(float(scale))))
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
+        raise ValueError(f"{p}: invalid render_scale or step") from exc
+    if not (0 < vox < float("inf") and 0 <= layer_spacing < float("inf")):
+        raise ValueError(f"{p}: invalid render spacing")
+    return vox, layer_spacing
+
+
 def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
                  name: Optional[str] = None) -> SurfaceVolume:
     """Open any supported surface volume (see module docstring). ``voxel_size_um`` overrides the metadata."""
@@ -172,6 +201,7 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
     if not p.exists():
         raise FileNotFoundError(p)
     meta: dict = {}
+    embedded: dict = {}
     if p.is_dir() and (p / "layers.zarr").exists():
         layers, embedded = _open_zarr(p / "layers.zarr")
         meta, kind = read_surface_json(p) or embedded, "contract"
@@ -195,24 +225,15 @@ def open_surface(path: str | os.PathLike, voxel_size_um: Optional[float] = None,
         raise ValueError(f"{p}: not a surface volume (layers.zarr dir, zarr, TIFF-stack dir or multi-page TIFF)")
     if len(layers.shape) != 3:
         raise ValueError(f"{p}: expected (L, H, W), got {tuple(layers.shape)}")
-    vox = voxel_size_um if voxel_size_um is not None else voxel_size_from_meta(meta)
     layer_spacing = None
-    # InkSweep records the source CT pitch. Zoom changes pixels, signed step changes layers.
-    renderer = str(meta.get("renderer", "")).partition(" ")[0]
-    if voxel_size_um is None and vox is not None and renderer == "inksweep.render":
-        scale, step = meta.get("render_scale", 1), meta.get("step", 1)
-        try:
-            if isinstance(scale, bool) or isinstance(step, bool):
-                raise ValueError
-            # Keep decimal metadata exact until the final rounding of each pitch.
-            # For example, 4.8 / 0.75 should land on the 6.4 µm reader limit.
-            ct = Fraction(str(vox))
-            layer_spacing = float(ct * abs(Fraction(str(float(step)))))
-            vox = float(ct / Fraction(str(float(scale))))
-        except (TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
-            raise ValueError(f"{p}: invalid render_scale or step") from exc
-        if not (0 < vox < float("inf") and 0 <= layer_spacing < float("inf")):
-            raise ValueError(f"{p}: invalid render spacing")
+    if voxel_size_um is None and _is_inksweep_render(meta):
+        vox, layer_spacing = _render_spacing(p, meta)
+        # A render can stop after publishing layers.zarr but before replacing surface.json.
+        if meta is not embedded and _is_inksweep_render(embedded):
+            if _render_spacing(p / "layers.zarr", embedded) != (vox, layer_spacing):
+                raise ValueError(f"{p}: inconsistent render spacing in surface.json and layers.zarr")
+    else:
+        vox = voxel_size_um if voxel_size_um is not None else voxel_size_from_meta(meta)
     stem = name or (p.name[:-5] if p.name.endswith(".zarr") else p.name)
     return SurfaceVolume(path=p, name=stem, layers=layers, kind=kind, voxel_size_um=vox, meta=meta,
                          layer_spacing_um=layer_spacing)
