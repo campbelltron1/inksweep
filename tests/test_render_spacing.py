@@ -177,3 +177,21 @@ def test_redraw_checks_selected_map_spacing_before_writing(tmp_path, side, depth
     # A different blind depth is outside this redraw, even if its map exists.
     marker.rename(marker.with_name("blind_d-01.json"))
     ens.compute(tmp_path, surface, cfg)
+
+
+@pytest.mark.parametrize("override,xy,z", [(None, 4.5, 18.0), (9.900001, 9.900001, 9.900001)])
+def test_bench_reports_effective_input_spacing(tmp_path, monkeypatch, override, xy, z):
+    from inksweep import bench
+
+    path = render(tmp_path, scale=2, step=-2)
+    monkeypatch.setattr(bench, "make_specs", lambda *args: [fake_spec()])
+    monkeypatch.setattr(bench, "resolve_checkpoints", lambda *args: ({"fake": None}, {}))
+    report = bench.bench(str(path), ["fake"], [0], [{"mode": "exact"}], str(tmp_path / "run"),
+                         ckpt_dir="", download=False, device="cpu", rows=(0, 80), voxel_um=override)
+    assert report["configs"][0]["readers"]["fake"]["maps"] == 1
+    assert report["voxel_size_um"] == xy
+    assert report["layer_spacing_um"] == z
+    assert f"{xy} µm per pixel, {z} µm per layer" in bench.markdown(report)
+
+    del report["voxel_size_um"], report["layer_spacing_um"]
+    assert "µm" not in bench.markdown(report)

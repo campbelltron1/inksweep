@@ -204,6 +204,9 @@ independently. The reader keeps the stored order even for a negative step. A zer
 supply a depth window. On other inputs, `voxel_size_um` sets both spacings. Passing `--voxel-um` to the
 reader explicitly overrides both. Use a fresh output folder when changing spacing.
 
+The benchmark reports the effective pixel and layer spacing in `bench.md` and in the
+`voxel_size_um` and `layer_spacing_um` fields of `bench.json`, including for crops.
+
 Before redrawing, `ensemble` checks the pixel and layer spacing recorded for each selected map,
 including maps used only for statistics. Repeat any `--voxel-um` override used for the sweep.
 Imported maps and older markers without spacing information cannot provide this check.
