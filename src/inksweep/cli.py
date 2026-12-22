@@ -299,8 +299,9 @@ def cmd_compare(a: argparse.Namespace) -> int:
     report = cmp.compare(a.out, a.reference, a.name, _csv(a.readers), parse_depths(a.depths),
                          orientations=_orientations(a.orientations, a.reading), reading=a.reading,
                          r_min=a.r_min, max_diff=a.max_diff, n_layers=a.layers, report_path=path)
-    stats = Path(a.out) / "ink" / "stats.json"
-    cmp.check_report_inputs(path, stats)
+    ink = Path(a.out) / "ink"
+    stats = ink / "stats.json"
+    cmp.check_report_inputs(path, stats, ink / "valid.tif", ink / "ensemble.tif")
     if a.ref_stats:
         ref_stats = Path(a.ref_stats)
         cmp.check_report_inputs(path, ref_stats)
@@ -310,7 +311,7 @@ def cmd_compare(a: argparse.Namespace) -> int:
             report["stats_note"] = str(exc)
             print(report["stats_note"], file=sys.stderr)
     if a.ref_grey:
-        report["grey_images"] = cmp.compare_images(Path(a.out) / "ink" / "grey", a.ref_grey, report_path=path)
+        report["grey_images"] = cmp.compare_images(ink / "grey", a.ref_grey, report_path=path)
         if note := report["grey_images"].get("note"):
             print(note, file=sys.stderr)
     cmp.save_report(report, path)

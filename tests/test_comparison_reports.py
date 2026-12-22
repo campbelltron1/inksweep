@@ -1177,23 +1177,24 @@ def test_compare_report_preserves_inputs(tmp_path, source, target):
 
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("table", [False, True])
-def test_compare_protects_local_stats_without_ref_stats(tmp_path, existing, table):
-    stats = tmp_path / "ink" / "stats.json"
-    stats.parent.mkdir()
-    report = tmp_path / "compare.json" if table else stats
+@pytest.mark.parametrize("filename", ["stats.json", "valid.tif", "ensemble.tif"])
+def test_compare_protects_ensemble_outputs_without_ref_stats(tmp_path, existing, table, filename):
+    output = tmp_path / "ink" / filename
+    output.parent.mkdir()
+    report = tmp_path / "compare.json" if table else output
     if table:
-        stats.symlink_to(report.with_suffix(".md"))
+        output.symlink_to(report.with_suffix(".md"))
         report.write_text("old report")
     if existing:
-        stats.write_text('{"ct": {"p1": 3}}')
+        output.write_bytes(b"original")
 
     with pytest.raises(ValueError, match="comparison report"):
         cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
                   "--depths=0", "--report", str(report)])
     if existing:
-        assert stats.read_text() == '{"ct": {"p1": 3}}'
+        assert output.read_bytes() == b"original"
     else:
-        assert not stats.exists()
+        assert not output.exists()
     if table:
         assert report.read_text() == "old report"
     else:
