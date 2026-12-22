@@ -198,6 +198,8 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
                      depths: Sequence[int], orientations: Sequence[str] = ("reverse", "forward"),
                      reading: str = "reverse", n_layers: int = 66, storages: Optional[dict] = None) -> int:
     """Write inksweep raw maps as the recipe's files (names and 8-bit encodings). Returns the number written."""
+    import os
+
     import cv2
 
     out, dest = Path(out_dir), Path(dest)
@@ -245,6 +247,16 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
             source = ensemble.map_file(out, "ensemble", side, d)
             if source.is_symlink():
                 links.append((source, f"the {side} ensemble map {source.name}"))
+
+    # Grey images use the surface name, which can differ from the export name.
+    grey = out / "ink" / "grey"
+    if grey.is_dir():
+        suffixes = tuple(f"__{depth_tag(d)}.png" for d in depths)
+        with os.scandir(grey) as images:
+            for image in images:
+                if image.is_symlink() and image.name.lower().endswith(suffixes):
+                    links.append((Path(image.path), f"the grey image {image.name}"))
+
     if links:
         targets = [target for _, target, _ in maps]
         for link, description in links:

@@ -255,24 +255,46 @@ def test_export_reference_preserves_ensemble_depths(tmp_path, side, dangling):
         np.testing.assert_array_equal(io.read_tif(source), pixels)
 
 
+@pytest.mark.parametrize("image", [
+    "preview_d-01.png", "grey/other__ct__d-01.png", "grey/other__hecate_blind__d-01.png",
+    "grey/other__ensemble__d-01.png",
+])
 @pytest.mark.parametrize("dangling", [False, True])
-def test_export_reference_preserves_linked_preview(tmp_path, dangling):
+def test_export_reference_preserves_linked_image(tmp_path, image, dangling):
     from inksweep import compare
 
     out, dest = tmp_path / "out", tmp_path / "refs"
     for d in (-1, 0):
         io.write_tif(out / f"ink/hecate/raw/blind/d{d:+03d}.tif", np.eye(4, dtype=np.float32))
-    # A blind-only export can replace the reading preview through its last reference.
-    preview = out / "ink/preview_d-01.png"
+    # The last reference can replace an image at another selected depth.
+    source = out / "ink" / image
+    source.parent.mkdir(exist_ok=True)
     target = dest / compare.reference_name("seg", "hecate", "forward", 0)
     if not dangling:
         io.write_png(target, np.zeros((4, 4, 3), dtype=np.uint8))
         before = target.read_bytes()
-    preview.symlink_to(target)
+    source.symlink_to(target)
 
-    with pytest.raises(ValueError, match="preview_d-01"):
+    with pytest.raises(ValueError, match=source.stem):
         compare.export_reference(out, dest, "seg", ["hecate"], [-1, 0], orientations=["forward"])
     assert list(dest.iterdir()) == ([] if dangling else [target])
-    assert preview.is_symlink()
+    assert source.is_symlink()
     if not dangling:
-        assert preview.read_bytes() == before
+        assert source.read_bytes() == before
+
+
+def test_export_reference_allows_output_link_beside_grey_image(tmp_path):
+    from inksweep import compare
+
+    grey = tmp_path / "ink/grey"
+    io.write_tif(tmp_path / "ink/hecate/raw/reading/d+00.tif", np.eye(4, dtype=np.float32))
+    image = grey / "seg__ct__d+00.png"
+    io.write_png(image, np.zeros((4, 4), dtype=np.uint8))
+    before = image.read_bytes()
+    target = grey / compare.reference_name("seg", "hecate", "reverse", 0)
+    target.symlink_to(image)
+
+    assert compare.export_reference(tmp_path, grey, "seg", ["hecate"], [0]) == 1
+    assert image.read_bytes() == before
+    assert not target.is_symlink()
+    np.testing.assert_array_equal(compare.read_reference(target), np.eye(4, dtype=np.uint8) * 255)
