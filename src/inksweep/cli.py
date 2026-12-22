@@ -295,13 +295,14 @@ def cmd_ensemble(a: argparse.Namespace) -> int:
 def cmd_compare(a: argparse.Namespace) -> int:
     from . import compare as cmp
 
-    path = Path(a.report) if a.report else Path(a.out) / "compare.json"
+    out = Path(a.out)
+    path = Path(a.report) if a.report else out / "compare.json"
     report = cmp.compare(a.out, a.reference, a.name, _csv(a.readers), parse_depths(a.depths),
                          orientations=_orientations(a.orientations, a.reading), reading=a.reading,
                          r_min=a.r_min, max_diff=a.max_diff, n_layers=a.layers, report_path=path)
-    ink = Path(a.out) / "ink"
+    ink = out / "ink"
     stats = ink / "stats.json"
-    cmp.check_report_inputs(path, stats, ink / "valid.tif", ink / "ensemble.tif")
+    cmp.check_report_inputs(path, out / "ink.json", stats, ink / "valid.tif", ink / "ensemble.tif")
     if a.ref_stats:
         ref_stats = Path(a.ref_stats)
         cmp.check_report_inputs(path, ref_stats)

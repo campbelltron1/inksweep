@@ -1178,12 +1178,12 @@ def test_compare_report_preserves_inputs(tmp_path, source, target):
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("table", [False, True])
 @pytest.mark.parametrize("filename", [
-    "stats.json", "valid.tif", "ensemble.tif",
-    "ensemble/d-02.tif", "ensemble/blind/d-02.tif", "preview_d-02.png",
+    "ink.json", "ink/stats.json", "ink/valid.tif", "ink/ensemble.tif",
+    "ink/ensemble/d-02.tif", "ink/ensemble/blind/d-02.tif", "ink/preview_d-02.png",
 ])
-def test_compare_protects_ensemble_outputs_without_ref_stats(tmp_path, existing, table, filename):
-    output = tmp_path / "ink" / filename
-    output.parent.mkdir(parents=True)
+def test_compare_protects_sweep_outputs_without_ref_stats(tmp_path, existing, table, filename):
+    output = tmp_path / filename
+    output.parent.mkdir(parents=True, exist_ok=True)
     report = tmp_path / "compare.json" if table else output
     if table:
         output.symlink_to(report.with_suffix(".md"))
