@@ -167,7 +167,8 @@ writes and verify any recorded digests. Comparison checks each selected raw TIFF
 even when its reference is missing. Comparison and reference export stop if a skipped raw map
 appears during verification. Reference export checks links from selected raw maps, calibrated
 maps and completion markers, plus `ink.json`, `ink/stats.json`, `ink/valid.tif` and
-`ink/ensemble.tif`. If a link goes through a reference file that export would replace, export
+`ink/ensemble.tif`. It checks both reading and blind ensemble TIFFs at each selected depth,
+even for a single orientation. If a link goes through a file that export would replace, export
 stops before writing any references. These commands recheck the file identities of selected TIFFs
 and completion markers to catch changes during verification. Keep inputs stable until the command
 finishes, as these checks do not lock files. Each command rejects conflicting surface fingerprints

@@ -228,3 +228,28 @@ def test_export_reference_preserves_sweep_files(tmp_path, kind, link):
         assert compare.export_reference(*args) == 2
         assert not target.samefile(source)
     assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("side", ["reading", "blind"])
+@pytest.mark.parametrize("dangling", [False, True])
+def test_export_reference_preserves_ensemble_depths(tmp_path, side, dangling):
+    from inksweep import compare, ensemble
+
+    out, dest = tmp_path / "out", tmp_path / "refs"
+    pixels = np.eye(4, dtype=np.float32)
+    for d in (0, 1):
+        io.write_tif(out / f"ink/test/raw/reading/d{d:+03d}.tif", pixels)
+    # Even a reading-only export can replace the blind ensemble at a different depth.
+    source = ensemble.map_file(out, "ensemble", side, 0)
+    source.parent.mkdir(parents=True)
+    target = dest / compare.reference_name("seg", "test", "reverse", 1)
+    if not dangling:
+        io.write_tif(target, pixels)
+    source.symlink_to(target)
+
+    with pytest.raises(ValueError, match="ensemble"):
+        compare.export_reference(out, dest, "seg", ["test"], [0, 1], orientations=["reverse"])
+    assert list(dest.iterdir()) == ([] if dangling else [target])
+    assert source.is_symlink()
+    if not dangling:
+        np.testing.assert_array_equal(io.read_tif(source), pixels)
