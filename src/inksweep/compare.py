@@ -32,6 +32,7 @@ from unicodedata import normalize
 
 import numpy as np
 
+from . import ensemble
 from . import io as iox
 from ._paths import check_publication
 from .tiling import depth_tag
@@ -386,7 +387,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 refp = references[reader, orientation, d]
                 if report_path is not None:
                     marker = out / "ink" / reader / ".done" / f"{side}_{depth_tag(d)}.json"
-                    check_report_inputs(report_path, raw, refp, marker)
+                    check_report_inputs(report_path, raw, refp, marker, ensemble.map_file(out, reader, side, d))
                 if not raw.is_file() or not refp.is_file():
                     rows.append(MapComparison(reader, side, orientation, d, refp.name, (), float("nan"), float("nan"),
                                               float("nan"), 0.0, 1.0, False,
