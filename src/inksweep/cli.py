@@ -310,10 +310,16 @@ def cmd_compare(a: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             report["stats_note"] = str(exc)
             print(report["stats_note"], file=sys.stderr)
+    grey = ink / "grey"
     if a.ref_grey:
-        report["grey_images"] = cmp.compare_images(ink / "grey", a.ref_grey, report_path=path)
+        report["grey_images"] = cmp.compare_images(grey, a.ref_grey, report_path=path)
         if note := report["grey_images"].get("note"):
             print(note, file=sys.stderr)
+    # The optional reference directory may cover only part of the local sweep.
+    if grey.is_dir():
+        for image in grey.iterdir():
+            if image.suffix.lower() == ".png":
+                cmp.check_report_inputs(path, image)
     cmp.save_report(report, path)
     # File warnings have already gone to stderr.
     print(cmp.markdown_table(report, limit=20, include_file_notes=False))

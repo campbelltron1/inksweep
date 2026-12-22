@@ -1204,6 +1204,48 @@ def test_compare_protects_ensemble_outputs_without_ref_stats(tmp_path, existing,
         assert not report.with_suffix(".md").exists()
 
 
+@pytest.mark.parametrize("reference", ["omitted", "empty", "partial"])
+@pytest.mark.parametrize("table", [False, True])
+def test_compare_protects_unmatched_grey_png(tmp_path, reference, table):
+    grey = tmp_path / "ink" / "grey"
+    grey.mkdir(parents=True)
+    image = grey / "sample__ct__d+00.png"
+    report = tmp_path / "report.json" if table else image
+    if table:
+        report.write_text("old report")
+        image.symlink_to(report.with_suffix(".md"))
+    image.write_bytes(b"original")
+    args = ["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+            "--depths=0", "--report", str(report)]
+    if reference != "omitted":
+        ref = tmp_path / "reference"
+        ref.mkdir()
+        if reference == "partial":
+            (ref / "other.png").touch()
+        args.extend(["--ref-grey", str(ref)])
+
+    with pytest.raises(ValueError, match="comparison report"):
+        cli.main(args)
+    assert image.read_bytes() == b"original"
+    if table:
+        assert report.read_text() == "old report"
+    else:
+        assert not report.with_suffix(".md").exists()
+
+
+def test_compare_allows_report_beside_grey_png(tmp_path):
+    grey = tmp_path / "ink" / "grey"
+    grey.mkdir(parents=True)
+    image = grey / "sample__ct__d+00.png"
+    image.write_bytes(b"original")
+    report = image.with_suffix(".json")
+    assert cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+                     "--depths=0", "--report", str(report)]) == 1
+    assert "grey_images" not in compare.load_json(report)
+    assert report.with_suffix(".md").is_file()
+    assert image.read_bytes() == b"original"
+
+
 def test_compare_allows_report_beside_ensemble_map(tmp_path):
     folder = tmp_path / "ink" / "ensemble"
     folder.mkdir(parents=True)

@@ -266,6 +266,8 @@ At each selected depth this protection also covers both ensemble TIFFs (reading 
 and the preview PNG, even when comparing only one orientation.
 Even without `--ref-stats`, `compare` prevents either report file from replacing or creating
 `ink/valid.tif`, `ink/ensemble.tif` or `ink/stats.json`.
+Both report files also avoid overwriting existing `ink/grey/*.png` images, even when
+`--ref-grey` is omitted or has no matching image.
 The `.md` suffix is reserved for the table. Both files replace existing links without writing through them.
 If the table rename fails, InkSweep tries to restore the previous JSON or remove a newly created one.
 A failed restore reports the backup path. The two renames are separate, so rerun after a crash.
