@@ -1130,7 +1130,7 @@ def test_optional_grey_reports_unavailable_references(tmp_path, capsys, kind):
     assert note in (tmp_path / "compare.md").read_text()
 
 
-@pytest.mark.parametrize("source", ["raw", "reference", "stats", "ref_stats", "grey", "ref_grey"])
+@pytest.mark.parametrize("source", ["raw", "marker", "reference", "stats", "ref_stats", "grey", "ref_grey"])
 @pytest.mark.parametrize("target", ["direct", "table"])
 def test_compare_report_preserves_inputs(tmp_path, source, target):
     import cv2
@@ -1149,7 +1149,10 @@ def test_compare_report_preserves_inputs(tmp_path, source, target):
         path.parent.mkdir()
         assert cv2.imwrite(str(path), pixels)
 
-    inputs = dict(raw=raw, reference=next(ref.glob("*.tif")), stats=stats, ref_stats=ref_stats,
+    marker = ink / "studio" / ".done" / "reading_d+00.json"
+    marker.parent.mkdir()
+    marker.write_text('{"reader": "studio", "depth": 0, "side": "reading"}')
+    inputs = dict(raw=raw, marker=marker, reference=next(ref.glob("*.tif")), stats=stats, ref_stats=ref_stats,
                   grey=grey, ref_grey=ref_grey)
     victim = inputs[source]
     report = victim
@@ -1188,16 +1191,17 @@ def test_compare_report_can_replace_separate_links(tmp_path, link):
 
 
 @pytest.mark.parametrize("dangling", [False, True])
-def test_compare_report_cannot_create_missing_input(tmp_path, dangling):
-    raw = tmp_path / "ink" / "studio" / "raw" / "reading" / "d+00.tif"
+@pytest.mark.parametrize("source", ["raw/reading/d+00.tif", ".done/reading_d+00.json"])
+def test_compare_report_cannot_create_missing_input(tmp_path, dangling, source):
+    path = tmp_path / "ink" / "studio" / source
     if dangling:
-        raw.parent.mkdir(parents=True)
-        raw.symlink_to(tmp_path / "compare.md")
-    args = [] if dangling else ["--report", str(raw)]
+        path.parent.mkdir(parents=True)
+        path.symlink_to(tmp_path / "compare.md")
+    args = [] if dangling else ["--report", str(path)]
     with pytest.raises(ValueError, match="comparison report"):
         cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
                   "--orientations", "reverse", "--depths=0", *args])
-    assert not raw.exists()
+    assert not path.exists()
     assert not (tmp_path / "compare.json").exists()
 
 

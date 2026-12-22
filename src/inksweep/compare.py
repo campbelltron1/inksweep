@@ -385,7 +385,8 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
                 refp = references[reader, orientation, d]
                 if report_path is not None:
-                    check_report_inputs(report_path, raw, refp)
+                    marker = out / "ink" / reader / ".done" / f"{side}_{depth_tag(d)}.json"
+                    check_report_inputs(report_path, raw, refp, marker)
                 if not raw.is_file() or not refp.is_file():
                     rows.append(MapComparison(reader, side, orientation, d, refp.name, (), float("nan"), float("nan"),
                                               float("nan"), 0.0, 1.0, False,
