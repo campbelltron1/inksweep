@@ -191,3 +191,35 @@ def test_export_reference_preserves_linked_raw_inputs(tmp_path, case):
         assert other.is_symlink() and not other.exists()
     else:
         assert other.read_bytes() == external.read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["marker", "map"])
+@pytest.mark.parametrize("link", ["input", "output", "hardlink"])
+def test_export_reference_preserves_sweep_files(tmp_path, kind, link):
+    from inksweep import compare, ensemble
+
+    out, dest = tmp_path / "out", tmp_path / "refs"
+    pixels = np.eye(4, dtype=np.float32)
+    for side in ("reading", "blind"):
+        io.write_tif(out / f"ink/test/raw/{side}/d+00.tif", pixels)
+    marker = io.write_json(io.receipt_path(out, "test", "reading", 0), {"depth": 0})
+    calibrated = io.write_tif(ensemble.map_file(out, "test", "reading", 0), pixels)
+    source = marker if kind == "marker" else calibrated
+    before = source.read_bytes()
+    dest.mkdir()
+    target = dest / compare.reference_name("seg", "test", "forward", 0)
+    args = out, dest, "seg", ["test"], [0]
+    if link == "input":
+        source.rename(target)
+        source.symlink_to(target)
+        with pytest.raises(ValueError, match="reference export"):
+            compare.export_reference(*args)
+        assert list(dest.iterdir()) == [target]  # No earlier reverse export either.
+    else:
+        if link == "output":
+            target.symlink_to(source)
+        else:
+            target.hardlink_to(source)
+        assert compare.export_reference(*args) == 2
+        assert not target.samefile(source)
+    assert source.read_bytes() == before

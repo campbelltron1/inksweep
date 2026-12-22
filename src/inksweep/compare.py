@@ -25,6 +25,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from . import ensemble
 from . import io as iox
 from ._paths import check_publication
 from .tiling import depth_tag
@@ -210,8 +211,12 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
             side = "reading" if orientation == reading else "blind"
             for d in depths:
                 raw = out / "ink" / reader / "raw" / side / f"{depth_tag(d)}.tif"
-                if raw.is_symlink():
-                    links.append(raw)
+                marker = iox.receipt_path(out, reader, side, d)
+                calibrated = ensemble.map_file(out, reader, side, d)
+                for source, description in ((raw, "a raw map"), (marker, "a completion marker"),
+                                            (calibrated, "a calibrated map")):
+                    if source.is_symlink():
+                        links.append((source, description))
                 if not raw.is_file():
                     selection.record_missing(raw)
                     continue
@@ -226,8 +231,8 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     # Even a skipped, dangling input can start pointing at an exported map.
     if links:
         targets = [target for _, target, _ in maps]
-        for link in links:
-            check_publication(targets, link, "a raw map", operation="reference export", include_missing=True)
+        for link, description in links:
+            check_publication(targets, link, description, operation="reference export", include_missing=True)
 
     # Finish every read and encode before replacing any existing reference.
     # Stage on the destination filesystem and hold only one map in memory.
