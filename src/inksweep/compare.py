@@ -236,8 +236,11 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
         source = out / "ink" / filename
         if source.is_symlink():
             links.append((source, f"the ensemble output ink/{filename}"))
-    # Both sides share the selected depths, even for a single-orientation export.
+    # Previews and both ensemble maps are shared even for a single-orientation export.
     for d in depths:
+        preview = out / "ink" / f"preview_{depth_tag(d)}.png"
+        if preview.is_symlink():
+            links.append((preview, f"the ensemble preview {preview.name}"))
         for side in ("reading", "blind"):
             source = ensemble.map_file(out, "ensemble", side, d)
             if source.is_symlink():

@@ -253,3 +253,26 @@ def test_export_reference_preserves_ensemble_depths(tmp_path, side, dangling):
     assert source.is_symlink()
     if not dangling:
         np.testing.assert_array_equal(io.read_tif(source), pixels)
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_export_reference_preserves_linked_preview(tmp_path, dangling):
+    from inksweep import compare
+
+    out, dest = tmp_path / "out", tmp_path / "refs"
+    for d in (-1, 0):
+        io.write_tif(out / f"ink/hecate/raw/blind/d{d:+03d}.tif", np.eye(4, dtype=np.float32))
+    # A blind-only export can replace the reading preview through its last reference.
+    preview = out / "ink/preview_d-01.png"
+    target = dest / compare.reference_name("seg", "hecate", "forward", 0)
+    if not dangling:
+        io.write_png(target, np.zeros((4, 4, 3), dtype=np.uint8))
+        before = target.read_bytes()
+    preview.symlink_to(target)
+
+    with pytest.raises(ValueError, match="preview_d-01"):
+        compare.export_reference(out, dest, "seg", ["hecate"], [-1, 0], orientations=["forward"])
+    assert list(dest.iterdir()) == ([] if dangling else [target])
+    assert preview.is_symlink()
+    if not dangling:
+        assert preview.read_bytes() == before
