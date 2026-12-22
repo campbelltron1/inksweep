@@ -232,6 +232,10 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
     manifest = out / "ink.json"
     if manifest.is_symlink():
         links.append((manifest, "the ink.json manifest"))
+    for filename in ("stats.json", "valid.tif", "ensemble.tif"):
+        source = out / "ink" / filename
+        if source.is_symlink():
+            links.append((source, f"the ensemble output ink/{filename}"))
     if links:
         targets = [target for _, target, _ in maps]
         for link, description in links:
