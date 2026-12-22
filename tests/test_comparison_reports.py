@@ -1177,10 +1177,13 @@ def test_compare_report_preserves_inputs(tmp_path, source, target):
 
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("table", [False, True])
-@pytest.mark.parametrize("filename", ["stats.json", "valid.tif", "ensemble.tif"])
+@pytest.mark.parametrize("filename", [
+    "stats.json", "valid.tif", "ensemble.tif",
+    "ensemble/d-02.tif", "ensemble/blind/d-02.tif", "preview_d-02.png",
+])
 def test_compare_protects_ensemble_outputs_without_ref_stats(tmp_path, existing, table, filename):
     output = tmp_path / "ink" / filename
-    output.parent.mkdir()
+    output.parent.mkdir(parents=True)
     report = tmp_path / "compare.json" if table else output
     if table:
         output.symlink_to(report.with_suffix(".md"))
@@ -1190,7 +1193,7 @@ def test_compare_protects_ensemble_outputs_without_ref_stats(tmp_path, existing,
 
     with pytest.raises(ValueError, match="comparison report"):
         cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
-                  "--depths=0", "--report", str(report)])
+                  "--depths=0,-2", "--orientations", "reading", "--report", str(report)])
     if existing:
         assert output.read_bytes() == b"original"
     else:
@@ -1199,6 +1202,19 @@ def test_compare_protects_ensemble_outputs_without_ref_stats(tmp_path, existing,
         assert report.read_text() == "old report"
     else:
         assert not report.with_suffix(".md").exists()
+
+
+def test_compare_allows_report_beside_ensemble_map(tmp_path):
+    folder = tmp_path / "ink" / "ensemble"
+    folder.mkdir(parents=True)
+    other = folder / "d+01.tif"
+    other.write_bytes(b"another depth")
+    report = folder / "d+00.json"
+    assert cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+                     "--depths=0", "--report", str(report)]) == 1
+    assert compare.load_json(report)["summary"]["missing"] > 0
+    assert report.with_suffix(".md").is_file()
+    assert other.read_bytes() == b"another depth"
 
 
 @pytest.mark.parametrize("link", ["symlink", "hardlink"])

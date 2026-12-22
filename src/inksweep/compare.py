@@ -371,6 +371,12 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
     _check_reference_aliases(Path(out_dir), Path(reference_dir), name, readers, depths, orientations, reading,
                              n_layers, exporting=False)
     out, ref_dir = Path(out_dir), Path(reference_dir)
+    if report_path is not None:
+        # Ensemble products are shared across readers, even for a single-orientation comparison.
+        for d in depths:
+            check_report_inputs(report_path, ensemble.map_file(out, "ensemble", "reading", d),
+                                ensemble.map_file(out, "ensemble", "blind", d),
+                                out / "ink" / f"preview_{depth_tag(d)}.png")
     # A reference export replaces maps one at a time. Check the whole selection
     # across the read loop, including files that were missing at the start.
     references = {(reader, orientation, d): ref_dir / reference_name(name, reader, orientation, d, n_layers)
