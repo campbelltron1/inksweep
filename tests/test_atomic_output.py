@@ -193,7 +193,7 @@ def test_export_reference_preserves_linked_raw_inputs(tmp_path, case):
         assert other.read_bytes() == external.read_bytes()
 
 
-@pytest.mark.parametrize("kind", ["marker", "map"])
+@pytest.mark.parametrize("kind", ["marker", "map", "manifest"])
 @pytest.mark.parametrize("link", ["input", "output", "hardlink"])
 def test_export_reference_preserves_sweep_files(tmp_path, kind, link):
     from inksweep import compare, ensemble
@@ -204,7 +204,8 @@ def test_export_reference_preserves_sweep_files(tmp_path, kind, link):
         io.write_tif(out / f"ink/test/raw/{side}/d+00.tif", pixels)
     marker = io.write_json(io.receipt_path(out, "test", "reading", 0), {"depth": 0})
     calibrated = io.write_tif(ensemble.map_file(out, "test", "reading", 0), pixels)
-    source = marker if kind == "marker" else calibrated
+    manifest = io.write_json(out / "ink.json", {"schema": "inksweep/ink/1"})
+    source = {"marker": marker, "map": calibrated, "manifest": manifest}[kind]
     before = source.read_bytes()
     dest.mkdir()
     target = dest / compare.reference_name("seg", "test", "forward", 0)

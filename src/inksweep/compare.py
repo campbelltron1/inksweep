@@ -229,6 +229,9 @@ def export_reference(out_dir: str | Path, dest: str | Path, name: str, readers: 
         return 0
 
     # Even a skipped, dangling input can start pointing at an exported map.
+    manifest = out / "ink.json"
+    if manifest.is_symlink():
+        links.append((manifest, "the ink.json manifest"))
     if links:
         targets = [target for _, target, _ in maps]
         for link, description in links:
