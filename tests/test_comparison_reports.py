@@ -1175,6 +1175,31 @@ def test_compare_report_preserves_inputs(tmp_path, source, target):
         assert not report.with_suffix(".md").exists()
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("table", [False, True])
+def test_compare_protects_local_stats_without_ref_stats(tmp_path, existing, table):
+    stats = tmp_path / "ink" / "stats.json"
+    stats.parent.mkdir()
+    report = tmp_path / "compare.json" if table else stats
+    if table:
+        stats.symlink_to(report.with_suffix(".md"))
+        report.write_text("old report")
+    if existing:
+        stats.write_text('{"ct": {"p1": 3}}')
+
+    with pytest.raises(ValueError, match="comparison report"):
+        cli.main(["compare", str(tmp_path), str(tmp_path), "--name", "sample", "--readers", "studio",
+                  "--depths=0", "--report", str(report)])
+    if existing:
+        assert stats.read_text() == '{"ct": {"p1": 3}}'
+    else:
+        assert not stats.exists()
+    if table:
+        assert report.read_text() == "old report"
+    else:
+        assert not report.with_suffix(".md").exists()
+
+
 @pytest.mark.parametrize("link", ["symlink", "hardlink"])
 def test_compare_report_can_replace_separate_links(tmp_path, link):
     ink = tmp_path / "ink"

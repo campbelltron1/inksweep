@@ -262,6 +262,7 @@ If a reference model is named `ct` or `ensemble`, its differences appear under `
 
 For `compare` and `compare-render`, `--report cmp.json` writes JSON to `cmp.json` and a Markdown table to `cmp.md`.
 For each selected raw map, `compare` also protects the calibrated TIFF and resume marker, even if either is missing.
+Neither report file can replace or create `ink/stats.json`, even when you omit `--ref-stats`.
 The `.md` suffix is reserved for the table. Both files replace existing links without writing through them.
 If the table rename fails, InkSweep tries to restore the previous JSON or remove a newly created one.
 A failed restore reports the backup path. The two renames are separate, so rerun after a crash.

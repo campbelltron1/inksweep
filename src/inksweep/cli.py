@@ -299,11 +299,13 @@ def cmd_compare(a: argparse.Namespace) -> int:
     report = cmp.compare(a.out, a.reference, a.name, _csv(a.readers), parse_depths(a.depths),
                          orientations=_orientations(a.orientations, a.reading), reading=a.reading,
                          r_min=a.r_min, max_diff=a.max_diff, n_layers=a.layers, report_path=path)
+    stats = Path(a.out) / "ink" / "stats.json"
+    cmp.check_report_inputs(path, stats)
     if a.ref_stats:
-        sources = Path(a.out) / "ink" / "stats.json", Path(a.ref_stats)
-        cmp.check_report_inputs(path, *sources)
+        ref_stats = Path(a.ref_stats)
+        cmp.check_report_inputs(path, ref_stats)
         try:
-            report["stats"] = cmp.compare_stats_files(*sources)
+            report["stats"] = cmp.compare_stats_files(stats, ref_stats)
         except (OSError, ValueError) as exc:
             report["stats_note"] = str(exc)
             print(report["stats_note"], file=sys.stderr)
