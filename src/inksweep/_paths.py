@@ -63,13 +63,18 @@ def check_publication(outputs: Sequence[Path], source: Path, description: str, *
         return
     entries: set[Path] = set()
     resolve_path(source, parents=set(), entries=entries)
+    # Only matching entry names need a filesystem lookup. Keep every occurrence
+    # along the link chain, including the same name in different directories.
+    by_name: dict[str, list[Path]] = {}
+    for entry in entries:
+        by_name.setdefault(normalize("NFD", entry.name).casefold(), []).append(entry)
     for output in outputs:
+        matches = by_name.get(normalize("NFD", output.name).casefold())
+        if not matches:
+            continue
         # Atomic publication replaces the final entry itself, including a symlink.
         destination = output.parent.resolve() / output.name
-        name = normalize("NFD", destination.name).casefold()
-        for entry in entries:
-            if normalize("NFD", entry.name).casefold() != name:
-                continue
+        for entry in matches:
             try:
                 if entry.parent != destination.parent and not entry.parent.samefile(destination.parent):
                     continue
