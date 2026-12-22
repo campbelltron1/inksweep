@@ -1322,6 +1322,37 @@ def test_render_report_preserves_mesh(tmp_path, target):
     assert cli.main(["compare-render", str(tmp_path), str(tmp_path), "--report", str(tmp_path / "ok.json")]) == 0
 
 
+def test_render_report_checks_shared_layer_path_once(tmp_path, monkeypatch):
+    layers = tmp_path.resolve() / "layers"
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    layers.symlink_to(storage, target_is_directory=True)
+    for i in range(12):
+        tifffile.imwrite(layers / f"{i:02d}.tif", np.eye(4, dtype=np.uint8))
+    surface = compare.iox.open_surface(tmp_path)
+    report = tmp_path / "result.json"
+
+    traversals = []
+    readlink = type(layers).readlink
+
+    def record(path):
+        if path == layers:
+            traversals.append(path)
+        return readlink(path)
+
+    monkeypatch.setattr(type(layers), "readlink", record)
+    compare._check_render_report(report, surface)
+    assert traversals == [layers]
+
+    # A late layer can still depend on the Markdown output through a link.
+    last = layers / "11.tif"
+    table = report.with_suffix(".md")
+    last.rename(table)
+    last.symlink_to(table)
+    with pytest.raises(ValueError, match=r"would replace a comparison input: .*result\.md"):
+        compare._check_render_report(report, surface)
+
+
 @pytest.mark.parametrize("target", ["first", "second", "table", "layer", "new", "metadata",
                                     "layer_link", "zarr", "contract", "marker", "shadow"])
 def test_render_report_preserves_inputs(tmp_path, target):

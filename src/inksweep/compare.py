@@ -874,7 +874,13 @@ def _check_render_report(report: Path, surface: iox.SurfaceVolume) -> None:
         files = surface.layers.files
         # These markers take precedence over TIFFs when opening the surface.
         check_report_inputs(report, root / "layers.zarr", root / ".zgroup", root / ".zarray",
-                            root / "zarr.json", *files)
+                            root / "zarr.json", files[0])
+        # The first layer covers the shared directory, including a layers/ symlink.
+        # Only a link can lead from another numbered TIFF to a .json or .md file.
+        json_report = report.suffix.casefold() == ".json"
+        for layer in files[1:]:
+            if not json_report or layer.is_symlink():
+                check_report_inputs(report, layer)
         # A new numbered TIFF also changes the stack. At the top level it can
         # even hide an entire nested layers/ directory on the next open.
         if iox.LAYER_FILE.match(report.name) and report.parent.is_dir():
