@@ -782,7 +782,10 @@ def _save_report(report: dict, path: Path, table: str) -> None:
             # An interrupt may arrive on either side of a successful rename.
             if not data.exists() and text.exists():
                 try:
-                    if not samestat(path.lstat(), staged):
+                    # A second writer may have edited the published file in place.
+                    current = path.lstat()
+                    if (not samestat(current, staged) or current.st_size != staged.st_size
+                            or current.st_mtime_ns != staged.st_mtime_ns):
                         raise OSError("JSON destination changed after publication")
                     if previous is None:
                         path.unlink()

@@ -1,5 +1,6 @@
 import json
 import math
+import os
 
 import numpy as np
 import pytest
@@ -1648,6 +1649,44 @@ def test_report_retains_previous_json_if_restoring_it_fails(tmp_path, monkeypatc
         compare._save_report({}, path, "new")
     backup, = (p for p in tmp_path.rglob("*") if p.is_file() and p.read_bytes() == b"prior")
     assert any(str(backup) in note for note in exc.value.__notes__)
+
+
+@pytest.mark.parametrize("prior", [False, True])
+@pytest.mark.parametrize("change", ["replace", "resize", "rewrite"])
+def test_report_rollback_preserves_another_writers_json(tmp_path, monkeypatch, prior, change):
+    path = tmp_path / "cmp.json"
+    table = path.with_suffix(".md")
+    if prior:
+        path.write_bytes(b"prior")
+    table.write_bytes(b"old table")
+    replace = type(path).replace
+    other = b'{"other": true}' if change == "resize" else b"42" + os.linesep.encode()
+
+    def fail(src, dest):
+        if dest != table:
+            return replace(src, dest)
+        staged = path.stat()
+        target = tmp_path / "other" if change == "replace" else path
+        target.write_bytes(other)
+        # Vary one property at a time, even on filesystems with coarse timestamps.
+        mtime = staged.st_mtime_ns + (2_000_000_000 if change == "rewrite" else 0)
+        os.utime(target, ns=(staged.st_atime_ns, mtime))
+        if target != path:
+            replace(target, path)
+        raise PermissionError("table busy")
+
+    monkeypatch.setattr(type(path), "replace", fail)
+    with pytest.raises(PermissionError, match="table busy") as exc:
+        compare._save_report({}, path, "new")
+    assert path.read_bytes() == other
+    assert table.read_bytes() == b"old table"
+    note, = exc.value.__notes__
+    assert "JSON destination changed" in note
+    if prior:
+        backup, = tmp_path.rglob("previous")
+        assert str(backup) in note and backup.read_bytes() == b"prior"
+    else:
+        assert set(tmp_path.iterdir()) == {path, table}
 
 
 @pytest.mark.parametrize("committed", [False, True])
