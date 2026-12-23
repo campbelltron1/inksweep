@@ -616,6 +616,43 @@ def test_grey_image_arrival_during_comparison(tmp_path, monkeypatch, addition):
         assert "changed" in report["note"]
 
 
+def test_grey_images_check_shared_directory_once_per_selection(tmp_path, monkeypatch):
+    ours, ref = tmp_path.resolve() / "ours", tmp_path / "ref"
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    ours.symlink_to(storage, target_is_directory=True)
+    ref.mkdir()
+    for name in ("a.png", "b.png", "c.png"):
+        (ref / name).touch()
+
+    traversals = []
+    readlink = type(ours).readlink
+
+    def record(path):
+        if path == ours:
+            traversals.append(path)
+        return readlink(path)
+
+    monkeypatch.setattr(type(ours), "readlink", record)
+    report = tmp_path / "report.json"
+    rows = compare.compare_images(ours, ref, report_path=report)["images"]
+    assert [row["note"] for row in rows] == ["missing in ours"] * 3
+    assert traversals == [ours, ours]
+
+    # A missing image can become a link to the table between selections.
+    original = compare._compare_image
+
+    def publish(mine, reference):
+        result = original(mine, reference)
+        if mine.name == "c.png":
+            mine.symlink_to(report.with_suffix(".md"))
+        return result
+
+    monkeypatch.setattr(compare, "_compare_image", publish)
+    with pytest.raises(ValueError, match=r"would replace a comparison input: .*report\.md"):
+        compare.compare_images(ours, ref, report_path=report)
+
+
 def test_nested_images_match_relative_paths(tmp_path):
     import cv2
 

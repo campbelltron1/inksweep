@@ -22,7 +22,7 @@ import math
 import shutil
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from itertools import combinations
+from itertools import chain, combinations
 from operator import index
 from os.path import samestat
 from pathlib import Path
@@ -437,8 +437,19 @@ def compare_images(ours_dir: str | Path, reference_dir: str | Path, pattern: str
     def pairs() -> list[tuple[Path, Path]]:
         selected = [(ours / ref.relative_to(reference), ref) for ref in sorted(reference.glob(pattern))]
         if report_path is not None:
-            for mine, ref in selected:
-                check_report_inputs(report_path, mine, ref)
+            # Recheck each directory after the reads, in case a redraw changed a link.
+            # Within one selection only a linked PNG can lead to a JSON or Markdown output
+            # once we have checked the route to its directory.
+            checked: set[Path] = set()
+            json_report = report_path.suffix.casefold() == ".json"
+            for image in chain.from_iterable(selected):
+                parent = image.parent
+                if (json_report and image.suffix.casefold() == ".png" and parent in checked
+                        and not image.is_symlink()):
+                    continue
+                check_report_inputs(report_path, image)
+                if parent not in checked and parent.is_dir():
+                    checked.add(parent)
         return selected
 
     selected = pairs()
