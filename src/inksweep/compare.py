@@ -372,11 +372,28 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                              n_layers, exporting=False)
     out, ref_dir = Path(out_dir), Path(reference_dir)
     if report_path is not None:
+        names = {normalize("NFD", p.name).casefold() for p in (report_path, report_path.with_suffix(".md"))}
+        checked: set[Path] = set()
+        reused: set[Path] = set()
+
+        def check_maps(*paths: Path) -> None:
+            for path in paths:
+                parent = path.parent
+                # The first map checks the route to its directory. Later links and
+                # matching names (including missing completion markers) still need a full check.
+                if (parent in checked and normalize("NFD", path.name).casefold() not in names
+                        and not path.is_symlink()):
+                    reused.add(parent)
+                    continue
+                check_report_inputs(report_path, path)
+                if parent not in checked and parent.is_dir():
+                    checked.add(parent)
+
         # Ensemble products are shared across readers, even for a single-orientation comparison.
         for d in depths:
-            check_report_inputs(report_path, ensemble.map_file(out, "ensemble", "reading", d),
-                                ensemble.map_file(out, "ensemble", "blind", d),
-                                out / "ink" / f"preview_{depth_tag(d)}.png")
+            check_maps(ensemble.map_file(out, "ensemble", "reading", d),
+                       ensemble.map_file(out, "ensemble", "blind", d),
+                       out / "ink" / f"preview_{depth_tag(d)}.png")
     # A reference export replaces maps one at a time. Check the whole selection
     # across the read loop, including files that were missing at the start.
     references = {(reader, orientation, d): ref_dir / reference_name(name, reader, orientation, d, n_layers)
@@ -393,7 +410,7 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
                 refp = references[reader, orientation, d]
                 if report_path is not None:
                     marker = out / "ink" / reader / ".done" / f"{side}_{depth_tag(d)}.json"
-                    check_report_inputs(report_path, raw, refp, marker, ensemble.map_file(out, reader, side, d))
+                    check_maps(raw, refp, marker, ensemble.map_file(out, reader, side, d))
                 if not raw.is_file() or not refp.is_file():
                     rows.append(MapComparison(reader, side, orientation, d, refp.name, (), float("nan"), float("nan"),
                                               float("nan"), 0.0, 1.0, False,
@@ -413,6 +430,9 @@ def compare(out_dir: str | Path, reference_dir: str | Path, name: str, readers: 
     for path, stamp in before.items():
         if _reference_stamp(path) != stamp:
             raise RuntimeError(f"{path}: reference changed during comparison. Retry after writes finish")
+    if report_path is not None and reused:
+        # A directory link can be redirected while the maps are being read.
+        check_report_inputs(report_path, *sorted(reused))
     compared = [r for r in rows if not r.note.startswith("missing")]
     measured = [r for r in compared if math.isfinite(r.max_abs_diff)]
     summary = dict(maps=len(rows), compared=len(compared), passed=sum(r.passed for r in rows),

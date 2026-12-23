@@ -616,6 +616,58 @@ def test_grey_image_arrival_during_comparison(tmp_path, monkeypatch, addition):
         assert "changed" in report["note"]
 
 
+def test_compare_checks_shared_map_directory_before_and_after_reads(tmp_path, monkeypatch):
+    raw = tmp_path.resolve() / "ink/studio/raw/reading"
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    raw.parent.mkdir(parents=True)
+    raw.symlink_to(storage, target_is_directory=True)
+    args = tmp_path.resolve(), tmp_path / "ref", "sample", ["studio"], range(5), ["reverse"]
+    report = tmp_path / "report.json"
+    readlink = type(raw).readlink
+    traversals = []
+
+    def record(path):
+        if path == raw:
+            traversals.append(path)
+        return readlink(path)
+
+    monkeypatch.setattr(type(raw), "readlink", record)
+    result = compare.compare(*args, report_path=report)
+    assert result["summary"]["missing"] == 5
+    assert traversals == [raw, raw]
+
+    # A later map may be a dangling link to the table even under a known directory.
+    (raw / "d+04.tif").symlink_to(report.with_suffix(".md"))
+    with pytest.raises(ValueError, match=r"would replace a comparison input: .*report\.md"):
+        compare.compare(*args, report_path=report)
+
+
+def test_compare_rechecks_redirected_marker_directory(tmp_path, monkeypatch):
+    raw = tmp_path / "ink/studio/raw/reading"
+    raw.mkdir(parents=True)
+    args = tmp_path, tmp_path / "ref", "sample", ["studio"], [0, 1], ["reverse"]
+    tifffile.imwrite(raw / "d+00.tif", np.eye(5, dtype=np.float32))
+    compare.export_reference(*args)
+    marker_dir = tmp_path / "ink/studio/.done"
+    marker_dir.mkdir(exist_ok=True)
+    with pytest.raises(ValueError, match="would replace a comparison input"):
+        compare.compare(*args, report_path=marker_dir / "reading_d+01.json")
+
+    report = tmp_path / "report.json"
+    read = compare.read_reference
+
+    def redirect(path):
+        pixels = read(path)
+        marker_dir.rename(tmp_path / "original")
+        marker_dir.symlink_to(report, target_is_directory=True)
+        return pixels
+
+    monkeypatch.setattr(compare, "read_reference", redirect)
+    with pytest.raises(ValueError, match="would replace a comparison input"):
+        compare.compare(*args, report_path=report)
+
+
 def test_grey_images_check_shared_directory_once_per_selection(tmp_path, monkeypatch):
     ours, ref = tmp_path.resolve() / "ours", tmp_path / "ref"
     storage = tmp_path / "storage"
